@@ -96,7 +96,8 @@ namespace OKO.ComInterop.Dialogs
                 {
                     string fullData = Path.GetFullPath(dataDir).TrimEnd('\\') + "\\";
                     string fullTemp = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\') + "\\";
-                    return fullData.StartsWith(fullTemp, StringComparison.OrdinalIgnoreCase);
+                    return fullData.Length > fullTemp.Length &&
+                           fullData.StartsWith(fullTemp, StringComparison.OrdinalIgnoreCase);
                 }
                 catch
                 {
@@ -121,13 +122,13 @@ namespace OKO.ComInterop.Dialogs
 
         public static void ClearLastNotification() => LastNotification = null;
 
-        internal static void BeginDialogLayout(Form form, Font baseFont)
+        public static void BeginDialogLayout(Form form, Font baseFont)
         {
             form.SuspendLayout();
             form.Font = baseFont;
         }
 
-        internal static void EndDialogLayout(Form form, Size clientSize)
+        public static void EndDialogLayout(Form form, Size clientSize)
         {
             form.ClientSize = clientSize;
             form.AutoScaleDimensions = new SizeF(7f, 15f);

@@ -35,6 +35,10 @@
     <Compile Include="ExcelFormatCommands.cs" />
     <Compile Include="ExcelStyleCommands.cs" />
     <Compile Include="ExcelLambdaCommands.cs" />
+    <Compile Include="Audit\ExcelWorkbookSnapshotter.cs" />
+    <Compile Include="Audit\ExcelAuditReportExporter.cs" />
+    <Compile Include="Audit\OkoXlWorkbenchForm.cs" />
+    <Compile Include="Audit\ExcelAuditCommands.cs" />
     <EmbeddedResource Include="Ribbon\ExcelRibbon.xml" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

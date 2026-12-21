@@ -16,6 +16,9 @@ namespace OKO.Excel
         [DispId(1558)]
         void SheetSelectionChange([MarshalAs(UnmanagedType.IDispatch)] object sh, [MarshalAs(UnmanagedType.IDispatch)] object target);
 
+        [DispId(1559)]
+        void SheetChange([MarshalAs(UnmanagedType.IDispatch)] object sh, [MarshalAs(UnmanagedType.IDispatch)] object target);
+
         [DispId(1560)]
         void SheetBeforeRightClick([MarshalAs(UnmanagedType.IDispatch)] object sh, [MarshalAs(UnmanagedType.IDispatch)] object target, [In, Out] ref bool cancel);
 
@@ -48,6 +51,11 @@ namespace OKO.Excel
         public void SheetSelectionChange(object sh, object target)
         {
             try { _controller.OnSheetSelectionChanged(sh, target); } catch { }
+        }
+
+        public void SheetChange(object sh, object target)
+        {
+            try { _controller.OnSheetChanged(); } catch { }
         }
 
         public void SheetBeforeRightClick(object sh, object target, ref bool cancel)

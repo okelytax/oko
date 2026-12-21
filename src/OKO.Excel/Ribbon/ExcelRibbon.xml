@@ -273,10 +273,46 @@
             <button id="btnCopySheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" supertip="Copy relative sheet and cell reference text for single, Ctrl+selected multi-area, or grouped-sheet selections (e.g. 'Sheet1'!A1:B3, 'Sheet1'!D5). Respects the Single quotes toggle below." />
             <button id="btnCopyRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" supertip="Copy the single-range sheet and cell reference to clipboard history, then trigger OneDrive/SharePoint Link to this Range or copy a clickable file:// range URL." />
             <button id="btnCopyFormulaRef" label="Copy formula reference" imageMso="FormulaMoreFunctionsMenu" onAction="OnToolAction" tag="CopyFormulaRef" supertip="Copy an = formula reference (e.g. ='Sheet1'!B2:C5) to the clipboard." />
+            <button id="btnAdvPasteRefToComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" supertip="Paste the last copied OKO sheet/cell reference and clickable range link into the selected cell's modern Threaded Comment (or append as a reply)." />
             <menuSeparator id="sepAdvRefOpts" title="Reference Options" />
             <toggleButton id="tglQuoteSheetRef" label="Single quotes around sheet name" getPressed="GetQuoteSheetRefPressed" onAction="OnQuoteSheetRefToggle" supertip="Include single quotes around sheet names when copying sheet and cell references (e.g. 'Sheet1'!B2:C5 vs Sheet1!B2:C5). Formula references and clickable range URLs always retain Excel's required quoting." />
+            <menuSeparator id="sepAdvOkoXl" title="OKO XL Audit Tab" />
+            <toggleButton id="tglShowOkoXlTab" label="Show OKO XL tab" getPressed="GetShowOkoXlTabPressed" onAction="OnShowOkoXlTabToggle" supertip="Show or hide the OKO XL spreadsheet checking, visualisation, tracing, hygiene, and Open XML workbook comparison tab." />
           </menu>
           <button id="btnBuildInfo" label="Build info" imageMso="Info" onAction="OnToolAction" tag="BuildInfo" screentip="OKO Build Info" supertip="Show installed OKO version, build date, and Office host compatibility details." />
+        </group>
+      </tab>
+
+      <!-- Dedicated OKO XL spreadsheet audit, visualisation, tracing & comparison tab (appended by default) -->
+      <tab id="okoXlTab" label="OKO XL" keytip="OX" getVisible="GetOkoXlTabVisible">
+        <group id="grpXlCheck" label="Check &amp;&amp; Audit">
+          <button id="btnXlScanWorkbook" label="Scan Workbook" keytip="SW" size="large" imageMso="FormulaMoreFunctionsMenu" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="ScanWorkbook" screentip="Scan whole workbook" supertip="Run a non-destructive workbook risk scan (bundled formula inconsistencies, hardcodes in formulas, errors, volatiles, circular reference paths, incomplete ranges, external links, broken names) and open the OKO XL Workbench." />
+          <button id="btnXlScanSheet" label="Scan Active Sheet" keytip="SS" imageMso="ReviewHighlightChanges" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="ScanActiveSheet" screentip="Scan active sheet only" supertip="Fast risk and formula-map scan restricted to the currently active worksheet." />
+          <button id="btnXlHygiene" label="Pre-Share Hygiene" keytip="HY" imageMso="FileDocumentInspect" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="PreShareHygiene" screentip="Pre-share hygiene audit" supertip="Check hidden/very-hidden sheets, hidden rows/columns, comments/notes, external links, unused/broken defined names, bloated UsedRange, and merged cells before sharing." />
+          <button id="btnXlCircular" label="Circular Refs" keytip="CR" imageMso="ErrorChecking" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="CircularRefs" screentip="Pinpoint circular references" supertip="Detect exact cell-by-cell circular reference paths across worksheets and defined names." />
+        </group>
+
+        <group id="grpXlVisualise" label="Visualise">
+          <button id="btnXlFormulaMap" label="Formula Map" keytip="FM" size="large" imageMso="GridlinesExcel" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="FormulaMap" screentip="Interactive Formula Map" supertip="View a colour-coded 2D Formula Map (Unique, Copied Across/Down/Both, Hardcodes, Cross-Sheet Links, Errors, Anomalies) with hover inspection and click-to-jump into Excel." />
+          <button id="btnXlDepGraph" label="Dependency Graph" keytip="DG" size="large" imageMso="SmartArtInsert" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="DependencyGraph" screentip="Interactive Dependency Graph" supertip="Visualise Input -&gt; Calculation -&gt; Output sheet flows and external links, click nodes or arrows to inspect linking formulas, and jump straight to Excel cells." />
+          <button id="btnXlExportHtmlGraph" label="Export HTML Graph" keytip="HG" imageMso="WebPagePreview" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="ExportHtmlGraph" screentip="Offline HTML/SVG Dependency Graph" supertip="Export and open a 100%-offline self-contained interactive HTML5/SVG dependency map with pan, zoom, node dragging, search, and SVG/PNG download." />
+          <button id="btnXlExportMapBook" label="Export Map Book" keytip="MB" imageMso="TableStyleGallery" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="ExportMapBook" screentip="Export 1:1 Formula Map Workbook" supertip="Create a brand-new unsaved Excel workbook containing 1:1 cell-coordinate formula maps and a colour Legend without modifying your model." />
+        </group>
+
+        <group id="grpXlTrace" label="Trace">
+          <button id="btnXlTracePrec" label="Trace Precedents" keytip="TP" size="large" imageMso="TracePrecedents" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="TracePrecedents" screentip="Trace precedents (multi-level)" supertip="Build an interactive multi-level upstream precedent tree for the active cell across sheets and defined names, with double-click jump-to-cell." />
+          <button id="btnXlTraceDep" label="Trace Dependents" keytip="TD" size="large" imageMso="TraceDependents" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="TraceDependents" screentip="Trace dependents (multi-level)" supertip="Build an interactive multi-level downstream dependent tree showing every cell impacted by the active cell across the workbook." />
+        </group>
+
+        <group id="grpXlCompare" label="Compare">
+          <button id="btnXlCompare" label="Compare Workbooks" keytip="CW" size="large" imageMso="ViewSideBySide" onAction="OnOkoXlAction" tag="CompareWorkbooks" screentip="Compare saved .xlsx / .xlsm files" supertip="Compare any two saved .xlsx/.xlsm files offline with automatic row/column insert &amp; delete alignment, formula/value/name/link diffs, and VBA macro hash checks." />
+        </group>
+
+        <group id="grpXlReports" label="Comments &amp;&amp; Reports">
+          <button id="btnXlPasteRefComment" label="Ref to Comment" keytip="RC" size="large" imageMso="ReviewNewComment" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnToolAction" tag="PasteRefToComment" screentip="Paste Reference &amp; Link to Comment" supertip="Paste the last copied OKO sheet/cell reference and clickable range link into the active cell's modern Threaded Comment (or append a reply if a thread exists)." />
+          <button id="btnXlExportAuditBook" label="Export Audit Book" keytip="AB" imageMso="FileSaveAs" getEnabled="GetOkoXlWorkbookActionEnabled" onAction="OnOkoXlAction" tag="ExportAuditBook" screentip="Export Audit Report Workbook" supertip="Export Quality Matrix, Bundled Risks, Hygiene Checklist, and Dependencies into a brand-new unsaved Excel workbook." />
+          <button id="btnXlSettings" label="OKO XL Settings" keytip="ST" imageMso="ControlsGallery" onAction="OnOkoXlAction" tag="OkoXlSettings" screentip="Configure audit rules" supertip="Configure allowed hardcoded constants inside formulas, nested-IF and formula-length thresholds, and Compare numeric tolerance." />
+          <button id="btnXlOpenWorkbench" label="Open Workbench" keytip="OW" imageMso="Info" onAction="OnOkoXlAction" tag="OpenWorkbench" screentip="Show OKO XL Workbench" supertip="Open or bring forward the modeless OKO XL Workbench window." />
         </group>
       </tab>
     </tabs>
@@ -286,46 +322,55 @@
       <menuSeparator id="ctxCellSep" />
       <button id="ctxCellSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxCellRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxCellPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuCellLayout">
       <menuSeparator id="ctxCellLayoutSep" />
       <button id="ctxCellLayoutSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxCellLayoutRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxCellLayoutPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuRow">
       <menuSeparator id="ctxRowSep" />
       <button id="ctxRowSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxRowRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxRowPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuRowLayout">
       <menuSeparator id="ctxRowLayoutSep" />
       <button id="ctxRowLayoutSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxRowLayoutRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxRowLayoutPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuColumn">
       <menuSeparator id="ctxColSep" />
       <button id="ctxColSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxColRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxColPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuColumnLayout">
       <menuSeparator id="ctxColLayoutSep" />
       <button id="ctxColLayoutSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxColLayoutRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxColLayoutPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuListRange">
       <menuSeparator id="ctxListSep" />
       <button id="ctxListSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxListRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxListPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuListRangeLayout">
       <menuSeparator id="ctxListLayoutSep" />
       <button id="ctxListLayoutSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxListLayoutRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxListLayoutPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
     <contextMenu idMso="ContextMenuPivotTable">
       <menuSeparator id="ctxPivotSep" />
       <button id="ctxPivotSheetRef" label="Copy sheet and cell reference" imageMso="Copy" onAction="OnToolAction" tag="CopySheetRef" />
       <button id="ctxPivotRefAndLink" label="Copy sheet and cell reference &amp;&amp; link" imageMso="HyperlinkInsert" onAction="OnToolAction" tag="CopyRefAndLink" />
+      <button id="ctxPivotPasteRefComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" />
     </contextMenu>
   </contextMenus>
 </customUI>

@@ -67,6 +67,7 @@ namespace OKO.IntegrationTests
                 Check(ctx, "Excel", "Insert model styles overwrites 15 built-ins (with restore backup), installs 27 _* styles without fresh-workbook prompts, and migrates/deletes legacy A_* styles", ExcelModelStylesOverwriteBuiltInsAndMigrateLegacyStyles);
                 Check(ctx, "Excel", "Selection changes reset OKO Formats click toggles, refresh Home/OKO labels, and COM event sinks expose IDispatch", ExcelSelectionChangeResetsTogglesAndComSinksExposeIDispatch);
                 Check(ctx, "Excel", "Copy sheet and cell reference supports single-quotes toggle, multi-area selections, and grouped sheets while keeping formula/link single-area", ExcelCopyReferenceQuoteToggleAndMultiAreaMultiSheet);
+                Check(ctx, "Excel", "OKO XL audit, formula map, dependency graph, tracer, Open XML compare, tab visibility, and comment ref paste work end-to-end", OkoXlAuditVisualisationCompareAndCommentRefPasteWorkEndToEnd);
                 Check(ctx, "Word", "Template-free Copy/Paste Table Format works across Word, Outlook, and PowerPoint with custom Total Row, First Column, toolbar presets, and per-program defaults", CrossHostTableFormatCopyPastePresetsAndPerHostDefaults);
                 Check(ctx, "AllHosts", "One-shot Cell Fill and Cell Fill + Text auto-painter works across Excel, Word, PowerPoint, and Outlook with COM sink IDispatch and draft/window guards", CellColorPainterWorksAcrossAllFourOfficeAppsAndComSinksExposeIDispatch);
                 Check(ctx, "Word", "D8 Clean Table stays in the selected story", CleanWordStory);
@@ -228,20 +229,47 @@ namespace OKO.IntegrationTests
             foreach (var cm in contextMenus)
             {
                 var cmButtons = cm.Elements(ns + "button").ToList();
-                Require(cmButtons.Count == 2 &&
+                Require(cmButtons.Count == 3 &&
                     (string)cmButtons[0].Attribute("tag") == "CopySheetRef" &&
                     (string)cmButtons[0].Attribute("label") == "Copy sheet and cell reference" &&
                     (string)cmButtons[1].Attribute("tag") == "CopyRefAndLink" &&
-                    (string)cmButtons[1].Attribute("label") == "Copy sheet and cell reference && link");
+                    (string)cmButtons[1].Attribute("label") == "Copy sheet and cell reference && link" &&
+                    (string)cmButtons[2].Attribute("tag") == "PasteRefToComment" &&
+                    (string)cmButtons[2].Attribute("label") == "Paste reference && link to comment");
             }
             var advMenu = toolsGrp.Elements(ns + "menu").Single(m => (string)m.Attribute("id") == "mnuAdvanced");
             Require(advMenu.Elements(ns + "button").Any(b => (string)b.Attribute("tag") == "CopyRefAndLink"));
             Require(advMenu.Elements(ns + "button").Any(b => (string)b.Attribute("tag") == "CopySheetRef"));
             Require(advMenu.Elements(ns + "button").Any(b => (string)b.Attribute("tag") == "CopyFormulaRef"));
+            Require(advMenu.Elements(ns + "button").Any(b => (string)b.Attribute("tag") == "PasteRefToComment"));
             Require(advMenu.Elements(ns + "toggleButton").Any(t =>
                 (string)t.Attribute("id") == "tglQuoteSheetRef" &&
                 (string)t.Attribute("getPressed") == "GetQuoteSheetRefPressed" &&
                 (string)t.Attribute("onAction") == "OnQuoteSheetRefToggle"));
+            Require(advMenu.Elements(ns + "toggleButton").Any(t =>
+                (string)t.Attribute("id") == "tglShowOkoXlTab" &&
+                (string)t.Attribute("getPressed") == "GetShowOkoXlTabPressed" &&
+                (string)t.Attribute("onAction") == "OnShowOkoXlTabToggle"));
+
+            // Dedicated OKO XL second tab checks (appended, zero insert* attributes, 5 groups, Excel-native imageMso icons, getEnabled gates)
+            var xlTab = tabs.Single(t => (string)t.Attribute("id") == "okoXlTab");
+            Require((string)xlTab.Attribute("label") == "OKO XL" &&
+                (string)xlTab.Attribute("keytip") == "OX" &&
+                (string)xlTab.Attribute("getVisible") == "GetOkoXlTabVisible" &&
+                !xlTab.Attributes().Any(a => a.Name.LocalName.StartsWith("insert", StringComparison.Ordinal)));
+            var xlGroupIds = xlTab.Elements(ns + "group").Select(g => (string)g.Attribute("id")).ToList();
+            Require(xlGroupIds.SequenceEqual(new[] { "grpXlCheck", "grpXlVisualise", "grpXlTrace", "grpXlCompare", "grpXlReports" }));
+            Require(xlTab.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "PasteRefToComment"));
+            // Guard against invalid/Word-only imageMso IDs on okoXlTab
+            foreach (string badMso in new[] { "FormulaErrorChecking", "ReviewCompareTwoVersions", "ReviewTrackChanges", "ReviewAcceptChange" })
+            {
+                Require(!xlTab.Descendants().Any(e => (string)e.Attribute("imageMso") == badMso));
+            }
+            Require((string)xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlCircular").Attribute("imageMso") == "ErrorChecking");
+            Require((string)xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlCompare").Attribute("imageMso") == "ViewSideBySide");
+            Require((string)xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlHygiene").Attribute("imageMso") == "FileDocumentInspect");
+            Require(xlTab.Descendants(ns + "button").Count(b => (string)b.Attribute("getEnabled") == "GetOkoXlWorkbookActionEnabled") == 12);
+            Require(xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlCompare").Attribute("getEnabled") == null);
 
             var ids = doc.Descendants().Attributes("id").Select(a => a.Value).ToList();
             Require(ids.Count == ids.Distinct(StringComparer.Ordinal).Count());
@@ -3782,6 +3810,284 @@ namespace OKO.IntegrationTests
                 Call(olCtrl, "InvokeCommandForAutomation", "SimulateSelectionChange", "", selA12);
                 Require(!(bool)Call(olCtrl, "GetCellColorPaintPressed", "FillOnly", inspA));
                 Require(Convert.ToInt32(((FakeCom)draftA_c12.Values["Shading"]).Values["BackgroundPatternColor"]) == lightOle);
+            }
+        }
+
+        private static void OkoXlAuditVisualisationCompareAndCommentRefPasteWorkEndToEnd()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "OKO_XL_SafeTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string prevClipText = null;
+            int sourceMutations = 0;
+
+            try
+            {
+                // 1. Build multi-sheet fake Excel COM workbook with 2D bulk arrays, 1x1 scalar UsedRange,
+                //    COM error HRESULT (-2146826281 = #DIV/0!), cross-sheet links, circular loop, hidden sheet, and broken name.
+                //    Attach OnSet to guarantee strictly read-only scanning (zero mutations to source workbook).
+                var wsInputsUsed = new FakeCom()
+                    .Value("Row", 1).Value("Column", 1)
+                    .Value("Rows", new FakeCom().Value("Count", 1))
+                    .Value("Columns", new FakeCom().Value("Count", 1))
+                    .Value("Value2", 0.30)
+                    .Value("Formula2", 0.30)
+                    .Value("Formula2R1C1", 0.30)
+                    .Value("MergeCells", false)
+                    .Value("FormatConditions", new FakeList());
+                wsInputsUsed.OnSet = (k, v) => sourceMutations++;
+
+                var wsInputs = new FakeCom()
+                    .Value("Name", "Inputs")
+                    .Value("Visible", -1) // xlSheetVisible
+                    .Value("ProtectContents", false)
+                    .Value("AutoFilterMode", false)
+                    .Value("ListObjects", new FakeList())
+                    .Value("Comments", new FakeList())
+                    .Value("CommentsThreaded", new FakeList())
+                    .Value("UsedRange", wsInputsUsed)
+                    .Method("PivotTables", _ => new FakeList());
+                wsInputs.OnSet = (k, v) => sourceMutations++;
+
+                // 3x3 1-based Excel 2D arrays on Calc sheet
+                var vals2d = (object[,])Array.CreateInstance(typeof(object), new[] { 3, 3 }, new[] { 1, 1 });
+                var fml2d = (object[,])Array.CreateInstance(typeof(object), new[] { 3, 3 }, new[] { 1, 1 });
+                var r1c12d = (object[,])Array.CreateInstance(typeof(object), new[] { 3, 3 }, new[] { 1, 1 });
+                // Row 1: Revenue 1000, Tax =A1*Inputs!A1, Err =A1/0 (COM HRESULT -2146826281)
+                vals2d[1, 1] = 1000.0; fml2d[1, 1] = 1000.0; r1c12d[1, 1] = 1000.0;
+                vals2d[1, 2] = 300.0;  fml2d[1, 2] = "=A1*Inputs!A1"; r1c12d[1, 2] = "=RC[-1]*Inputs!R1C1";
+                vals2d[1, 3] = -2146826281; fml2d[1, 3] = "=A1/0"; r1c12d[1, 3] = "=RC[-2]/0";
+                // Row 2: Circular pair A2 <-> B2
+                vals2d[2, 1] = 0.0; fml2d[2, 1] = "=B2+1"; r1c12d[2, 1] = "=RC[1]+1";
+                vals2d[2, 2] = 0.0; fml2d[2, 2] = "=A2+1"; r1c12d[2, 2] = "=RC[-1]+1";
+                // Row 3: Output referencing B1, modern M365 #SPILL! HRESULT (-2146826243), and plain text "#1 Priority!" (must NOT flag error!)
+                vals2d[3, 1] = "#1 Priority!"; fml2d[3, 1] = "#1 Priority!"; r1c12d[3, 1] = "#1 Priority!";
+                vals2d[3, 2] = 300.0; fml2d[3, 2] = "=B1"; r1c12d[3, 2] = "=R[-2]C";
+                vals2d[3, 3] = -2146826243; fml2d[3, 3] = "=SORT(A1:A2)"; r1c12d[3, 3] = "=SORT(R[-2]C[-2]:R[-1]C[-2])";
+
+                var wsCalcUsed = new FakeCom()
+                    .Value("Row", 1).Value("Column", 1)
+                    .Value("Rows", new FakeCom().Value("Count", 3))
+                    .Value("Columns", new FakeCom().Value("Count", 3))
+                    .Value("Value2", vals2d)
+                    .Value("Formula2", fml2d)
+                    .Value("Formula2R1C1", r1c12d)
+                    .Value("MergeCells", false)
+                    .Value("FormatConditions", new FakeList());
+                wsCalcUsed.OnSet = (k, v) => sourceMutations++;
+
+                var wsCalc = new FakeCom()
+                    .Value("Name", "Calc")
+                    .Value("Visible", -1)
+                    .Value("ProtectContents", false)
+                    .Value("AutoFilterMode", false)
+                    .Value("ListObjects", new FakeList())
+                    .Value("Comments", new FakeList())
+                    .Value("CommentsThreaded", new FakeList())
+                    .Value("UsedRange", wsCalcUsed)
+                    .Method("PivotTables", _ => new FakeList());
+                wsCalc.OnSet = (k, v) => sourceMutations++;
+
+                var wsSecretUsed = new FakeCom()
+                    .Value("Row", 1).Value("Column", 1)
+                    .Value("Rows", new FakeCom().Value("Count", 1))
+                    .Value("Columns", new FakeCom().Value("Count", 1))
+                    .Value("Value2", "InternalDraft")
+                    .Value("Formula2", "InternalDraft")
+                    .Value("Formula2R1C1", "InternalDraft")
+                    .Value("MergeCells", false)
+                    .Value("FormatConditions", new FakeList());
+                var wsSecret = new FakeCom()
+                    .Value("Name", "VeryHiddenWork")
+                    .Value("Visible", 2) // xlSheetVeryHidden
+                    .Value("ProtectContents", false)
+                    .Value("AutoFilterMode", false)
+                    .Value("ListObjects", new FakeList())
+                    .Value("Comments", new FakeList())
+                    .Value("CommentsThreaded", new FakeList())
+                    .Value("UsedRange", wsSecretUsed)
+                    .Method("PivotTables", _ => new FakeList());
+
+                var brokenName = new FakeCom().Value("Name", "DeadName").Value("RefersTo", "=#REF!A1").Value("Visible", true);
+
+                var wb = new FakeCom()
+                    .Value("Name", "AuditModel.xlsx")
+                    .Value("FullName", "https://contoso.sharepoint.com/sites/fin/AuditModel.xlsx")
+                    .Value("Path", "https://contoso.sharepoint.com/sites/fin")
+                    .Value("HasVBProject", false)
+                    .Value("Names", new FakeList(brokenName))
+                    .Value("Worksheets", new FakeList(wsInputs, wsCalc, wsSecret))
+                    .Method("LinkSources", _ => null);
+                wsInputs.Values["Parent"] = wb;
+                wsCalc.Values["Parent"] = wb;
+                wsSecret.Values["Parent"] = wb;
+                wb.OnSet = (k, v) => sourceMutations++;
+
+                // Active selection on Calc!B1 (so TracePrecedents & CopyRefAndLink & PasteRefToComment work cleanly)
+                string addedThreadedComment = null;
+                var activeCell = new FakeCom()
+                    .Value("Row", 1).Value("Column", 2)
+                    .Value("Worksheet", wsCalc)
+                    .Value("Address", "B1")
+                    .Value("CommentThreaded", null)
+                    .Value("Comment", null)
+                    .Method("AddCommentThreaded", args => { addedThreadedComment = Convert.ToString(args[0]); return new FakeCom(); })
+                    .Method("GetAddress", args => "$B$1");
+                var activeCellProxy = new FakeCom { OnIndex = _ => activeCell };
+                activeCell.Values["Cells"] = activeCellProxy;
+                activeCell.Values["Areas"] = new FakeList(activeCell);
+
+                var cmdBars = new FakeCom()
+                    .Method("GetEnabledMso", _ => true)
+                    .Method("ExecuteMso", _ => { prevClipText = "https://contoso.sharepoint.com/sites/fin/AuditModel.xlsx?web=1&nav=B1"; return null; });
+                var win = new FakeCom().Value("Hwnd", 4242).Value("SelectedSheets", new FakeList(wsCalc));
+
+                var excelApp = new FakeCom()
+                    .Value("ActiveWorkbook", wb)
+                    .Value("ActiveSheet", wsCalc)
+                    .Value("ActiveWindow", win)
+                    .Value("Selection", activeCell)
+                    .Value("CommandBars", cmdBars)
+                    .Value("Hwnd", 4242);
+
+                object ctrl = Create("Excel", "ExcelController", excelApp);
+
+                // A. Persisted Show OKO XL tab toggle (default true -> false -> survives fresh controller -> true)
+                Require((bool)ctrl.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrl));
+                Require((string)Call(ctrl, "InvokeCommandForAutomation", "SetShowOkoXlTab", "false") == "OK");
+                Require(!(bool)ctrl.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrl));
+                object ctrlReloaded = Create("Excel", "ExcelController", excelApp);
+                Require(!(bool)ctrlReloaded.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrlReloaded));
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "SetShowOkoXlTab", "true") == "OK");
+                Require((bool)ctrlReloaded.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrlReloaded));
+
+                // B. Full workbook scan via OKO XL controller (read-only guarantee + detects #DIV/0!, circular ref, broken name, VeryHidden sheet, cross-sheet edge)
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "OkoXl", "ScanWorkbook") == "OK");
+                string summary = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "GetLastAuditSummary", "");
+                if (!summary.StartsWith("HR:", StringComparison.Ordinal)) throw new InvalidOperationException("Unexpected summary: " + summary);
+                var parts = summary.Split('|').ToDictionary(p => p.Split(':')[0], p => int.Parse(p.Split(':')[1]));
+                if (parts["HR"] < 3 || parts["HYG"] < 1 || parts["EDGES"] < 1 || sourceMutations != 0)
+                    throw new InvalidOperationException($"Unexpected scan counts: {summary}, mutations={sourceMutations}");
+
+                // C. Multi-level Tracer (Precedents + Dependents on Calc!B1) and Offline HTML Export
+                object auditCommands = ctrlReloaded.GetType().GetField("_auditCommands", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(ctrlReloaded);
+                object precNode = Call(auditCommands, "TraceActiveCell", Enum.Parse(typeof(OKO.Core.Excel.Audit.TraceDirection), "Precedents"), 5);
+                if (precNode == null) throw new InvalidOperationException("TraceActiveCell returned null.");
+                var precChildren = (IList)precNode.GetType().GetProperty("Children").GetValue(precNode);
+                if (precChildren.Count < 2) throw new InvalidOperationException("Expected >=2 precedent children, got " + precChildren.Count);
+
+                string htmlOut = Path.Combine(tempDir, "graph.html");
+                string writtenHtmlPath = (string)Call(auditCommands, "ExportAndOpenHtmlDependencyGraph", htmlOut, false);
+                if (!File.Exists(writtenHtmlPath)) throw new InvalidOperationException("HTML graph file missing.");
+                string htmlContent = File.ReadAllText(writtenHtmlPath);
+                if (!htmlContent.Contains("default-src 'none'") || htmlContent.Contains("https://") || !htmlContent.Contains("Inputs") || !htmlContent.Contains("Calc"))
+                    throw new InvalidOperationException("HTML graph content check failed.");
+
+                // D. Open XML Compare on two real saved .xlsx files on disk
+                string baseXlsx = Path.Combine(tempDir, "base.xlsx");
+                string revXlsx = Path.Combine(tempDir, "rev.xlsx");
+                WriteMinimalTestXlsx(baseXlsx, "<row r=\"1\"><c r=\"A1\"><v>10</v></c></row>");
+                WriteMinimalTestXlsx(revXlsx, "<row r=\"1\"><c r=\"A1\"><v>25</v></c></row>");
+                string cmpResult = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "CompareOpenXml", baseXlsx + "|" + revXlsx);
+                if (cmpResult != "DIFFS:1|VBA:None") throw new InvalidOperationException("CompareOpenXml returned: " + cmpResult);
+
+                // E. Paste reference & link to comment (blank cell -> AddCommentThreaded, existing thread -> AddReply, existing legacy Note -> confirm prompt)
+                ClipboardHelper.AutomationReadTextHook = () => prevClipText;
+                // Copy sheet ref & SharePoint link first (triggers ExecuteMso which sets prevClipText to SharePoint URL)
+                Call(ctrlReloaded, "ExecuteToolAction", "CopyRefAndLink");
+                // 1) Blank cell -> AddCommentThreaded(ref + newline + sharepointUrl)
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "PasteRefToComment", "") == "OK");
+                if (addedThreadedComment == null || !addedThreadedComment.Contains("'Calc'!B1") || !addedThreadedComment.Contains("https://contoso.sharepoint.com/sites/fin/AuditModel.xlsx?web=1&nav=B1"))
+                    throw new InvalidOperationException("Unexpected addedThreadedComment: " + (addedThreadedComment ?? "<null>") + " | LastNotification=" + UiPrompts.LastNotification);
+
+                // 2) Existing Threaded Comment -> AddReply
+                string replyAdded = null;
+                var existingThread = new FakeCom().Method("AddReply", args => { replyAdded = Convert.ToString(args[0]); return null; });
+                activeCell.Values["CommentThreaded"] = existingThread;
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "PasteRefToComment", "") == "OK");
+                if (replyAdded != addedThreadedComment) throw new InvalidOperationException("Unexpected replyAdded: " + (replyAdded ?? "<null>"));
+
+                // 3) Existing Legacy Note -> user cancels confirm -> unchanged; user confirms -> appended via Text(...)
+                activeCell.Values["CommentThreaded"] = null;
+                string legacyNoteText = "Original audit note";
+                var existingLegacy = new FakeCom().Method("Text", args =>
+                {
+                    if (args != null && args.Length > 0 && args[0] != null) legacyNoteText = Convert.ToString(args[0]);
+                    return legacyNoteText;
+                });
+                activeCell.Values["Comment"] = existingLegacy;
+
+                var cancelHook = new CountingConfirmHook(false);
+                UiPrompts.AutomationHook = cancelHook;
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "PasteRefToComment", "") == "OK");
+                if (cancelHook.ConfirmCount != 1 || legacyNoteText != "Original audit note")
+                    throw new InvalidOperationException("Legacy note cancel failed: " + legacyNoteText);
+
+                var approveHook = new CountingConfirmHook(true);
+                UiPrompts.AutomationHook = approveHook;
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "PasteRefToComment", "") == "OK");
+                if (approveHook.ConfirmCount != 1 || !legacyNoteText.StartsWith("Original audit note\n", StringComparison.Ordinal) || !legacyNoteText.Contains("'Calc'!B1"))
+                    throw new InvalidOperationException("Legacy note approve failed: " + legacyNoteText);
+
+                // 4) Office 2019 / .xls fallback: AddCommentThreaded throws -> falls back to AddComment cleanly!
+                string fallbackLegacyAdded = null;
+                activeCell.Values["CommentThreaded"] = null;
+                activeCell.Values["Comment"] = null;
+                activeCell.Methods["AddCommentThreaded"] = _ => throw new MissingMethodException("AddCommentThreaded unsupported in Office 2019");
+                activeCell.Methods["AddComment"] = args => { fallbackLegacyAdded = Convert.ToString(args[0]); return new FakeCom(); };
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "PasteRefToComment", "") == "OK");
+                if (fallbackLegacyAdded == null || !fallbackLegacyAdded.Contains("'Calc'!B1"))
+                    throw new InvalidOperationException("Office 2019 AddComment fallback failed: " + (fallbackLegacyAdded ?? "<null>"));
+
+                // 5) Protected worksheet guard: must warn & NOT prompt or mutate legacy Note!
+                wsCalc.Values["ProtectContents"] = true;
+                activeCell.Values["Comment"] = existingLegacy;
+                var protHook = new CountingConfirmHook(true);
+                UiPrompts.AutomationHook = protHook;
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "PasteRefToComment", "") == "OK");
+                if (protHook.ConfirmCount != 0) throw new InvalidOperationException("Protected sheet should not prompt to edit Note.");
+                wsCalc.Values["ProtectContents"] = false;
+
+                // 6) Exporter security & sheet-name helpers (central formula-injection guard + trailing apostrophe trim!)
+                Type exporterType = Assemblies["Excel"].GetType("OKO.Excel.Audit.ExcelAuditReportExporter", true);
+                Require((string)Call(exporterType, "SanitizeSpreadsheetCellText", "  =CMD|' /C calc'!A0") == "'  =CMD|' /C calc'!A0");
+                Require((string)Call(exporterType, "SanitizeSpreadsheetCellText", "\t+SUM(1,2)") == "'\t+SUM(1,2)");
+                Require((string)Call(exporterType, "SanitizeSpreadsheetCellText", "Normal text") == "Normal text");
+                var usedSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string safeName = (string)Call(exporterType, "MakeSafeSheetName", "Map_Very Long Financial Model O'Brien", usedSheetNames);
+                Require(safeName.Length <= 31 && !safeName.StartsWith("'", StringComparison.Ordinal) && !safeName.EndsWith("'", StringComparison.Ordinal));
+
+                // 7) OnWorkbookClosing clears cached _lastBundle to prevent multi-MB retention leak!
+                Call(ctrlReloaded, "OnWorkbookClosing", wb);
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "GetLastAuditSummary", "") == "NONE");
+
+                // F. Clean shutdown disposal
+                Call(ctrlReloaded, "CleanupHostHooks");
+                Call(ctrl, "CleanupHostHooks");
+            }
+            finally
+            {
+                ClipboardHelper.AutomationReadTextHook = null;
+                UiPrompts.AutomationHook = null;
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static void WriteMinimalTestXlsx(string path, string sheetRowsXml)
+        {
+            using (var fs = File.Create(path))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                void AddEntry(string name, string content)
+                {
+                    var e = zip.CreateEntry(name);
+                    using (var sw = new StreamWriter(e.Open(), new System.Text.UTF8Encoding(false))) sw.Write(content);
+                }
+                AddEntry("xl/workbook.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+                AddEntry("xl/_rels/workbook.xml.rels",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+                AddEntry("xl/worksheets/sheet1.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" + sheetRowsXml + "</sheetData></worksheet>");
             }
         }
     }

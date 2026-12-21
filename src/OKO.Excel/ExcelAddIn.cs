@@ -176,6 +176,11 @@ namespace OKO.Excel
         public void OnReplaceAllSheetsToggle(IRibbonControl control, bool pressed) => Controller.SetReplaceAllSheets(pressed);
         public bool GetQuoteSheetRefPressed(IRibbonControl control) => Controller.QuoteSheetNameInReference;
         public void OnQuoteSheetRefToggle(IRibbonControl control, bool pressed) => Controller.SetQuoteSheetNameInReference(pressed);
+        public bool GetOkoXlTabVisible(IRibbonControl control) => Controller.ShowOkoXlTab;
+        public bool GetOkoXlWorkbookActionEnabled(IRibbonControl control) => Controller.IsOkoXlWorkbookActionEnabled();
+        public bool GetShowOkoXlTabPressed(IRibbonControl control) => Controller.ShowOkoXlTab;
+        public void OnShowOkoXlTabToggle(IRibbonControl control, bool pressed) => Controller.SetShowOkoXlTab(pressed);
+        public void OnOkoXlAction(IRibbonControl control) => Controller.ExecuteOkoXlAction(control?.Tag);
 
         public void OnStyleAction(IRibbonControl control) => Controller.ExecuteStyleAction(control.Tag);
         public string GetFinancePromptPrefLabel(IRibbonControl control) => Controller.GetFinancePromptPrefLabel();
@@ -206,6 +211,6 @@ namespace OKO.Excel
         public string GetCopyDateSupertip(IRibbonControl control) => Controller.GetCopyDateSupertip();
         public string GetCopyTimeLabel(IRibbonControl control) => Controller.GetCopyTimeLabel();
         public string GetCopyTimeSupertip(IRibbonControl control) => Controller.GetCopyTimeSupertip();
-        public void OnToolAction(IRibbonControl control) => Controller.ExecuteToolAction(control.Tag);
+        public void OnToolAction(IRibbonControl control) => Controller.ExecuteToolAction(control?.Tag);
     }
 }

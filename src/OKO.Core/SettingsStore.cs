@@ -14,6 +14,11 @@ namespace OKO.Core
         public bool ExcelReplaceAllSheets { get; set; } = false;
         public bool ExcelQuoteSheetNameInReference { get; set; } = true;
         public string ExcelFinanceFormatMode { get; set; } = string.Empty;
+        public bool ExcelShowOkoXlTab { get; set; } = true;
+        public string ExcelAuditAllowedConstants { get; set; } = "0,1,-1,2,10,12,100,365,365.25,366";
+        public int ExcelAuditMaxNestedIfDepth { get; set; } = 3;
+        public int ExcelAuditMaxFormulaLength { get; set; } = 250;
+        public double ExcelCompareNumericTolerance { get; set; } = 1e-9;
         public string TimeZoneId { get; set; } = string.Empty;
         public string TimeZoneLabel { get; set; } = string.Empty;
         public bool OutlookZuluUtc { get; set; } = false;

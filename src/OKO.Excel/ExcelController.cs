@@ -7,6 +7,8 @@ using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
 using OKO.Core.Excel;
+using OKO.Core.Excel.Audit;
+using OKO.Excel.Audit;
 
 namespace OKO.Excel
 {
@@ -32,14 +34,22 @@ namespace OKO.Excel
         private readonly ExcelFormatCommands _formatCommands;
         private readonly ExcelStyleCommands _styleCommands;
         private readonly ExcelLambdaCommands _lambdaCommands;
+        private readonly ExcelAuditCommands _auditCommands;
 
         private IRibbonUI _ribbon;
         private ComEventSubscription _appEventsSubscription;
         private ExcelAppEventsSink _appEventsSink;
         private bool _isPaintingCellColors;
-        private object _capturedRightClickTarget;
-        private int _capturedRightClickHwnd;
+        private bool _isCopyingRefAndLink;
+        private string _capturedRightClickSheetName;
+        private string _capturedRightClickRangeAddr;
+        private string _capturedRightClickCellAddr;
+        private long _capturedRightClickHwnd;
         private string _capturedRightClickSelectionKey;
+        private string _lastCopiedSheetRef;
+        private string _lastCopiedRangeUrl;
+        private string _lastCopiedCloudHost;
+        private bool _lastCopyWasRefAndLink;
         private ExcelFormatScope _scope = ExcelFormatScope.Selection;
         private bool _colorText = true;
         private bool _colorFill = false;
@@ -59,6 +69,7 @@ namespace OKO.Excel
             _formatCommands = new ExcelFormatCommands(this);
             _styleCommands = new ExcelStyleCommands(this);
             _lambdaCommands = new ExcelLambdaCommands(this);
+            _auditCommands = new ExcelAuditCommands(this);
         }
 
         public dynamic App => _app;
@@ -72,6 +83,7 @@ namespace OKO.Excel
         public bool ReplaceMatchingFormats => _settings.ExcelReplaceMatchingFormats;
         public bool ReplaceAllSheets => _settings.ExcelReplaceAllSheets;
         public bool QuoteSheetNameInReference => _settings.ExcelQuoteSheetNameInReference;
+        public bool ShowOkoXlTab => _settings.ExcelShowOkoXlTab;
         public FinanceFormatSetupMode FinanceFormatPreference => FinanceStyleCatalog.ParseSetupMode(_settings.ExcelFinanceFormatMode);
         public bool HasRememberedFinanceFormatPreference => FinanceFormatPreference != FinanceFormatSetupMode.Ask;
         public bool HasValidProfileQuickStyles => _profile.HasValidExcelQuickStyles;
@@ -112,7 +124,10 @@ namespace OKO.Excel
             "homeBtnBillions", "homeBtnTrillions", "homeBtnCurrency",
             "btnThousands", "btnMillions", "btnBillions", "btnTrillions", "btnUnscaled", "btnDecimals", "btnDateFormat", "btnNegatives", "btnCurrency", "btnPercent", "mnuZeros", "btnZeroMixed",
             "homeMoreScopeTableColumn", "homeMoreScopePivot", "moreScopeTableColumn", "moreScopePivot",
-            "tglExcelPaintCellFill", "tglExcelPaintCellFillText", "homeMorePaintCellFill", "homeMorePaintCellFillText"
+            "tglExcelPaintCellFill", "tglExcelPaintCellFillText", "homeMorePaintCellFill", "homeMorePaintCellFillText",
+            "btnXlScanWorkbook", "btnXlScanSheet", "btnXlHygiene", "btnXlCircular",
+            "btnXlFormulaMap", "btnXlDepGraph", "btnXlExportHtmlGraph", "btnXlExportMapBook",
+            "btnXlTracePrec", "btnXlTraceDep", "btnXlPasteRefComment", "btnXlExportAuditBook"
         };
 
         private static readonly string[] CellPaintControlIds =
@@ -154,10 +169,9 @@ namespace OKO.Excel
         {
             try
             {
+                _auditCommands?.Dispose();
                 _cellPainter.Disarm();
-                _capturedRightClickTarget = null;
-                _capturedRightClickHwnd = 0;
-                _capturedRightClickSelectionKey = null;
+                ClearCapturedRightClick();
                 _styleCommands.ClearCaches();
                 _appEventsSubscription?.Dispose();
                 _appEventsSubscription = null;
@@ -174,11 +188,14 @@ namespace OKO.Excel
             OnHostSelectionOrContextChanged();
         }
 
+        public void OnSheetChanged()
+        {
+            _auditCommands?.MarkWorkbookDirty();
+        }
+
         public void OnHostSelectionOrContextChanged()
         {
-            _capturedRightClickTarget = null;
-            _capturedRightClickHwnd = 0;
-            _capturedRightClickSelectionKey = null;
+            ClearCapturedRightClick();
             _formatCommands.ResetSelectionToggleState();
             _alignmentCycle.Reset();
             _lastCfKey = null;
@@ -511,53 +528,73 @@ namespace OKO.Excel
                 : CellColorPaintMode.FillOnly;
         }
 
-        public void OnBeforeRightClick(object sh, object target)
+        private void ClearCapturedRightClick()
         {
-            _capturedRightClickTarget = null;
+            _capturedRightClickSheetName = null;
+            _capturedRightClickRangeAddr = null;
+            _capturedRightClickCellAddr = null;
             _capturedRightClickHwnd = 0;
             _capturedRightClickSelectionKey = null;
+        }
+
+        public void OnBeforeRightClick(object sh, object target)
+        {
+            ClearCapturedRightClick();
+            dynamic selectedSheets = null;
+            dynamic sel = null;
+            dynamic inter = null;
+            dynamic targetWs = null;
             try
             {
                 dynamic win = _app.ActiveWindow;
                 if (win == null) return;
-                if (Convert.ToInt32(win.SelectedSheets.Count) != 1) return;
-                _capturedRightClickHwnd = Convert.ToInt32(win.Hwnd);
+                selectedSheets = win.SelectedSheets;
+                if (Convert.ToInt32(selectedSheets.Count) != 1) return;
+                _capturedRightClickHwnd = Convert.ToInt64(win.Hwnd);
                 _capturedRightClickSelectionKey = GetSelectionKey();
-                if (TryGetSelectedRange(out dynamic sel))
+
+                // Store pure value metadata (sheet name + range & clicked cell addresses) — ZERO live COM Range RCW retention!
+                dynamic dTarget = target;
+                targetWs = dTarget.Worksheet;
+                _capturedRightClickSheetName = Convert.ToString(targetWs.Name);
+                _capturedRightClickCellAddr = ReadRelativeAreaAddress(dTarget);
+
+                if (TryGetSelectedRange(out sel))
                 {
-                    dynamic inter = null;
                     try
                     {
                         inter = _app.Intersect(sel, target);
-                        _capturedRightClickTarget = inter != null ? (object)sel : target;
+                        _capturedRightClickRangeAddr = inter != null
+                            ? ReadRelativeAreaAddress(sel)
+                            : _capturedRightClickCellAddr;
                     }
                     catch
                     {
-                        _capturedRightClickTarget = target;
-                    }
-                    finally
-                    {
-                        ComHelper.SafeRelease((object)inter);
+                        _capturedRightClickRangeAddr = _capturedRightClickCellAddr;
                     }
                 }
                 else
                 {
-                    _capturedRightClickTarget = target;
+                    _capturedRightClickRangeAddr = _capturedRightClickCellAddr;
                 }
             }
             catch
             {
-                _capturedRightClickTarget = null;
-                _capturedRightClickHwnd = 0;
-                _capturedRightClickSelectionKey = null;
+                ClearCapturedRightClick();
+            }
+            finally
+            {
+                ComHelper.SafeRelease((object)inter);
+                ComHelper.SafeRelease((object)sel);
+                ComHelper.SafeRelease((object)targetWs);
+                ComHelper.SafeRelease((object)selectedSheets);
             }
         }
 
         public void OnWorkbookClosing(object wb)
         {
-            _capturedRightClickTarget = null;
-            _capturedRightClickHwnd = 0;
-            _capturedRightClickSelectionKey = null;
+            ClearCapturedRightClick();
+            _auditCommands?.OnWorkbookClosing(wb);
             _styleCommands.EvictWorkbookCache(wb);
             InvalidateRibbon();
         }
@@ -1382,6 +1419,9 @@ namespace OKO.Excel
                 case "CopyFormulaRef":
                     CopyReference(asFormula: true);
                     break;
+                case "PasteRefToComment":
+                    PasteRefToComment();
+                    break;
                 case "BuildInfo":
                     UiPrompts.ShowInfo("OKO - Build Info",
                         BuildMetadata.FormatBuildInfoText("Microsoft Excel (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
@@ -1757,11 +1797,19 @@ namespace OKO.Excel
                 }
 
                 if (selectedCount == 1 &&
-                    _capturedRightClickTarget != null &&
-                    Convert.ToInt32(win.Hwnd) == _capturedRightClickHwnd &&
+                    !string.IsNullOrEmpty(_capturedRightClickSheetName) &&
+                    !string.IsNullOrEmpty(_capturedRightClickRangeAddr) &&
+                    Convert.ToInt64(win.Hwnd) == _capturedRightClickHwnd &&
                     string.Equals(GetSelectionKey(), _capturedRightClickSelectionKey, StringComparison.Ordinal))
                 {
-                    rng = _capturedRightClickTarget;
+                    dynamic ws = null;
+                    try
+                    {
+                        ws = _app.ActiveWorkbook?.Worksheets[_capturedRightClickSheetName];
+                        if (ws != null) rng = ws.Range[_capturedRightClickRangeAddr];
+                    }
+                    catch { rng = null; }
+                    finally { ComHelper.SafeRelease((object)ws); }
                 }
 
                 if (allowGroupedSheets && selectedSheets.Count > 0)
@@ -1835,6 +1883,19 @@ namespace OKO.Excel
             try
             {
                 if (!TryBuildReferenceForSelection(asFormula, out string formatted)) return;
+                if (!asFormula)
+                {
+                    _lastCopiedSheetRef = formatted;
+                    _lastCopiedRangeUrl = string.Empty;
+                    _lastCopiedCloudHost = string.Empty;
+                    _lastCopyWasRefAndLink = false;
+                }
+                else
+                {
+                    // Clear stale ref+link state when user copies a formula reference instead
+                    _lastCopiedRangeUrl = string.Empty;
+                    _lastCopyWasRefAndLink = false;
+                }
                 CopyTextWithFeedback(formatted, asFormula ? "formula reference" : "sheet and cell reference");
             }
             catch (Exception ex)
@@ -1843,9 +1904,7 @@ namespace OKO.Excel
             }
             finally
             {
-                _capturedRightClickTarget = null;
-                _capturedRightClickHwnd = 0;
-                _capturedRightClickSelectionKey = null;
+                ClearCapturedRightClick();
             }
         }
 
@@ -1855,12 +1914,16 @@ namespace OKO.Excel
         /// </summary>
         public void CopyReferenceAndLink()
         {
+            if (_isCopyingRefAndLink) return;
+            _isCopyingRefAndLink = true;
+            dynamic rng = null;
+            dynamic rngWs = null;
             try
             {
                 if (!TryResolveReferenceTarget(
                     allowMultiArea: false,
                     allowGroupedSheets: false,
-                    out dynamic rng,
+                    out rng,
                     out List<string> sheetNames,
                     out List<string> areaAddresses))
                 {
@@ -1874,20 +1937,33 @@ namespace OKO.Excel
                     asFormula: false,
                     quoteSheetName: _settings.ExcelQuoteSheetNameInReference);
 
+                // Extract workbook metadata & cloud host BEFORE any DoEvents pause (prevents re-entrancy RCW invalidation!)
+                rngWs = rng.Worksheet;
+                dynamic wb = rngWs.Parent;
+                string wbPath = string.Empty;
+                string wbFullName = string.Empty;
+                try { wbPath = Convert.ToString(wb.Path) ?? string.Empty; } catch { }
+                try { wbFullName = Convert.ToString(wb.FullName) ?? string.Empty; } catch { }
+                bool isCloud = IsCloudWorkbook(wb);
+                string cloudHost = ExtractHttpsHost(wbFullName);
+
+                ComHelper.SafeRelease((object)rngWs); rngWs = null;
+                ComHelper.SafeRelease((object)rng); rng = null;
+
+                _lastCopiedSheetRef = sheetRef;
+                _lastCopiedRangeUrl = string.Empty;
+                _lastCopiedCloudHost = cloudHost;
+                _lastCopyWasRefAndLink = true;
+
                 if (!ClipboardHelper.TrySetUnicodeText(sheetRef, out string clipErr))
                 {
                     UiPrompts.ShowError("OKO - Clipboard", clipErr);
                     return;
                 }
 
-                dynamic wb = rng.Worksheet.Parent;
-                string wbPath = string.Empty;
-                string wbFullName = string.Empty;
-                try { wbPath = Convert.ToString(wb.Path) ?? string.Empty; } catch { }
-                try { wbFullName = Convert.ToString(wb.FullName) ?? string.Empty; } catch { }
-
                 if (string.IsNullOrWhiteSpace(wbPath) || string.IsNullOrWhiteSpace(wbFullName))
                 {
+                    _lastCopyWasRefAndLink = false;
                     UiPrompts.ShowWarning("OKO - Copy Reference & Link",
                         $"Copied {sheetRef} to the clipboard. Save this workbook first to generate a OneDrive/SharePoint or file-path range link.");
                     return;
@@ -1904,12 +1980,30 @@ namespace OKO.Excel
                     }
                 }
 
-                if (IsCloudWorkbook(wb) && TryInvokeNativeRangeLink())
+                if (isCloud && TryInvokeNativeRangeLink())
                 {
+                    // Native CopyLinkToRange writes an https:// URL asynchronously in M365; briefly poll
+                    // so we cache it deterministically if it lands quickly (eliminating the race on immediate paste!).
+                    if (!UiPrompts.IsHeadlessAutomation && UiPrompts.AutomationHook == null)
+                    {
+                        for (int attempt = 0; attempt < 10; attempt++)
+                        {
+                            System.Windows.Forms.Application.DoEvents();
+                            System.Threading.Thread.Sleep(60);
+                            if (ClipboardHelper.TryGetUnicodeText(out string maybeUrl) &&
+                                !string.Equals(maybeUrl.Trim(), sheetRef, StringComparison.Ordinal) &&
+                                ReferenceFormatter.LooksLikeOfficeCloudLink(maybeUrl.Trim(), cloudHost))
+                            {
+                                _lastCopiedRangeUrl = maybeUrl.Trim();
+                                break;
+                            }
+                        }
+                    }
                     return;
                 }
 
                 string rangeUrl = ReferenceFormatter.BuildWorkbookRangeUrl(wbFullName, sheetName, areaAddr);
+                _lastCopiedRangeUrl = rangeUrl;
                 if (!ClipboardHelper.TrySetUnicodeText(rangeUrl, out string urlErr))
                 {
                     UiPrompts.ShowError("OKO - Clipboard", urlErr);
@@ -1921,10 +2015,253 @@ namespace OKO.Excel
             }
             finally
             {
-                _capturedRightClickTarget = null;
-                _capturedRightClickHwnd = 0;
-                _capturedRightClickSelectionKey = null;
+                ComHelper.SafeRelease((object)rngWs);
+                ComHelper.SafeRelease((object)rng);
+                ClearCapturedRightClick();
+                _isCopyingRefAndLink = false;
             }
+        }
+
+        private static string ExtractHttpsHost(string maybeUrl)
+        {
+            if (string.IsNullOrWhiteSpace(maybeUrl)) return string.Empty;
+            if (Uri.TryCreate(maybeUrl.Trim(), UriKind.Absolute, out Uri uri) &&
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return uri.Host ?? string.Empty;
+            }
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Dynamically pastes the last copied OKO sheet/cell reference and live clipboard range URL
+        /// into the active/right-clicked cell's modern Excel Threaded Comment (creating a new thread or appending a reply).
+        /// Supports Office 2019 / .xls Compatibility Mode fallback to legacy Notes, checks sheet protection before
+        /// prompting, and releases all temporary COM RCWs.
+        /// </summary>
+        public void PasteRefToComment()
+        {
+            dynamic targetCell = null;
+            dynamic targetWs = null;
+            dynamic existingThreaded = null;
+            dynamic replyObj = null;
+            dynamic existingLegacy = null;
+            dynamic newThreaded = null;
+            dynamic newLegacy = null;
+            dynamic legacyShape = null;
+            dynamic legacyTextFrame = null;
+
+            try
+            {
+                // 1. Resolve exact target single cell: right-clicked cell -> ActiveCell -> top-left of selection
+                try
+                {
+                    dynamic win = _app?.ActiveWindow;
+                    if (win != null &&
+                        !string.IsNullOrEmpty(_capturedRightClickSheetName) &&
+                        !string.IsNullOrEmpty(_capturedRightClickCellAddr) &&
+                        Convert.ToInt64(win.Hwnd) == _capturedRightClickHwnd &&
+                        string.Equals(GetSelectionKey(), _capturedRightClickSelectionKey, StringComparison.Ordinal))
+                    {
+                        dynamic ws = null;
+                        try
+                        {
+                            ws = _app.ActiveWorkbook?.Worksheets[_capturedRightClickSheetName];
+                            if (ws != null) targetCell = ws.Range[_capturedRightClickCellAddr];
+                        }
+                        catch { targetCell = null; }
+                        finally { ComHelper.SafeRelease((object)ws); }
+                    }
+                }
+                catch { }
+
+                if (targetCell == null)
+                {
+                    try { targetCell = _app?.ActiveCell; } catch { }
+                }
+                dynamic selRng = null;
+                if (targetCell == null && TryGetSelectedRange(out selRng))
+                {
+                    dynamic selCells = null;
+                    try
+                    {
+                        selCells = selRng.Cells;
+                        targetCell = selCells[1, 1];
+                    }
+                    catch { targetCell = selRng; selRng = null; }
+                    finally
+                    {
+                        ComHelper.SafeRelease((object)selCells);
+                        if (!ReferenceEquals(selRng, targetCell)) ComHelper.SafeRelease((object)selRng);
+                    }
+                }
+                if (targetCell == null)
+                {
+                    UiPrompts.ShowWarning("OKO - Paste Reference to Comment", "Select a target worksheet cell first.");
+                    return;
+                }
+
+                // 2. Build validated payload (blocks unrelated secrets/passwords and remote SMB NTLM URLs!)
+                string activeHost = _lastCopiedCloudHost;
+                if (string.IsNullOrEmpty(activeHost))
+                {
+                    try { activeHost = ExtractHttpsHost(Convert.ToString(_app?.ActiveWorkbook?.FullName)); } catch { }
+                }
+
+                ClipboardHelper.TryGetUnicodeText(out string clipText);
+                string payload = ReferenceFormatter.BuildCommentReferencePayload(
+                    clipText,
+                    _lastCopiedSheetRef,
+                    _lastCopiedRangeUrl,
+                    _lastCopyWasRefAndLink,
+                    activeHost);
+
+                if (string.IsNullOrWhiteSpace(payload))
+                {
+                    UiPrompts.ShowWarning("OKO - Paste Reference to Comment",
+                        "No copied cell reference or link was found. Use 'Copy sheet and cell reference' or 'Copy sheet and cell reference & link' first.");
+                    return;
+                }
+
+                // 3. Check worksheet protection up front (avoid misleading confirm prompt on protected sheet!)
+                try
+                {
+                    targetWs = targetCell.Worksheet;
+                    if (targetWs != null && Convert.ToBoolean(targetWs.ProtectContents))
+                    {
+                        UiPrompts.ShowWarning("OKO - Protected Worksheet",
+                            "This worksheet is protected. Unprotect the sheet (or allow Edit Objects) before adding or editing comments.");
+                        return;
+                    }
+                }
+                catch { }
+
+                // 4. Existing modern Threaded Comment -> append a clean reply
+                try { existingThreaded = targetCell.CommentThreaded; } catch { }
+                if (existingThreaded != null)
+                {
+                    replyObj = existingThreaded.AddReply(payload);
+                    return;
+                }
+
+                // 5. Existing legacy Note -> Excel forbids mixing a Note and Threaded Comment on the same cell
+                try { existingLegacy = targetCell.Comment; } catch { }
+                if (existingLegacy != null)
+                {
+                    if (!UiPrompts.ShowConfirm("OKO - Existing Note",
+                        "This cell already has a legacy Note (Excel cannot hold both a Note and a Threaded Comment on the same cell).\n\nAppend the copied reference/link to the existing Note instead?"))
+                    {
+                        return;
+                    }
+                    string prevText = string.Empty;
+                    try { prevText = Convert.ToString(existingLegacy.Text()) ?? string.Empty; } catch { }
+                    string notePayload = payload.Replace("\r\n", "\n");
+                    string combined = string.IsNullOrEmpty(prevText)
+                        ? notePayload
+                        : prevText.TrimEnd('\r', '\n') + "\n" + notePayload;
+                    existingLegacy.Text(combined);
+                    TryAutoSizeLegacyNote(existingLegacy);
+                    return;
+                }
+
+                // 6. No existing comment/note -> create a modern Threaded Comment, with Office 2019 / .xls fallback to AddComment
+                try
+                {
+                    newThreaded = targetCell.AddCommentThreaded(payload);
+                }
+                catch (Exception threadedEx)
+                {
+                    try
+                    {
+                        newLegacy = targetCell.AddComment(payload.Replace("\r\n", "\n"));
+                        TryAutoSizeLegacyNote(newLegacy);
+                    }
+                    catch
+                    {
+                        throw threadedEx;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                UiPrompts.ShowError("OKO - Paste Reference to Comment",
+                    "Could not insert comment (ensure the worksheet is unprotected and Excel is not in cell Edit Mode): " + ex.Message);
+            }
+            finally
+            {
+                ComHelper.SafeRelease((object)legacyTextFrame);
+                ComHelper.SafeRelease((object)legacyShape);
+                ComHelper.SafeRelease((object)newLegacy);
+                ComHelper.SafeRelease((object)newThreaded);
+                ComHelper.SafeRelease((object)existingLegacy);
+                ComHelper.SafeRelease((object)replyObj);
+                ComHelper.SafeRelease((object)existingThreaded);
+                ComHelper.SafeRelease((object)targetWs);
+                ComHelper.SafeRelease((object)targetCell);
+                ClearCapturedRightClick();
+            }
+        }
+
+        private static void TryAutoSizeLegacyNote(dynamic commentObj)
+        {
+            dynamic shape = null;
+            dynamic textFrame = null;
+            try
+            {
+                shape = commentObj.Shape;
+                if (shape != null)
+                {
+                    textFrame = shape.TextFrame;
+                    textFrame.AutoSize = true;
+                }
+            }
+            catch { }
+            finally
+            {
+                ComHelper.SafeRelease((object)textFrame);
+                ComHelper.SafeRelease((object)shape);
+            }
+        }
+
+        // ---- OKO XL Audit & Visualisation Tab ----
+
+        public bool IsOkoXlWorkbookActionEnabled()
+        {
+            try
+            {
+                return _app != null && _app.ActiveWorkbook != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public void SetShowOkoXlTab(bool show)
+        {
+            _settings.ExcelShowOkoXlTab = show;
+            _settingsStore.Save(_settings);
+            InvalidateRibbon();
+        }
+
+        public WorkbookAuditOptions BuildAuditOptions(AuditScanScope scope, string activeSheetName)
+        {
+            return WorkbookAuditOptions.FromSettings(_settings, scope, activeSheetName);
+        }
+
+        public bool EditAuditSettings(System.Windows.Forms.IWin32Window owner = null)
+        {
+            if (OkoXlSettingsDialog.Show(_settings, owner))
+            {
+                _settingsStore.Save(_settings);
+                return true;
+            }
+            return false;
+        }
+
+        public void ExecuteOkoXlAction(string tag)
+        {
+            _auditCommands.Execute(tag);
         }
 
         private static void CopyTextWithFeedback(string text, string label)
@@ -1939,6 +2276,10 @@ namespace OKO.Excel
 
         public string InvokeCommandForAutomation(string commandId, string arg)
         {
+            if (!UiPrompts.IsIsolatedTestSession && UiPrompts.AutomationHook == null)
+            {
+                return "ERROR:Automation disabled outside isolated test sessions.";
+            }
             try
             {
                 switch (commandId)
@@ -1979,6 +2320,28 @@ namespace OKO.Excel
                         return _cellPainter.IsArmed ? "ARMED" : "DISARMED";
                     case "GetCellPainterState":
                         return _cellPainter.IsArmed ? ("ARMED:" + _cellPainter.ActiveMode) : "IDLE";
+                    case "OkoXl":
+                        ExecuteOkoXlAction(arg);
+                        return "OK";
+                    case "SetShowOkoXlTab":
+                        SetShowOkoXlTab(bool.Parse(arg));
+                        return "OK";
+                    case "PasteRefToComment":
+                        PasteRefToComment();
+                        return "OK";
+                    case "CompareOpenXml":
+                        {
+                            string[] paths = (arg ?? string.Empty).Split('|');
+                            if (paths.Length != 2) return "ERROR:Expected basePath|revPath";
+                            var diff = _auditCommands.CompareOpenXmlFiles(paths[0], paths[1]);
+                            return $"DIFFS:{diff.TotalDifferences}|VBA:{diff.VbaStatus}";
+                        }
+                    case "GetLastAuditSummary":
+                        {
+                            var b = _auditCommands.LastBundle;
+                            if (b == null) return "NONE";
+                            return $"HR:{b.RiskReport.HighRiskCount}|W:{b.RiskReport.WeaknessCount}|O:{b.RiskReport.ObservationCount}|HYG:{b.HygieneReport.ActionNeededCount}|EDGES:{b.DependencyGraph.Edges.Count}";
+                        }
                     default: return "UNKNOWN:" + commandId;
                 }
             }

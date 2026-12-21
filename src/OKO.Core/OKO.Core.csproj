@@ -13,6 +13,7 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Xml" />
@@ -44,6 +45,16 @@
     <Compile Include="Excel\FormulaTransformer.cs" />
     <Compile Include="Excel\ReferenceFormatter.cs" />
     <Compile Include="Excel\ConditionalFormatCycle.cs" />
+    <Compile Include="Excel\Audit\WorkbookAuditModels.cs" />
+    <Compile Include="Excel\Audit\ExcelFormulaReferenceParser.cs" />
+    <Compile Include="Excel\Audit\WorkbookRiskAnalyzer.cs" />
+    <Compile Include="Excel\Audit\FormulaMapBuilder.cs" />
+    <Compile Include="Excel\Audit\DependencyGraphBuilder.cs" />
+    <Compile Include="Excel\Audit\PrecedentDependentTracer.cs" />
+    <Compile Include="Excel\Audit\WorkbookHygieneAnalyzer.cs" />
+    <Compile Include="Excel\Audit\OfflineDependencyHtmlExporter.cs" />
+    <Compile Include="Excel\Audit\OpenXmlWorkbookReader.cs" />
+    <Compile Include="Excel\Audit\WorkbookDiffEngine.cs" />
     <Compile Include="Outlook\DraftParagraphAnalyzer.cs" />
     <Compile Include="Outlook\NumericColumnAnalyzer.cs" />
     <Compile Include="Outlook\ExportNamingService.cs" />

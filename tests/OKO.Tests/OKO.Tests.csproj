@@ -13,6 +13,7 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
@@ -32,6 +33,7 @@
     <Compile Include="TableFormatTests.cs" />
     <Compile Include="CellColorPainterTests.cs" />
     <Compile Include="ApprovedFixTests.cs" />
+    <Compile Include="ExcelAuditCoreTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

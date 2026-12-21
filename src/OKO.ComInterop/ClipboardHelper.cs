@@ -14,10 +14,12 @@ namespace OKO.ComInterop
     /// </summary>
     public static class ClipboardHelper
     {
+        private const uint CfText = 1;
         private const uint CfUnicodeText = 13;
         private const uint GmemMoveable = 0x0002;
         private const int ClipboardAttempts = 15;
         private const int ClipboardRetryDelayMs = 50;
+        private const int DefaultMaxReadChars = 65536;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool OpenClipboard(IntPtr hWndNewOwner);
@@ -27,6 +29,12 @@ namespace OKO.ComInterop
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr GetClipboardData(uint uFormat);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsClipboardFormatAvailable(uint format);
 
         [DllImport("user32.dll")]
         private static extern bool CloseClipboard();
@@ -42,6 +50,9 @@ namespace OKO.ComInterop
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GlobalFree(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern UIntPtr GlobalSize(IntPtr hMem);
 
         private sealed class MessageOnlyOwnerWindow : NativeWindow, IDisposable
         {
@@ -154,6 +165,122 @@ namespace OKO.ComInterop
         /// Returns Tuple(hasRichOrHtml, hasPlainText).
         /// </summary>
         public static Func<Tuple<bool, bool>> AutomationPasteProbe { get; set; }
+
+        /// <summary>
+        /// Optional deterministic hook for reading Unicode clipboard text in automated tests without touching the OS clipboard.
+        /// </summary>
+        public static Func<string> AutomationReadTextHook { get; set; }
+
+        public static bool TryGetUnicodeText(out string text)
+        {
+            return TryGetUnicodeText(out text, DefaultMaxReadChars);
+        }
+
+        public static bool TryGetUnicodeText(out string text, int maxChars)
+        {
+            text = string.Empty;
+            if (maxChars <= 0) maxChars = DefaultMaxReadChars;
+            Func<string> hook = AutomationReadTextHook;
+            if (hook != null)
+            {
+                string raw = hook() ?? string.Empty;
+                text = raw.Length > maxChars ? raw.Substring(0, maxChars) : raw;
+                return !string.IsNullOrEmpty(text);
+            }
+
+            try
+            {
+                bool opened = false;
+                for (int attempt = 0; attempt < ClipboardAttempts; attempt++)
+                {
+                    if (OpenClipboard(IntPtr.Zero))
+                    {
+                        opened = true;
+                        break;
+                    }
+                    if (attempt < ClipboardAttempts - 1)
+                    {
+                        Thread.Sleep(25);
+                    }
+                }
+
+                if (!opened)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    // 1. Prefer CF_UNICODETEXT with GlobalSize bounds checking (prevents AV & LOH spikes)
+                    IntPtr handle = GetClipboardData(CfUnicodeText);
+                    if (handle != IntPtr.Zero)
+                    {
+                        ulong totalBytes = GlobalSize(handle).ToUInt64();
+                        if (totalBytes >= 2)
+                        {
+                            int maxBytes = (int)Math.Min(totalBytes, (ulong)maxChars * 2UL);
+                            int charCap = maxBytes / 2;
+                            IntPtr locked = GlobalLock(handle);
+                            if (locked != IntPtr.Zero)
+                            {
+                                try
+                                {
+                                    char[] buf = new char[charCap];
+                                    Marshal.Copy(locked, buf, 0, charCap);
+                                    int nulIdx = Array.IndexOf(buf, '\0');
+                                    int len = nulIdx >= 0 ? nulIdx : charCap;
+                                    text = len > 0 ? new string(buf, 0, len) : string.Empty;
+                                    return !string.IsNullOrEmpty(text);
+                                }
+                                finally
+                                {
+                                    GlobalUnlock(handle);
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Fallback to CF_TEXT (ANSI) if CF_UNICODETEXT is absent
+                    IntPtr ansiHandle = GetClipboardData(CfText);
+                    if (ansiHandle != IntPtr.Zero)
+                    {
+                        ulong totalBytes = GlobalSize(ansiHandle).ToUInt64();
+                        if (totalBytes >= 1)
+                        {
+                            int byteCap = (int)Math.Min(totalBytes, (ulong)maxChars);
+                            IntPtr locked = GlobalLock(ansiHandle);
+                            if (locked != IntPtr.Zero)
+                            {
+                                try
+                                {
+                                    byte[] buf = new byte[byteCap];
+                                    Marshal.Copy(locked, buf, 0, byteCap);
+                                    int nulIdx = Array.IndexOf(buf, (byte)0);
+                                    int len = nulIdx >= 0 ? nulIdx : byteCap;
+                                    text = len > 0 ? Encoding.Default.GetString(buf, 0, len) : string.Empty;
+                                    return !string.IsNullOrEmpty(text);
+                                }
+                                finally
+                                {
+                                    GlobalUnlock(ansiHandle);
+                                }
+                            }
+                        }
+                    }
+
+                    return false;
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            }
+            catch
+            {
+                text = string.Empty;
+                return false;
+            }
+        }
 
         public static bool HasAnyPasteableContent(out bool hasRichOrHtml, out bool hasPlainText)
         {
