@@ -14,11 +14,12 @@ namespace OKO.Excel
     [Guid("E220D4B2-8C3E-4D9F-8B22-000100000001")]
     [ProgId("OKO.ExcelAddIn")]
     [ClassInterface(ClassInterfaceType.AutoDual)]
-    public class ExcelAddIn : IDTExtensibility2, IRibbonExtensibility
+    public class ExcelAddIn : IDTExtensibility2, IRibbonExtensibility, ICustomTaskPaneConsumer
     {
         private static bool _resolverHooked;
         private object _application;
         private object _addInInst;
+        private ICTPFactory _ctpFactory;
         private object _controllerObj;
 
         static ExcelAddIn()
@@ -54,9 +55,24 @@ namespace OKO.Excel
             {
                 if (_controllerObj == null)
                 {
-                    _controllerObj = new ExcelController(_application);
+                    var ctrl = new ExcelController(_application);
+                    if (_ctpFactory != null)
+                    {
+                        ctrl.SetCtpFactory(_ctpFactory);
+                    }
+                    _controllerObj = ctrl;
                 }
                 return (ExcelController)_controllerObj;
+            }
+        }
+
+        public void CTPFactoryAvailable(ICTPFactory CTPFactoryInst)
+        {
+            EnsureResolver();
+            _ctpFactory = CTPFactoryInst;
+            if (_controllerObj != null)
+            {
+                ((ExcelController)_controllerObj).SetCtpFactory(CTPFactoryInst);
             }
         }
 
@@ -107,7 +123,8 @@ namespace OKO.Excel
                 try { ((dynamic)_addInInst).Object = null; } catch { }
                 _addInInst = null;
             }
-            // Never call Marshal.ReleaseComObject on the shared host Application RCW inside the default AppDomain.
+            // Never call Marshal.ReleaseComObject on shared host Application or CTPFactory RCWs inside the default AppDomain.
+            _ctpFactory = null;
             _application = null;
             if (RemoveMode == ext_DisconnectMode.ext_dm_HostShutdown)
             {

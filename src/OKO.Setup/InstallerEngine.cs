@@ -397,12 +397,26 @@ namespace OKO.Setup
                         report.Log($"[OK] Verified payload: {expected.FileName} ({expected.SizeBytes} bytes, SHA-256 OK, clean paths)");
                     }
 
-                    // Validate every add-in's DLL is present in the manifest
+                    // Validate every add-in's DLL (and any associated Custom Task Pane COM controls) are present in the manifest
                     foreach (AddInRegistrationEntry addIn in manifest.AddIns)
                     {
                         if (!entryMap.ContainsKey(addIn.DllFileName))
                         {
                             report.Fail($"Add-in '{addIn.ProgId}' references missing DLL '{addIn.DllFileName}'.");
+                        }
+                        if (addIn.ComControls != null)
+                        {
+                            foreach (ComControlRegistrationEntry ctrl in addIn.ComControls)
+                            {
+                                if (string.IsNullOrWhiteSpace(ctrl.ProgId) || string.IsNullOrWhiteSpace(ctrl.Clsid) || string.IsNullOrWhiteSpace(ctrl.ClassName))
+                                {
+                                    report.Fail($"Add-in '{addIn.ProgId}' declares an incomplete COM control registration entry.");
+                                }
+                                else if (!entryMap.ContainsKey(ctrl.DllFileName))
+                                {
+                                    report.Fail($"COM control '{ctrl.ProgId}' references missing DLL '{ctrl.DllFileName}'.");
+                                }
+                            }
                         }
                     }
                 }
@@ -546,10 +560,30 @@ namespace OKO.Setup
                         journal.RecordHkcuKeyIntent(RegistryView.Registry32, @"Software\Classes\" + entry.ProgId);
                         journal.RecordHkcuKeyIntent(RegistryView.Registry32, @"Software\Classes\CLSID\" + entry.Clsid);
                     }
+                    if (entry.ComControls != null)
+                    {
+                        foreach (ComControlRegistrationEntry ctrl in entry.ComControls)
+                        {
+                            journal.RecordHkcuKeyIntent(RegistryView.Registry64, @"Software\Classes\" + ctrl.ProgId);
+                            journal.RecordHkcuKeyIntent(RegistryView.Registry64, @"Software\Classes\CLSID\" + ctrl.Clsid);
+                            if (Environment.Is64BitOperatingSystem)
+                            {
+                                journal.RecordHkcuKeyIntent(RegistryView.Registry32, @"Software\Classes\" + ctrl.ProgId);
+                                journal.RecordHkcuKeyIntent(RegistryView.Registry32, @"Software\Classes\CLSID\" + ctrl.Clsid);
+                            }
+                        }
+                    }
                     journal.RecordHkcuKeyIntent(RegistryView.Registry64, entry.OfficeSubKey);
 
                     ComRegistrar.RegisterAddIn(entry, targetDir, manifest.RuntimeVersion);
                     report.Log($"[OK] Registered COM Add-in for {entry.HostKey}: {entry.ProgId} ({entry.Clsid})");
+                    if (entry.ComControls != null)
+                    {
+                        foreach (ComControlRegistrationEntry ctrl in entry.ComControls)
+                        {
+                            report.Log($"[OK] Registered Custom Task Pane control for {entry.HostKey}: {ctrl.ProgId} ({ctrl.Clsid})");
+                        }
+                    }
                 }
 
                 journal.RecordHkcuKeyIntent(RegistryView.Registry64, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OKO");

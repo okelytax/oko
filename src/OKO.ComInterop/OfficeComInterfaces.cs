@@ -112,4 +112,57 @@ namespace OKO.ComInterop
         [DispId(6)]
         void ActivateTabQ([In, MarshalAs(UnmanagedType.BStr)] string ControlID, [In, MarshalAs(UnmanagedType.BStr)] string Namespace);
     }
+
+    /// <summary>
+    /// Standard Microsoft Office MsoCTPDockPosition values for Custom Task Panes.
+    /// </summary>
+    public enum MsoCTPDockPosition
+    {
+        Left = 0,
+        Top = 1,
+        Right = 2,
+        Bottom = 3,
+        Floating = 4
+    }
+
+    /// <summary>
+    /// Standard Microsoft Office MsoCTPDockPositionRestrict values for Custom Task Panes.
+    /// </summary>
+    public enum MsoCTPDockPositionRestrict
+    {
+        None = 0,
+        NoChange = 1,
+        NoHorizontal = 2,
+        NoVertical = 3
+    }
+
+    /// <summary>
+    /// Standard Microsoft Office ICTPFactory interface ({000C033D-0000-0000-C000-000000000046})
+    /// used to create native dockable Custom Task Panes without PIA or VSTO dependencies.
+    /// </summary>
+    [ComImport]
+    [Guid("000C033D-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    public interface ICTPFactory
+    {
+        [DispId(1)]
+        [return: MarshalAs(UnmanagedType.IDispatch)]
+        object CreateCTP(
+            [In, MarshalAs(UnmanagedType.BStr)] string CTPAxID,
+            [In, MarshalAs(UnmanagedType.BStr)] string CTPTitle,
+            [In, MarshalAs(UnmanagedType.Struct)] object CTPParentWindow);
+    }
+
+    /// <summary>
+    /// Standard Microsoft Office ICustomTaskPaneConsumer interface ({000C033E-0000-0000-C000-000000000046}).
+    /// Implemented by COM add-ins that host native dockable side panes.
+    /// </summary>
+    [ComImport]
+    [Guid("000C033E-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    public interface ICustomTaskPaneConsumer
+    {
+        [DispId(1)]
+        void CTPFactoryAvailable([In, MarshalAs(UnmanagedType.Interface)] ICTPFactory CTPFactoryInst);
+    }
 }

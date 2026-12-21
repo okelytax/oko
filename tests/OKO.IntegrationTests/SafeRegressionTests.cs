@@ -19,6 +19,7 @@ namespace OKO.IntegrationTests
     internal static class SafeRegressionTests
     {
         private static string _payload;
+        private static Assembly _setupAssembly;
         private static readonly Dictionary<string, Assembly> Assemblies = new Dictionary<string, Assembly>();
 
         public static int Run(string setup, bool directOffice = false, string hosts = "all")
@@ -38,6 +39,7 @@ namespace OKO.IntegrationTests
             try
             {
                 Assembly setupAssembly = Assembly.Load(File.ReadAllBytes(setup));
+                _setupAssembly = setupAssembly;
                 using (Stream stream = setupAssembly.GetManifestResourceStream("OKO.Setup.Payload.zip"))
                 using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
                 {
@@ -270,6 +272,7 @@ namespace OKO.IntegrationTests
             Require((string)xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlHygiene").Attribute("imageMso") == "FileDocumentInspect");
             Require(xlTab.Descendants(ns + "button").Count(b => (string)b.Attribute("getEnabled") == "GetOkoXlWorkbookActionEnabled") == 12);
             Require(xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlCompare").Attribute("getEnabled") == null);
+            Require((string)xlTab.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnXlOpenWorkbench").Attribute("label") == "Audit Side Pane");
 
             var ids = doc.Descendants().Attributes("id").Select(a => a.Value).ToList();
             Require(ids.Count == ids.Distinct(StringComparer.Ordinal).Count());
@@ -4056,7 +4059,40 @@ namespace OKO.IntegrationTests
                 string safeName = (string)Call(exporterType, "MakeSafeSheetName", "Map_Very Long Financial Model O'Brien", usedSheetNames);
                 Require(safeName.Length <= 31 && !safeName.StartsWith("'", StringComparison.Ordinal) && !safeName.EndsWith("'", StringComparison.Ordinal));
 
-                // 7) OnWorkbookClosing clears cached _lastBundle to prevent multi-MB retention leak!
+                // 7) Hybrid Dockable Custom Task Pane COM contract, ActiveX control attributes, and manifest registration
+                Type addInType = Assemblies["Excel"].GetType("OKO.Excel.ExcelAddIn", true);
+                Require(typeof(ICustomTaskPaneConsumer).IsAssignableFrom(addInType));
+                Type sidePaneType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlSidePaneHost", true);
+                var comVis = (System.Runtime.InteropServices.ComVisibleAttribute)Attribute.GetCustomAttribute(sidePaneType, typeof(System.Runtime.InteropServices.ComVisibleAttribute));
+                var guidAttr = (System.Runtime.InteropServices.GuidAttribute)Attribute.GetCustomAttribute(sidePaneType, typeof(System.Runtime.InteropServices.GuidAttribute));
+                var progAttr = (System.Runtime.InteropServices.ProgIdAttribute)Attribute.GetCustomAttribute(sidePaneType, typeof(System.Runtime.InteropServices.ProgIdAttribute));
+                Require(comVis != null && comVis.Value);
+                Require(guidAttr != null && string.Equals(guidAttr.Value, "E220D4B2-8C3E-4D9F-8B22-000100000011", StringComparison.OrdinalIgnoreCase));
+                Require(progAttr != null && string.Equals(progAttr.Value, "OKO.ExcelTaskPaneHost", StringComparison.Ordinal));
+                using (var hostInst = (IDisposable)Activator.CreateInstance(sidePaneType))
+                {
+                    Require(hostInst != null);
+                }
+                // Also construct & dispose the wide Visualise & Compare window and fallback side window to verify SplitContainer/DPI layouts!
+                object auditCmds = ctrlReloaded.GetType().GetField("_auditCommands", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ctrlReloaded);
+                Type visualWinType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlWorkbenchForm", true);
+                using (var visWin = (IDisposable)Activator.CreateInstance(visualWinType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { auditCmds }, null))
+                {
+                    Require(visWin != null);
+                }
+                Type fallbackWinType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlSidePaneFallbackForm", true);
+                using (var fbWin = (IDisposable)Activator.CreateInstance(fallbackWinType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { auditCmds }, null))
+                {
+                    Require(fbWin != null);
+                }
+                using (Stream mfStream = _setupAssembly.GetManifestResourceStream("OKO.Setup.manifest.json"))
+                using (var sr = new StreamReader(mfStream))
+                {
+                    string mfText = sr.ReadToEnd();
+                    Require(mfText.Contains("OKO.ExcelTaskPaneHost") && mfText.Contains("E220D4B2-8C3E-4D9F-8B22-000100000011"));
+                }
+
+                // 8) OnWorkbookClosing clears cached _lastBundle to prevent multi-MB retention leak!
                 Call(ctrlReloaded, "OnWorkbookClosing", wb);
                 Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "GetLastAuditSummary", "") == "NONE");
 

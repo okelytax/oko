@@ -118,6 +118,11 @@ namespace OKO.Excel
             _ribbon = ribbon;
         }
 
+        public void SetCtpFactory(ICTPFactory factory)
+        {
+            _auditCommands?.SetCtpFactory(factory);
+        }
+
         private static readonly string[] SelectionDynamicControlIds =
         {
             "homeThousands", "homeMillions", "homeUnscaled", "homeDecimals", "homeNegatives", "homePercent", "homeZerosMenu", "homeZeroMixed",
@@ -191,6 +196,12 @@ namespace OKO.Excel
         public void OnSheetChanged()
         {
             _auditCommands?.MarkWorkbookDirty();
+        }
+
+        public void OnWorkbookActivated()
+        {
+            _auditCommands?.PruneClosedWindowPanes();
+            OnHostSelectionOrContextChanged();
         }
 
         public void OnHostSelectionOrContextChanged()

@@ -120,7 +120,16 @@ $manifest = [ordered]@{
             AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
             DllFileName  = 'OKO.Excel.dll'
             FriendlyName = 'OKO for Excel'
-            Description  = 'Formatting, model styles, finance formats, and Lambda library tools for desktop Excel.'
+            Description  = 'Formatting, model styles, finance formats, OKO XL audit/visualisation, and Lambda library tools for desktop Excel.'
+            ComControls  = @(
+                [ordered]@{
+                    ProgId       = 'OKO.ExcelTaskPaneHost'
+                    Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000100000011}'
+                    ClassName    = 'OKO.Excel.Audit.OkoXlSidePaneHost'
+                    AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
+                    DllFileName  = 'OKO.Excel.dll'
+                }
+            )
         },
         [ordered]@{
             HostKey      = 'Word'

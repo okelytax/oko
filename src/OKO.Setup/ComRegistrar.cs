@@ -25,6 +25,7 @@ namespace OKO.Setup
         private static readonly string LegacyProductToken = "Okely" + "Office";
         public static readonly string LegacyUninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + LegacyProductToken;
         private const string DotNetCategoryGuid = "{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}";
+        private const string ActiveXControlCategoryGuid = "{40FC6ED4-2438-11CF-A3DB-080036F12502}";
 
         public static IReadOnlyList<LegacyAddInKeySpec> LegacyAddInEntries { get; } = new[]
         {
@@ -70,6 +71,21 @@ namespace OKO.Setup
                 RegisterComInView(RegistryView.Registry32, entry, codeBase, runtimeVersion);
             }
 
+            // Register any associated ActiveX / Custom Task Pane COM controls (strictly per-user HKCU)
+            if (entry.ComControls != null)
+            {
+                foreach (ComControlRegistrationEntry ctrl in entry.ComControls)
+                {
+                    string ctrlDll = Path.Combine(installDir, ctrl.DllFileName);
+                    string ctrlCodeBase = new Uri(ctrlDll).AbsoluteUri;
+                    RegisterComControlInView(RegistryView.Registry64, ctrl, ctrlCodeBase, runtimeVersion);
+                    if (Environment.Is64BitOperatingSystem)
+                    {
+                        RegisterComControlInView(RegistryView.Registry32, ctrl, ctrlCodeBase, runtimeVersion);
+                    }
+                }
+            }
+
             // Register Office Add-in load entry under HKCU\Software\Microsoft\Office\<Host>\Addins\<ProgId>
             using (RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
             using (RegistryKey addInKey = baseKey.CreateSubKey(entry.OfficeSubKey, writable: true))
@@ -87,6 +103,18 @@ namespace OKO.Setup
             if (Environment.Is64BitOperatingSystem)
             {
                 UnregisterComInView(RegistryView.Registry32, entry.ProgId, entry.Clsid);
+            }
+
+            if (entry.ComControls != null)
+            {
+                foreach (ComControlRegistrationEntry ctrl in entry.ComControls)
+                {
+                    UnregisterComInView(RegistryView.Registry64, ctrl.ProgId, ctrl.Clsid);
+                    if (Environment.Is64BitOperatingSystem)
+                    {
+                        UnregisterComInView(RegistryView.Registry32, ctrl.ProgId, ctrl.Clsid);
+                    }
+                }
             }
 
             using (RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
@@ -238,6 +266,52 @@ namespace OKO.Setup
                         inproc.SetValue("ThreadingModel", "Both", RegistryValueKind.String);
                         inproc.SetValue("Class", entry.ClassName, RegistryValueKind.String);
                         inproc.SetValue("Assembly", entry.AssemblyName, RegistryValueKind.String);
+                        inproc.SetValue("RuntimeVersion", runtimeVersion, RegistryValueKind.String);
+                        inproc.SetValue("CodeBase", codeBase, RegistryValueKind.String);
+                    }
+                }
+            }
+        }
+
+        private static void RegisterComControlInView(RegistryView view, ComControlRegistrationEntry ctrl, string codeBase, string runtimeVersion)
+        {
+            using (RegistryKey hkcu = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+            {
+                using (RegistryKey progKey = hkcu.CreateSubKey(@"Software\Classes\" + ctrl.ProgId, writable: true))
+                {
+                    progKey.SetValue(string.Empty, ctrl.ClassName, RegistryValueKind.String);
+                    using (RegistryKey pClsid = progKey.CreateSubKey("CLSID", writable: true))
+                    {
+                        pClsid.SetValue(string.Empty, ctrl.Clsid, RegistryValueKind.String);
+                    }
+                }
+
+                string clsidRoot = @"Software\Classes\CLSID\" + ctrl.Clsid;
+                using (RegistryKey clsidKey = hkcu.CreateSubKey(clsidRoot, writable: true))
+                {
+                    clsidKey.SetValue(string.Empty, ctrl.ClassName, RegistryValueKind.String);
+                    using (RegistryKey progSub = clsidKey.CreateSubKey("ProgId", writable: true))
+                    {
+                        progSub.SetValue(string.Empty, ctrl.ProgId, RegistryValueKind.String);
+                    }
+                    using (clsidKey.CreateSubKey("Control", writable: true)) { }
+                    using (clsidKey.CreateSubKey("Programmable", writable: true)) { }
+                    using (RegistryKey misc = clsidKey.CreateSubKey("MiscStatus", writable: true))
+                    {
+                        misc.SetValue(string.Empty, "0", RegistryValueKind.String);
+                        using (RegistryKey misc1 = misc.CreateSubKey("1", writable: true))
+                        {
+                            misc1.SetValue(string.Empty, "131473", RegistryValueKind.String);
+                        }
+                    }
+                    using (clsidKey.CreateSubKey(@"Implemented Categories\" + DotNetCategoryGuid, writable: true)) { }
+                    using (clsidKey.CreateSubKey(@"Implemented Categories\" + ActiveXControlCategoryGuid, writable: true)) { }
+                    using (RegistryKey inproc = clsidKey.CreateSubKey("InprocServer32", writable: true))
+                    {
+                        inproc.SetValue(string.Empty, @"%SystemRoot%\System32\mscoree.dll", RegistryValueKind.ExpandString);
+                        inproc.SetValue("ThreadingModel", "Both", RegistryValueKind.String);
+                        inproc.SetValue("Class", ctrl.ClassName, RegistryValueKind.String);
+                        inproc.SetValue("Assembly", ctrl.AssemblyName, RegistryValueKind.String);
                         inproc.SetValue("RuntimeVersion", runtimeVersion, RegistryValueKind.String);
                         inproc.SetValue("CodeBase", codeBase, RegistryValueKind.String);
                     }

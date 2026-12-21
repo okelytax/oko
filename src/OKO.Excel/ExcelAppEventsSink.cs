@@ -70,7 +70,7 @@ namespace OKO.Excel
 
         public void WorkbookActivate(object wb)
         {
-            try { _controller.OnHostSelectionOrContextChanged(); } catch { }
+            try { _controller.OnWorkbookActivated(); } catch { }
         }
 
         public void WorkbookDeactivate(object wb)

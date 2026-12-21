@@ -14,27 +14,47 @@ using OKO.Core.Excel.Audit;
 namespace OKO.Excel.Audit
 {
     /// <summary>
-    /// Coordinates all OKO XL Ribbon actions, manages the single Excel-owned modeless
-    /// <see cref="OkoXlWorkbenchForm"/> instance, keeps snapshots fresh on edits/workbook switches,
-    /// handles workbook-aware safe jump-to-cell navigation, cleans up per-user temp HTML graphs,
-    /// and guarantees clean shutdown disposal on add-in disconnect.
+    /// Hybrid OKO XL UI &amp; command coordinator:
+    /// - Grid-companion workflows (Risks, Tracer, Pre-Share Hygiene) run inside a native dockable Excel
+    ///   Custom Task Pane (<see cref="OkoXlSidePaneHost"/>, per SDI workbook window, with seamless fallback
+    ///   to an Excel-owned modeless side window when ActiveX Custom Task Panes are unavailable).
+    /// - Wide visual &amp; side-by-side workflows (2D Formula Map, Dependency Graph, Open XML Compare)
+    ///   run inside the full-width Excel-owned <see cref="OkoXlWorkbenchForm"/> window.
+    /// Guarantees full COM/task-pane/GDI+ disposal on workbook close and add-in disconnect.
     /// </summary>
     internal sealed class ExcelAuditCommands : IDisposable
     {
         private const int ExcelEditModeHResult = unchecked((int)0x800AC472);
+        private const string SidePaneProgId = "OKO.ExcelTaskPaneHost";
+        private const string SidePaneTitle = "OKO XL — Audit & Trace";
+        private const int DefaultSidePaneWidth = 430;
 
-        private readonly ExcelController _ctrl;
-        private readonly List<string> _generatedTempGraphs = new List<string>();
-        private OkoXlWorkbenchForm _workbench;
-        private OkoXlAnalysisBundle _lastBundle;
-        private WorkbookDiffReport _lastDiff;
-        private bool _isBundleDirty;
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        private sealed class NativeSidePaneEntry
+        {
+            public long WindowHwnd;
+            public dynamic TaskPane;
+            public OkoXlSidePaneHost Control;
+        }
 
         private sealed class ExcelOwnerWindow : IWin32Window
         {
             public IntPtr Handle { get; }
             public ExcelOwnerWindow(IntPtr handle) { Handle = handle; }
         }
+
+        private readonly ExcelController _ctrl;
+        private readonly List<string> _generatedTempGraphs = new List<string>();
+        private readonly Dictionary<long, NativeSidePaneEntry> _nativeSidePanes = new Dictionary<long, NativeSidePaneEntry>();
+        private ICTPFactory _ctpFactory;
+        private OkoXlSidePaneFallbackForm _fallbackSidePaneForm;
+        private OkoXlWorkbenchForm _workbench;
+        private OkoXlAnalysisBundle _lastBundle;
+        private WorkbookDiffReport _lastDiff;
+        private bool _isBundleDirty;
 
         public ExcelAuditCommands(ExcelController ctrl)
         {
@@ -43,6 +63,11 @@ namespace OKO.Excel.Audit
 
         public OkoXlAnalysisBundle LastBundle => _lastBundle;
         public WorkbookDiffReport LastDiff => _lastDiff;
+
+        public void SetCtpFactory(ICTPFactory factory)
+        {
+            _ctpFactory = factory;
+        }
 
         public void MarkWorkbookDirty()
         {
@@ -53,12 +78,45 @@ namespace OKO.Excel.Audit
                 {
                     _workbench.MarkDataStale();
                 }
+                foreach (var entry in _nativeSidePanes.Values)
+                {
+                    if (entry.Control != null && !entry.Control.IsDisposed)
+                    {
+                        entry.Control.MarkDataStale();
+                    }
+                }
+                if (_fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible)
+                {
+                    _fallbackSidePaneForm.SidePaneControl?.MarkDataStale();
+                }
             }
             catch { }
         }
 
+        public void PruneClosedWindowPanes()
+        {
+            if (_nativeSidePanes.Count == 0) return;
+            var deadKeys = new List<long>();
+            foreach (var kv in _nativeSidePanes)
+            {
+                if (kv.Key != 0 && !IsWindow(new IntPtr(kv.Key)))
+                {
+                    deadKeys.Add(kv.Key);
+                }
+            }
+            foreach (long key in deadKeys)
+            {
+                if (_nativeSidePanes.TryGetValue(key, out NativeSidePaneEntry entry))
+                {
+                    _nativeSidePanes.Remove(key);
+                    ReleaseSidePaneEntry(entry, deletePane: false);
+                }
+            }
+        }
+
         public void OnWorkbookClosing(object wb)
         {
+            PruneClosedWindowPanes();
             if (_lastBundle?.Snapshot == null || wb == null) return;
             string closingFull = string.Empty;
             string closingName = string.Empty;
@@ -79,6 +137,11 @@ namespace OKO.Excel.Audit
                 _lastBundle = null;
                 _isBundleDirty = false;
                 try { _workbench?.ClearAnalysisData(); } catch { }
+                foreach (var entry in _nativeSidePanes.Values)
+                {
+                    try { entry.Control?.ClearAnalysisData(); } catch { }
+                }
+                try { _fallbackSidePaneForm?.SidePaneControl?.ClearAnalysisData(); } catch { }
             }
         }
 
@@ -86,47 +149,52 @@ namespace OKO.Excel.Audit
         {
             switch (tag)
             {
+                // Grid-companion audit & trace workflows -> Dockable Audit Side Pane
                 case "ScanWorkbook":
-                    RunScanAndOpen(AuditScanScope.WholeWorkbook, OkoXlTabPageKind.Risks);
+                    RunScanIntoSidePane(AuditScanScope.WholeWorkbook, OkoXlSideTabKind.Risks);
                     break;
                 case "ScanActiveSheet":
-                    RunScanAndOpen(AuditScanScope.ActiveSheet, OkoXlTabPageKind.Risks);
+                    RunScanIntoSidePane(AuditScanScope.ActiveSheet, OkoXlSideTabKind.Risks);
                     break;
                 case "PreShareHygiene":
-                    RunScanAndOpen(AuditScanScope.WholeWorkbook, OkoXlTabPageKind.Hygiene);
+                    RunScanIntoSidePane(AuditScanScope.WholeWorkbook, OkoXlSideTabKind.Hygiene);
                     break;
                 case "CircularRefs":
-                    RunScanAndOpen(AuditScanScope.WholeWorkbook, OkoXlTabPageKind.Risks, circularFilterOnly: true);
+                    RunScanIntoSidePane(AuditScanScope.WholeWorkbook, OkoXlSideTabKind.Risks, circularFilterOnly: true);
                     break;
+                case "TracePrecedents":
+                    RunTraceIntoSidePane(TraceDirection.Precedents);
+                    break;
+                case "TraceDependents":
+                    RunTraceIntoSidePane(TraceDirection.Dependents);
+                    break;
+                case "OpenWorkbench":
+                    ToggleOrShowSidePane();
+                    break;
+
+                // Wide visual & side-by-side comparison workflows -> Full-width Visualise & Compare window
                 case "FormulaMap":
-                    RunScanAndOpen(AuditScanScope.WholeWorkbook, OkoXlTabPageKind.FormulaMap);
+                    RunScanIntoVisualWindow(AuditScanScope.WholeWorkbook, OkoXlVisualTabKind.FormulaMap);
                     break;
                 case "DependencyGraph":
-                    RunScanAndOpen(AuditScanScope.WholeWorkbook, OkoXlTabPageKind.DependencyGraph);
+                    RunScanIntoVisualWindow(AuditScanScope.WholeWorkbook, OkoXlVisualTabKind.DependencyGraph);
                     break;
+                case "CompareWorkbooks":
+                    OpenCompareTab();
+                    break;
+
+                // Standalone export & settings commands
                 case "ExportHtmlGraph":
                     ExportAndOpenHtmlDependencyGraph();
                     break;
                 case "ExportMapBook":
                     ExportFormulaMapWorkbook();
                     break;
-                case "TracePrecedents":
-                    RunTraceAndOpen(TraceDirection.Precedents);
-                    break;
-                case "TraceDependents":
-                    RunTraceAndOpen(TraceDirection.Dependents);
-                    break;
-                case "CompareWorkbooks":
-                    OpenCompareTab();
-                    break;
                 case "ExportAuditBook":
                     ExportAuditReportWorkbook();
                     break;
                 case "OkoXlSettings":
                     ShowSettingsDialog();
-                    break;
-                case "OpenWorkbench":
-                    ShowWorkbench(OkoXlTabPageKind.Risks);
                     break;
             }
         }
@@ -206,17 +274,14 @@ namespace OKO.Excel.Audit
             return _lastDiff;
         }
 
-        public void RescanIntoWorkbench(AuditScanScope scope)
+        public void RescanIntoHybridUi(AuditScanScope scope)
         {
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
                     var bundle = RunAnalysis(scope);
-                    if (_workbench != null && !_workbench.IsDisposed)
-                    {
-                        _workbench.LoadAnalysisBundle(bundle);
-                    }
+                    SyncBundleToOpenSurfaces(bundle);
                 }
                 catch (Exception ex)
                 {
@@ -225,20 +290,22 @@ namespace OKO.Excel.Audit
             });
         }
 
-        public void TraceActiveCellIntoWorkbench(TraceDirection direction, int maxDepth)
+        public void TraceActiveCellIntoSidePane(TraceDirection direction, int maxDepth)
         {
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
                     TraceTreeNode root = TraceActiveCell(direction, maxDepth);
-                    EnsureWorkbench();
-                    // Only reload bundle tabs when the bundle actually changed (preserves Risk/Map/Graph UI state!)
-                    if (_lastBundle != null && !ReferenceEquals(_workbench.CurrentBundle, _lastBundle))
+                    if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+
+                    OkoXlSidePaneHost sidePane = GetOrCreateAndShowSidePane(OkoXlSideTabKind.Tracer);
+                    if (_lastBundle != null && sidePane != null && !ReferenceEquals(sidePane.CurrentBundle, _lastBundle))
                     {
-                        _workbench.LoadAnalysisBundle(_lastBundle);
+                        sidePane.LoadAnalysisBundle(_lastBundle);
                     }
-                    _workbench.LoadTraceTree(root, direction);
+                    sidePane?.LoadTraceTree(root, direction);
+                    SyncBundleToVisualWindowIfOpen(_lastBundle);
                 }
                 catch (Exception ex)
                 {
@@ -247,21 +314,23 @@ namespace OKO.Excel.Audit
             });
         }
 
-        public void RetraceCellIntoWorkbench(string sheetName, int row, int col, TraceDirection direction, int maxDepth)
+        public void RetraceCellIntoSidePane(string sheetName, int row, int col, TraceDirection direction, int maxDepth)
         {
             if (string.IsNullOrWhiteSpace(sheetName) || row < 1 || col < 1) return;
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
                     EnsureBundleMatchesActiveWorkbook();
                     TraceTreeNode root = PrecedentDependentTracer.Trace(_lastBundle.Snapshot, sheetName, row, col, direction, maxDepth);
-                    EnsureWorkbench();
-                    if (_lastBundle != null && !ReferenceEquals(_workbench.CurrentBundle, _lastBundle))
+                    if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+
+                    OkoXlSidePaneHost sidePane = GetOrCreateAndShowSidePane(OkoXlSideTabKind.Tracer);
+                    if (_lastBundle != null && sidePane != null && !ReferenceEquals(sidePane.CurrentBundle, _lastBundle))
                     {
-                        _workbench.LoadAnalysisBundle(_lastBundle);
+                        sidePane.LoadAnalysisBundle(_lastBundle);
                     }
-                    _workbench.LoadTraceTree(root, direction);
+                    sidePane?.LoadTraceTree(root, direction);
                 }
                 catch (Exception ex)
                 {
@@ -272,12 +341,12 @@ namespace OKO.Excel.Audit
 
         public void CompareOpenXmlFilesIntoWorkbench(string baselinePath, string revisedPath)
         {
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
                     WorkbookDiffReport diff = CompareOpenXmlFiles(baselinePath, revisedPath);
-                    EnsureWorkbench();
+                    EnsureVisualWindow();
                     _workbench.LoadCompareReport(diff);
                 }
                 catch (Exception ex)
@@ -287,9 +356,19 @@ namespace OKO.Excel.Audit
             });
         }
 
+        public void ShowSidePane(OkoXlSideTabKind tab)
+        {
+            if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+            OkoXlSidePaneHost host = GetOrCreateAndShowSidePane(tab);
+            if (host != null && _lastBundle != null && !ReferenceEquals(host.CurrentBundle, _lastBundle) && MatchesActiveWorkbook(_lastBundle))
+            {
+                host.LoadAnalysisBundle(_lastBundle);
+            }
+        }
+
         public void ExportAuditReportWorkbook()
         {
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
@@ -306,7 +385,7 @@ namespace OKO.Excel.Audit
 
         public void ExportFormulaMapWorkbook(string singleSheetOnly = null)
         {
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
@@ -323,7 +402,7 @@ namespace OKO.Excel.Audit
 
         public void ExportCompareReportWorkbook(WorkbookDiffReport diff)
         {
-            UseWorkbenchWaitCursor(() =>
+            UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
@@ -410,9 +489,9 @@ namespace OKO.Excel.Audit
             IWin32Window resolvedOwner = owner ?? GetExcelOwnerWindow();
             if (_ctrl.EditAuditSettings(resolvedOwner))
             {
-                if (_workbench != null && !_workbench.IsDisposed && _workbench.Visible && _lastBundle != null)
+                if (_lastBundle != null && HasAnyVisibleSurface())
                 {
-                    RescanIntoWorkbench(_lastBundle.Options?.Scope ?? AuditScanScope.WholeWorkbook);
+                    RescanIntoHybridUi(_lastBundle.Options?.Scope ?? AuditScanScope.WholeWorkbook);
                 }
             }
         }
@@ -576,6 +655,280 @@ namespace OKO.Excel.Audit
             }
         }
 
+        // ---- Hybrid Surface Routing & Native Custom Task Pane Management ----
+
+        private void RunScanIntoSidePane(AuditScanScope scope, OkoXlSideTabKind targetTab, bool circularFilterOnly = false)
+        {
+            UseWaitCursorOnActiveUi(() =>
+            {
+                try
+                {
+                    var bundle = RunAnalysis(scope);
+                    if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+
+                    OkoXlSidePaneHost host = GetOrCreateAndShowSidePane(targetTab);
+                    host?.LoadAnalysisBundle(bundle);
+                    if (circularFilterOnly)
+                    {
+                        host?.FilterRisksToCircularOnly();
+                    }
+                    SyncBundleToVisualWindowIfOpen(bundle);
+                }
+                catch (Exception ex)
+                {
+                    UiPrompts.ShowError("OKO XL - Scan", FormatComAwareError(ex));
+                }
+            });
+        }
+
+        private void RunTraceIntoSidePane(TraceDirection direction)
+        {
+            TraceActiveCellIntoSidePane(direction, 5);
+        }
+
+        private void RunScanIntoVisualWindow(AuditScanScope scope, OkoXlVisualTabKind targetTab)
+        {
+            UseWaitCursorOnActiveUi(() =>
+            {
+                try
+                {
+                    OkoXlAnalysisBundle bundle = (_lastBundle != null && !_isBundleDirty && MatchesActiveWorkbook(_lastBundle) && _lastBundle.Options?.Scope == scope)
+                        ? _lastBundle
+                        : RunAnalysis(scope);
+
+                    if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+
+                    EnsureVisualWindow();
+                    _workbench.LoadAnalysisBundle(bundle);
+                    ShowVisualWindow(targetTab);
+                    SyncBundleToOpenSidePanes(bundle);
+                }
+                catch (Exception ex)
+                {
+                    UiPrompts.ShowError("OKO XL - Scan", FormatComAwareError(ex));
+                }
+            });
+        }
+
+        private void OpenCompareTab()
+        {
+            if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+            EnsureVisualWindow();
+            _workbench.SetDefaultCompareRevisedPath(TryGetActiveWorkbookSavedPath());
+            ShowVisualWindow(OkoXlVisualTabKind.Compare);
+        }
+
+        private void ToggleOrShowSidePane()
+        {
+            if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
+            PruneClosedWindowPanes();
+
+            long hwnd = TryGetActiveWindowHwnd();
+            if (hwnd != 0 && _nativeSidePanes.TryGetValue(hwnd, out NativeSidePaneEntry existing))
+            {
+                try
+                {
+                    bool currentlyVisible = Convert.ToBoolean(existing.TaskPane.Visible);
+                    existing.TaskPane.Visible = !currentlyVisible;
+                    if (!currentlyVisible && _lastBundle != null && !ReferenceEquals(existing.Control?.CurrentBundle, _lastBundle) && MatchesActiveWorkbook(_lastBundle))
+                    {
+                        existing.Control?.LoadAnalysisBundle(_lastBundle);
+                    }
+                    return;
+                }
+                catch
+                {
+                    _nativeSidePanes.Remove(hwnd);
+                    ReleaseSidePaneEntry(existing, deletePane: false);
+                }
+            }
+
+            if (_ctpFactory == null && _fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible)
+            {
+                _fallbackSidePaneForm.Hide();
+                return;
+            }
+
+            ShowSidePane(OkoXlSideTabKind.Risks);
+        }
+
+        /// <summary>
+        /// Gets or creates a native Excel Custom Task Pane anchored to the active SDI Excel window.
+        /// Falls back seamlessly to <see cref="OkoXlSidePaneFallbackForm"/> if <see cref="ICTPFactory"/>
+        /// is unavailable or blocked by enterprise ActiveX policy.
+        /// </summary>
+        private OkoXlSidePaneHost GetOrCreateAndShowSidePane(OkoXlSideTabKind targetTab)
+        {
+            PruneClosedWindowPanes();
+
+            if (_ctpFactory != null)
+            {
+                dynamic activeWindow = null;
+                try
+                {
+                    activeWindow = _ctrl.App?.ActiveWindow;
+                    long hwnd = TryGetWindowHwnd(activeWindow);
+
+                    if (hwnd != 0 && _nativeSidePanes.TryGetValue(hwnd, out NativeSidePaneEntry existing))
+                    {
+                        try
+                        {
+                            existing.Control?.SelectTab(targetTab);
+                            existing.TaskPane.Visible = true;
+                            return existing.Control;
+                        }
+                        catch
+                        {
+                            _nativeSidePanes.Remove(hwnd);
+                            ReleaseSidePaneEntry(existing, deletePane: false);
+                        }
+                    }
+
+                    if (activeWindow != null && hwnd != 0)
+                    {
+                        dynamic pane = _ctpFactory.CreateCTP(SidePaneProgId, SidePaneTitle, (object)activeWindow);
+                        if (pane != null)
+                        {
+                            OkoXlSidePaneHost host = pane.ContentControl as OkoXlSidePaneHost;
+                            if (host != null)
+                            {
+                                host.AttachCommands(this);
+                                host.SelectTab(targetTab);
+                                try { pane.DockPositionRestrict = (int)MsoCTPDockPositionRestrict.NoHorizontal; } catch { }
+                                try { pane.DockPosition = (int)MsoCTPDockPosition.Right; } catch { }
+                                try { pane.Width = DefaultSidePaneWidth; } catch { }
+                                pane.Visible = true;
+                                try { pane.Width = DefaultSidePaneWidth; } catch { }
+
+                                _nativeSidePanes[hwnd] = new NativeSidePaneEntry
+                                {
+                                    WindowHwnd = hwnd,
+                                    TaskPane = pane,
+                                    Control = host
+                                };
+                                return host;
+                            }
+                            else
+                            {
+                                try { pane.Delete(); } catch { }
+                                ComHelper.SafeRelease((object)pane);
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // ActiveX / CTP unavailable or blocked by policy -> fall through to Excel-owned modeless side window
+                }
+                finally
+                {
+                    ComHelper.SafeRelease((object)activeWindow);
+                }
+            }
+
+            return ShowFallbackSidePaneWindow(targetTab);
+        }
+
+        private OkoXlSidePaneHost ShowFallbackSidePaneWindow(OkoXlSideTabKind targetTab)
+        {
+            if (_fallbackSidePaneForm == null || _fallbackSidePaneForm.IsDisposed)
+            {
+                _fallbackSidePaneForm = new OkoXlSidePaneFallbackForm(this);
+            }
+            _fallbackSidePaneForm.SidePaneControl.SelectTab(targetTab);
+
+            if (!_fallbackSidePaneForm.Visible)
+            {
+                IWin32Window owner = GetExcelOwnerWindow();
+                if (owner != null) _fallbackSidePaneForm.Show(owner);
+                else _fallbackSidePaneForm.Show();
+            }
+            else
+            {
+                if (_fallbackSidePaneForm.WindowState == FormWindowState.Minimized)
+                {
+                    _fallbackSidePaneForm.WindowState = FormWindowState.Normal;
+                }
+                _fallbackSidePaneForm.BringToFront();
+            }
+            return _fallbackSidePaneForm.SidePaneControl;
+        }
+
+        private void SyncBundleToOpenSurfaces(OkoXlAnalysisBundle bundle)
+        {
+            SyncBundleToVisualWindowIfOpen(bundle);
+            SyncBundleToOpenSidePanes(bundle);
+        }
+
+        private void SyncBundleToVisualWindowIfOpen(OkoXlAnalysisBundle bundle)
+        {
+            if (bundle != null && _workbench != null && !_workbench.IsDisposed && _workbench.Visible)
+            {
+                _workbench.LoadAnalysisBundle(bundle);
+            }
+        }
+
+        private void SyncBundleToOpenSidePanes(OkoXlAnalysisBundle bundle)
+        {
+            if (bundle == null) return;
+            long activeHwnd = TryGetActiveWindowHwnd();
+            if (activeHwnd != 0 && _nativeSidePanes.TryGetValue(activeHwnd, out NativeSidePaneEntry activeEntry))
+            {
+                try { activeEntry.Control?.LoadAnalysisBundle(bundle); } catch { }
+            }
+            if (_fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible)
+            {
+                try { _fallbackSidePaneForm.SidePaneControl?.LoadAnalysisBundle(bundle); } catch { }
+            }
+        }
+
+        private bool HasAnyVisibleSurface()
+        {
+            if (_workbench != null && !_workbench.IsDisposed && _workbench.Visible) return true;
+            if (_fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible) return true;
+            foreach (var entry in _nativeSidePanes.Values)
+            {
+                try { if (Convert.ToBoolean(entry.TaskPane.Visible)) return true; } catch { }
+            }
+            return false;
+        }
+
+        private long TryGetActiveWindowHwnd()
+        {
+            dynamic win = null;
+            try
+            {
+                win = _ctrl.App?.ActiveWindow;
+                return TryGetWindowHwnd(win);
+            }
+            catch { return 0; }
+            finally { ComHelper.SafeRelease((object)win); }
+        }
+
+        private static long TryGetWindowHwnd(dynamic window)
+        {
+            if (window == null) return 0;
+            try { return Convert.ToInt64(window.Hwnd); }
+            catch { return 0; }
+        }
+
+        private static void ReleaseSidePaneEntry(NativeSidePaneEntry entry, bool deletePane)
+        {
+            if (entry == null) return;
+            if (deletePane && entry.TaskPane != null)
+            {
+                try { entry.TaskPane.Visible = false; } catch { }
+                try { entry.TaskPane.Delete(); } catch { }
+            }
+            if (entry.Control != null)
+            {
+                try { if (!entry.Control.IsDisposed) entry.Control.Dispose(); } catch { }
+                entry.Control = null;
+            }
+            ComHelper.SafeRelease((object)entry.TaskPane);
+            entry.TaskPane = null;
+        }
+
         private void EnsureBundleMatchesActiveWorkbook()
         {
             if (_lastBundle == null || _isBundleDirty || !MatchesActiveWorkbook(_lastBundle))
@@ -620,63 +973,7 @@ namespace OKO.Excel.Audit
                 $"Click NO to include all hidden-sheet formulas for internal review.");
         }
 
-        private void RunScanAndOpen(AuditScanScope scope, OkoXlTabPageKind targetTab, bool circularFilterOnly = false)
-        {
-            UseWorkbenchWaitCursor(() =>
-            {
-                try
-                {
-                    var bundle = RunAnalysis(scope);
-                    if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
-
-                    EnsureWorkbench();
-                    _workbench.LoadAnalysisBundle(bundle);
-                    ShowWorkbench(targetTab);
-                    if (circularFilterOnly)
-                    {
-                        _workbench.FilterRisksToCircularOnly();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    UiPrompts.ShowError("OKO XL - Scan", FormatComAwareError(ex));
-                }
-            });
-        }
-
-        private void RunTraceAndOpen(TraceDirection direction)
-        {
-            UseWorkbenchWaitCursor(() =>
-            {
-                try
-                {
-                    TraceTreeNode root = TraceActiveCell(direction, 5);
-                    if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
-
-                    EnsureWorkbench();
-                    if (_lastBundle != null && !ReferenceEquals(_workbench.CurrentBundle, _lastBundle))
-                    {
-                        _workbench.LoadAnalysisBundle(_lastBundle);
-                    }
-                    _workbench.LoadTraceTree(root, direction);
-                    ShowWorkbench(OkoXlTabPageKind.Tracer);
-                }
-                catch (Exception ex)
-                {
-                    UiPrompts.ShowWarning("OKO XL - Tracer", FormatComAwareError(ex));
-                }
-            });
-        }
-
-        private void OpenCompareTab()
-        {
-            if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
-            EnsureWorkbench();
-            _workbench.SetDefaultCompareRevisedPath(TryGetActiveWorkbookSavedPath());
-            ShowWorkbench(OkoXlTabPageKind.Compare);
-        }
-
-        private void EnsureWorkbench()
+        private void EnsureVisualWindow()
         {
             if (_workbench == null || _workbench.IsDisposed)
             {
@@ -695,10 +992,10 @@ namespace OKO.Excel.Audit
             return null;
         }
 
-        private void ShowWorkbench(OkoXlTabPageKind tab)
+        private void ShowVisualWindow(OkoXlVisualTabKind tab)
         {
             if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
-            EnsureWorkbench();
+            EnsureVisualWindow();
             _workbench.SelectTab(tab);
 
             if (!_workbench.Visible)
@@ -718,14 +1015,17 @@ namespace OKO.Excel.Audit
             }
         }
 
-        private void UseWorkbenchWaitCursor(Action action)
+        private void UseWaitCursorOnActiveUi(Action action)
         {
             bool hadWb = _workbench != null && !_workbench.IsDisposed && _workbench.Visible;
+            bool hadFb = _fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible;
             if (hadWb) _workbench.UseWaitCursor = true;
+            if (hadFb) _fallbackSidePaneForm.UseWaitCursor = true;
             try { action(); }
             finally
             {
                 if (hadWb && _workbench != null && !_workbench.IsDisposed) _workbench.UseWaitCursor = false;
+                if (hadFb && _fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed) _fallbackSidePaneForm.UseWaitCursor = false;
             }
         }
 
@@ -785,7 +1085,6 @@ namespace OKO.Excel.Audit
 
         private static string SanitizeFileStem(string name)
         {
-            // Strip raw invalid chars FIRST before any extension trimming (avoids ArgumentException on crafted names!)
             string raw = name ?? "Workbook";
             int dot = raw.LastIndexOf('.');
             if (dot > 0)
@@ -827,15 +1126,26 @@ namespace OKO.Excel.Audit
             }
             _generatedTempGraphs.Clear();
 
+            // Cleanly hide, delete, dispose, and release every per-window native Excel Custom Task Pane
+            var allEntries = _nativeSidePanes.Values.ToList();
+            _nativeSidePanes.Clear();
+            foreach (var entry in allEntries)
+            {
+                ReleaseSidePaneEntry(entry, deletePane: true);
+            }
+            _ctpFactory = null;
+
+            if (_fallbackSidePaneForm != null)
+            {
+                try { _fallbackSidePaneForm.ForceCloseForShutdown(); } catch { }
+                try { if (!_fallbackSidePaneForm.IsDisposed) _fallbackSidePaneForm.Dispose(); } catch { }
+                _fallbackSidePaneForm = null;
+            }
+
             if (_workbench != null)
             {
-                try
-                {
-                    _workbench.ClearAnalysisData();
-                    _workbench.ForceCloseForShutdown();
-                    _workbench.Dispose();
-                }
-                catch { }
+                try { _workbench.ForceCloseForShutdown(); } catch { }
+                try { if (!_workbench.IsDisposed) _workbench.Dispose(); } catch { }
                 _workbench = null;
             }
         }

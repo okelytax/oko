@@ -11,6 +11,15 @@ namespace OKO.Setup
         public string Sha256 { get; set; }
     }
 
+    public sealed class ComControlRegistrationEntry
+    {
+        public string ProgId { get; set; }
+        public string Clsid { get; set; }
+        public string ClassName { get; set; }
+        public string AssemblyName { get; set; }
+        public string DllFileName { get; set; }
+    }
+
     public sealed class AddInRegistrationEntry
     {
         public string HostKey { get; set; }        // Excel | Word | PowerPoint | Outlook
@@ -22,6 +31,7 @@ namespace OKO.Setup
         public string DllFileName { get; set; }
         public string FriendlyName { get; set; }
         public string Description { get; set; }
+        public List<ComControlRegistrationEntry> ComControls { get; set; } = new List<ComControlRegistrationEntry>();
     }
 
     public sealed class PackageManifest

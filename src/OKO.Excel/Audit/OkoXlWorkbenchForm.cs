@@ -12,21 +12,17 @@ using OKO.Core.Excel.Audit;
 
 namespace OKO.Excel.Audit
 {
-    internal enum OkoXlTabPageKind
+    internal enum OkoXlVisualTabKind
     {
-        Risks = 0,
-        FormulaMap = 1,
-        DependencyGraph = 2,
-        Tracer = 3,
-        Hygiene = 4,
-        Compare = 5
+        FormulaMap = 0,
+        DependencyGraph = 1,
+        Compare = 2
     }
 
     /// <summary>
-    /// High-DPI modeless WinForms workbench owned by Excel's HWND, hosting all six OKO XL views
-    /// (Risks &amp; Matrix, Virtual-Scrolled 2D Formula Map with sticky headers, Interactive GDI+ Dependency Graph
-    /// with zero handle leaks, Precedent/Dependent Tracer, Pre-Share Hygiene, and responsive Open XML Workbook Compare)
-    /// with workbook-aware live jump-to-cell into Excel and clean resource disposal.
+    /// High-DPI modeless WinForms window owned by Excel's HWND, dedicated to the wide visual &amp; side-by-side
+    /// OKO XL views (1. 2D Formula Map, 2. Interactive GDI+ Dependency Graph, 3. Open XML Workbook Compare).
+    /// Grid-companion workflows (Risks, Tracer, Hygiene) live in the native dockable <see cref="OkoXlSidePaneHost"/>.
     /// </summary>
     internal sealed class OkoXlWorkbenchForm : Form
     {
@@ -54,43 +50,19 @@ namespace OKO.Excel.Audit
         private Label _lblWarningsBadge;
         private TabControl _tabs;
 
-        // Tab 1: Risks
-        private ListView _lvSheetMatrix;
-        private ComboBox _cmbRiskSeverity;
-        private ComboBox _cmbRiskSheet;
-        private TextBox _txtRiskSearch;
-        private Label _lblRiskFilterCount;
-        private ListView _lvFindings;
-        private TextBox _txtFindingDetail;
-
-        // Tab 2: Formula Map
+        // Tab 1: Formula Map
         private ComboBox _cmbMapSheet;
         private TrackBar _trkMapZoom;
         private Label _lblMapStats;
         private Label _lblMapHover;
         private FormulaMapCanvas _mapCanvas;
 
-        // Tab 3: Dependency Graph
+        // Tab 2: Dependency Graph
         private DependencyGraphCanvas _graphCanvas;
         private Label _lblGraphSelection;
         private ListView _lvGraphLinks;
 
-        // Tab 4: Tracer
-        private RadioButton _radTracePrec;
-        private RadioButton _radTraceDep;
-        private NumericUpDown _numTraceDepth;
-        private Label _lblTraceRoot;
-        private TreeView _tvTrace;
-        private TextBox _txtTraceFormula;
-        private TraceTreeNode _lastTraceRoot;
-        private bool _updatingTraceControls;
-
-        // Tab 5: Hygiene
-        private Label _lblHygieneSummary;
-        private ListView _lvHygiene;
-        private TextBox _txtHygieneDetail;
-
-        // Tab 6: Compare
+        // Tab 3: Compare
         private TextBox _txtBaseFile;
         private TextBox _txtRevFile;
         private Button _btnExportCompareTab;
@@ -107,7 +79,7 @@ namespace OKO.Excel.Audit
             _monoFont = new Font("Consolas", 8.75f);
 
             UiPrompts.BeginDialogLayout(this, _baseFont);
-            Text = "OKO XL — Spreadsheet Check & Visualisation";
+            Text = "OKO XL — Visualise & Compare";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(860, 560);
             ShowInTaskbar = true;
@@ -134,26 +106,18 @@ namespace OKO.Excel.Audit
         public void ClearAnalysisData()
         {
             _bundle = null;
-            _lastTraceRoot = null;
             if (IsDisposed) return;
             try
             {
-                Text = "OKO XL — Spreadsheet Check & Visualisation";
+                Text = "OKO XL — Visualise & Compare";
                 _lblStatusBadge.Text = "No scan loaded — click Rescan (F5) to inspect the active workbook.";
                 _lblStatusBadge.ForeColor = Color.FromArgb(0x47, 0x55, 0x69);
                 ResetRescanButtonStyle();
                 _lblWarningsBadge.Visible = false;
-                _lvSheetMatrix?.Items.Clear();
-                _lvFindings?.Items.Clear();
-                if (_lblRiskFilterCount != null) _lblRiskFilterCount.Text = string.Empty;
-                if (_txtFindingDetail != null) _txtFindingDetail.Text = string.Empty;
+                _cmbMapSheet?.Items.Clear();
                 _mapCanvas?.SetData(null, null);
                 _graphCanvas?.SetGraph(null);
                 _lvGraphLinks?.Items.Clear();
-                _tvTrace?.Nodes.Clear();
-                if (_txtTraceFormula != null) _txtTraceFormula.Text = string.Empty;
-                _lvHygiene?.Items.Clear();
-                if (_txtHygieneDetail != null) _txtHygieneDetail.Text = string.Empty;
             }
             catch { }
         }
@@ -212,27 +176,18 @@ namespace OKO.Excel.Audit
         {
             if (e.KeyCode == Keys.F5)
             {
-                _commands.RescanIntoWorkbench(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
+                _commands.RescanIntoHybridUi(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
                 e.Handled = true;
                 return;
             }
-            if (e.KeyCode == Keys.Escape)
+            if (e.KeyCode == Keys.Escape && !(ActiveControl is TextBox))
             {
-                if (ActiveControl == _txtRiskSearch && !string.IsNullOrEmpty(_txtRiskSearch.Text))
-                {
-                    _txtRiskSearch.Clear();
-                    e.Handled = true;
-                    return;
-                }
-                if (!(ActiveControl is TextBox))
-                {
-                    Hide();
-                    e.Handled = true;
-                }
+                Hide();
+                e.Handled = true;
             }
         }
 
-        public void SelectTab(OkoXlTabPageKind kind)
+        public void SelectTab(OkoXlVisualTabKind kind)
         {
             int idx = (int)kind;
             if (idx >= 0 && idx < _tabs.TabCount)
@@ -241,21 +196,12 @@ namespace OKO.Excel.Audit
             }
         }
 
-        public void FilterRisksToCircularOnly()
-        {
-            SelectTab(OkoXlTabPageKind.Risks);
-            _cmbRiskSeverity.SelectedIndex = 0;
-            _cmbRiskSheet.SelectedIndex = 0;
-            _txtRiskSearch.Text = "Circular";
-            RefreshFindingsList();
-        }
-
         public void LoadAnalysisBundle(OkoXlAnalysisBundle bundle)
         {
             _bundle = bundle;
-            if (bundle == null) return;
+            if (bundle == null || IsDisposed) return;
 
-            Text = $"OKO XL — {bundle.Snapshot?.WorkbookName ?? "Workbook"}";
+            Text = $"OKO XL — Visualise & Compare — {bundle.Snapshot?.WorkbookName ?? "Workbook"}";
             _cmbScope.SelectedIndex = bundle.Options?.Scope == AuditScanScope.ActiveSheet ? 1 : 0;
             ResetRescanButtonStyle();
 
@@ -276,51 +222,8 @@ namespace OKO.Excel.Audit
                 _lblWarningsBadge.Visible = false;
             }
 
-            PopulateRisksTab(bundle);
             PopulateFormulaMapTab(bundle);
             PopulateDependencyGraphTab(bundle);
-            PopulateHygieneTab(bundle);
-        }
-
-        public void LoadTraceTree(TraceTreeNode root, TraceDirection direction)
-        {
-            SelectTab(OkoXlTabPageKind.Tracer);
-            _lastTraceRoot = root;
-            _updatingTraceControls = true;
-            try
-            {
-                _radTracePrec.Checked = direction == TraceDirection.Precedents;
-                _radTraceDep.Checked = direction == TraceDirection.Dependents;
-            }
-            finally
-            {
-                _updatingTraceControls = false;
-            }
-            _tvTrace.BeginUpdate();
-            _tvTrace.Nodes.Clear();
-            if (root != null)
-            {
-                _lblTraceRoot.Text = $"{(direction == TraceDirection.Precedents ? "Precedents" : "Dependents")} of {root.SheetName}!{root.Address}";
-                TreeNode uiRoot = BuildUiTreeNode(root);
-                if (uiRoot.Nodes.Count == 0)
-                {
-                    var emptyChild = new TreeNode(direction == TraceDirection.Precedents
-                        ? "(No upstream precedents — constant or self-contained formula)"
-                        : "(No downstream dependents found in scanned worksheets)")
-                    {
-                        ForeColor = Color.FromArgb(0x64, 0x74, 0x8B)
-                    };
-                    uiRoot.Nodes.Add(emptyChild);
-                }
-                _tvTrace.Nodes.Add(uiRoot);
-                uiRoot.Expand();
-                foreach (TreeNode child in uiRoot.Nodes) child.Expand();
-                _tvTrace.SelectedNode = uiRoot;
-                _txtTraceFormula.Text = string.IsNullOrEmpty(root.Formula)
-                    ? $"{root.SheetName}!{root.Address} = {root.ValueDisplay}"
-                    : $"{root.SheetName}!{root.Address}:  {root.Formula}   =>   {root.ValueDisplay}";
-            }
-            _tvTrace.EndUpdate();
         }
 
         public void SetDefaultCompareRevisedPath(string path)
@@ -336,7 +239,7 @@ namespace OKO.Excel.Audit
             _lastDiff = diff;
             _compareSheetFilter = null;
             if (_btnExportCompareTab != null) _btnExportCompareTab.Enabled = diff != null;
-            SelectTab(OkoXlTabPageKind.Compare);
+            SelectTab(OkoXlVisualTabKind.Compare);
             if (diff == null) return;
 
             UpdateCompareSummaryBanner();
@@ -405,17 +308,21 @@ namespace OKO.Excel.Audit
         {
             // Top bar (explicit design width BEFORE adding Right-anchored controls so anchors map cleanly at every width!)
             var topBar = new Panel { Size = new Size(1080, 46), Dock = DockStyle.Top, BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9), Padding = new Padding(10, 8, 10, 8) };
-            var lblScope = new Label { Text = "Scope:", Left = 10, Top = 14, Width = 46, AutoSize = false };
-            _cmbScope = new ComboBox { Left = 58, Top = 10, Width = 132, DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblScope = new Label { Text = "Scope:", Left = 10, Top = 14, Width = 44, AutoSize = false };
+            _cmbScope = new ComboBox { Left = 56, Top = 10, Width = 126, DropDownStyle = ComboBoxStyle.DropDownList };
             _cmbScope.Items.AddRange(new object[] { "Whole Workbook", "Active Sheet" });
             _cmbScope.SelectedIndex = 0;
             _toolTip.SetToolTip(_cmbScope, "Choose whether Rescan inspects the whole workbook or only the active worksheet.");
 
-            _btnRescan = new Button { Text = "Rescan", Left = 198, Top = 9, Width = 78, Height = 27 };
-            _btnRescan.Click += (s, e) => _commands.RescanIntoWorkbench(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
-            _toolTip.SetToolTip(_btnRescan, "Re-read the active workbook and refresh all OKO XL tabs (Shortcut: F5).");
+            _btnRescan = new Button { Text = "Rescan", Left = 188, Top = 9, Width = 72, Height = 27 };
+            _btnRescan.Click += (s, e) => _commands.RescanIntoHybridUi(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
+            _toolTip.SetToolTip(_btnRescan, "Re-read the active workbook and refresh both the Visualise window and Audit Side Pane (F5).");
 
-            var btnExportMenu = new Button { Text = "Export ▼", Left = 282, Top = 9, Width = 86, Height = 27 };
+            var btnSidePane = new Button { Text = "Audit Side Pane", Left = 266, Top = 9, Width = 112, Height = 27 };
+            btnSidePane.Click += (s, e) => _commands.ShowSidePane(OkoXlSideTabKind.Risks);
+            _toolTip.SetToolTip(btnSidePane, "Open the dockable Audit Side Pane (Risks, Tracer & Pre-Share Hygiene) beside your Excel sheet.");
+
+            var btnExportMenu = new Button { Text = "Export ▼", Left = 384, Top = 9, Width = 84, Height = 27 };
             _exportCtx = new ContextMenuStrip();
             _mnuExportAudit = _exportCtx.Items.Add("Export Audit Report Workbook (.xlsx)", null, (s, e) => _commands.ExportAuditReportWorkbook());
             _mnuExportMap = _exportCtx.Items.Add("Export 1:1 Formula Map Workbook (.xlsx)", null, (s, e) => _commands.ExportFormulaMapWorkbook());
@@ -433,16 +340,16 @@ namespace OKO.Excel.Audit
             btnExportMenu.Click += (s, e) => _exportCtx.Show(btnExportMenu, new Point(0, btnExportMenu.Height));
             _toolTip.SetToolTip(btnExportMenu, "Export findings, 1:1 formula maps, offline HTML graph, or comparison diffs into a new unsaved file.");
 
-            var btnSettings = new Button { Text = "Settings...", Left = 374, Top = 9, Width = 82, Height = 27 };
+            var btnSettings = new Button { Text = "Settings...", Left = 474, Top = 9, Width = 78, Height = 27 };
             btnSettings.Click += (s, e) => _commands.ShowSettingsDialog(this);
             _toolTip.SetToolTip(btnSettings, "Configure allowed formula constants, nested-IF/length limits, and compare tolerance.");
 
             _lblWarningsBadge = new Label
             {
                 Text = string.Empty,
-                Left = 464,
+                Left = 560,
                 Top = 14,
-                Width = 128,
+                Width = 114,
                 ForeColor = Color.FromArgb(0xB4, 0x53, 0x09),
                 Font = _boldFont,
                 Visible = false,
@@ -460,9 +367,9 @@ namespace OKO.Excel.Audit
             _lblStatusBadge = new Label
             {
                 Text = "Ready — click Rescan (F5) to inspect the active workbook.",
-                Left = 598,
+                Left = 678,
                 Top = 14,
-                Width = 470,
+                Width = 390,
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 TextAlign = ContentAlignment.MiddleRight,
                 Font = _boldFont,
@@ -470,258 +377,21 @@ namespace OKO.Excel.Audit
                 AutoEllipsis = true
             };
 
-            topBar.Controls.AddRange(new Control[] { lblScope, _cmbScope, _btnRescan, btnExportMenu, btnSettings, _lblWarningsBadge, _lblStatusBadge });
+            topBar.Controls.AddRange(new Control[] { lblScope, _cmbScope, _btnRescan, btnSidePane, btnExportMenu, btnSettings, _lblWarningsBadge, _lblStatusBadge });
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
-            _tabs.TabPages.Add(BuildRisksTab());
             _tabs.TabPages.Add(BuildFormulaMapTab());
             _tabs.TabPages.Add(BuildDependencyGraphTab());
-            _tabs.TabPages.Add(BuildTracerTab());
-            _tabs.TabPages.Add(BuildHygieneTab());
             _tabs.TabPages.Add(BuildCompareTab());
 
             Controls.Add(_tabs);
             Controls.Add(topBar);
         }
 
-        // ---- TAB 1: RISKS & QUALITY MATRIX ----
-        private TabPage BuildRisksTab()
-        {
-            var tp = new TabPage("1. Risks & Matrix") { Padding = new Padding(6) };
-
-            var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 155 };
-
-            // Top: Per-sheet quality matrix
-            _lvSheetMatrix = CreateStandardListView();
-            _lvSheetMatrix.Columns.Add("Worksheet (double-click to filter)", 215);
-            _lvSheetMatrix.Columns.Add("Visibility", 85);
-            _lvSheetMatrix.Columns.Add("Populated", 85, HorizontalAlignment.Right);
-            _lvSheetMatrix.Columns.Add("Formulas", 85, HorizontalAlignment.Right);
-            _lvSheetMatrix.Columns.Add("High Risk", 85, HorizontalAlignment.Right);
-            _lvSheetMatrix.Columns.Add("Weakness", 85, HorizontalAlignment.Right);
-            _lvSheetMatrix.Columns.Add("Observation", 95, HorizontalAlignment.Right);
-            _lvSheetMatrix.Columns.Add("Total", 75, HorizontalAlignment.Right);
-            _lvSheetMatrix.DoubleClick += (s, e) =>
-            {
-                if (_lvSheetMatrix.SelectedItems.Count == 1)
-                {
-                    string sh = _lvSheetMatrix.SelectedItems[0].Text;
-                    int idx = _cmbRiskSheet.FindStringExact(sh);
-                    if (idx >= 0) _cmbRiskSheet.SelectedIndex = idx;
-                }
-            };
-            split.Panel1.Controls.Add(_lvSheetMatrix);
-
-            // Bottom: Filter bar + findings + detail box (explicit Size before Right-anchored controls!)
-            var filterPanel = new Panel { Size = new Size(1060, 36), Dock = DockStyle.Top };
-            var lblSev = new Label { Text = "Severity:", Left = 4, Top = 10, Width = 54 };
-            _cmbRiskSeverity = new ComboBox { Left = 60, Top = 6, Width = 114, DropDownStyle = ComboBoxStyle.DropDownList };
-            _cmbRiskSeverity.Items.AddRange(new object[] { "All Severities", "High Risk", "Weakness", "Observation" });
-            _cmbRiskSeverity.SelectedIndex = 0;
-            _cmbRiskSeverity.SelectedIndexChanged += (s, e) => RefreshFindingsList();
-
-            var lblSh = new Label { Text = "Sheet:", Left = 180, Top = 10, Width = 42 };
-            _cmbRiskSheet = new ComboBox { Left = 224, Top = 6, Width = 152, DropDownStyle = ComboBoxStyle.DropDownList };
-            _cmbRiskSheet.Items.Add("All Sheets");
-            _cmbRiskSheet.SelectedIndex = 0;
-            _cmbRiskSheet.SelectedIndexChanged += (s, e) => RefreshFindingsList();
-
-            var lblSearch = new Label { Text = "Search:", Left = 384, Top = 10, Width = 48 };
-            _txtRiskSearch = new TextBox { Left = 434, Top = 6, Width = 190, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            _txtRiskSearch.TextChanged += (s, e) => RefreshFindingsList();
-
-            var btnClearFilter = new Button { Text = "Clear", Left = 630, Top = 5, Width = 54, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnClearFilter.Click += (s, e) =>
-            {
-                _cmbRiskSeverity.SelectedIndex = 0;
-                _cmbRiskSheet.SelectedIndex = 0;
-                _txtRiskSearch.Clear();
-            };
-            _toolTip.SetToolTip(btnClearFilter, "Reset Severity, Sheet, and Search filters.");
-
-            _lblRiskFilterCount = new Label
-            {
-                Left = 690,
-                Top = 10,
-                Width = 170,
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = Color.FromArgb(0x47, 0x55, 0x69),
-                AutoEllipsis = true
-            };
-
-            var btnCopyFinding = new Button { Text = "Copy", Left = 866, Top = 5, Width = 62, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnCopyFinding.Click += (s, e) => CopySelectedFinding();
-            _toolTip.SetToolTip(btnCopyFinding, "Copy selected finding details to the clipboard (Ctrl+C).");
-
-            var btnJump = new Button { Text = "Jump to Cell", Left = 934, Top = 5, Width = 116, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnJump.Click += (s, e) => JumpToSelectedFinding();
-            _toolTip.SetToolTip(btnJump, "Select this range in Excel (Enter or double-click).");
-
-            filterPanel.Controls.AddRange(new Control[] { lblSev, _cmbRiskSeverity, lblSh, _cmbRiskSheet, lblSearch, _txtRiskSearch, btnClearFilter, _lblRiskFilterCount, btnCopyFinding, btnJump });
-
-            _lvFindings = CreateStandardListView();
-            _lvFindings.Columns.Add("Severity", 88);
-            _lvFindings.Columns.Add("Sheet", 125);
-            _lvFindings.Columns.Add("Range", 92);
-            _lvFindings.Columns.Add("Cells", 52, HorizontalAlignment.Right);
-            _lvFindings.Columns.Add("Finding", 250);
-            _lvFindings.Columns.Add("Sample Formula / Value", 360);
-            _lvFindings.SelectedIndexChanged += (s, e) => ShowSelectedFindingDetail();
-            _lvFindings.DoubleClick += (s, e) => JumpToSelectedFinding();
-            _lvFindings.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter) { JumpToSelectedFinding(); e.Handled = true; }
-                else if (e.Control && e.KeyCode == Keys.C) { CopySelectedFinding(); e.Handled = true; }
-            };
-
-            _txtFindingDetail = new TextBox
-            {
-                Dock = DockStyle.Bottom,
-                Height = 82,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(0xF8, 0xFA, 0xFC),
-                Font = _monoFont
-            };
-
-            split.Panel2.Controls.Add(_lvFindings);
-            split.Panel2.Controls.Add(filterPanel);
-            split.Panel2.Controls.Add(_txtFindingDetail);
-
-            tp.Controls.Add(split);
-            return tp;
-        }
-
-        private void PopulateRisksTab(OkoXlAnalysisBundle bundle)
-        {
-            _lvSheetMatrix.BeginUpdate();
-            _lvSheetMatrix.Items.Clear();
-            foreach (var sq in bundle.RiskReport.SheetSummaries)
-            {
-                var lvi = new ListViewItem(new[]
-                {
-                    sq.SheetName,
-                    sq.Visibility.ToString(),
-                    sq.NonEmptyCells.ToString("N0"),
-                    sq.FormulaCells.ToString("N0"),
-                    sq.HighRiskCount.ToString("N0"),
-                    sq.WeaknessCount.ToString("N0"),
-                    sq.ObservationCount.ToString("N0"),
-                    sq.TotalIssues.ToString("N0")
-                });
-                if (sq.HighRiskCount > 0) lvi.ForeColor = Color.FromArgb(0x99, 0x1B, 0x1B);
-                _lvSheetMatrix.Items.Add(lvi);
-            }
-            _lvSheetMatrix.EndUpdate();
-
-            _cmbRiskSheet.BeginUpdate();
-            _cmbRiskSheet.Items.Clear();
-            _cmbRiskSheet.Items.Add("All Sheets");
-            foreach (var sq in bundle.RiskReport.SheetSummaries) _cmbRiskSheet.Items.Add(sq.SheetName);
-            _cmbRiskSheet.SelectedIndex = 0;
-            _cmbRiskSheet.EndUpdate();
-
-            RefreshFindingsList();
-        }
-
-        private void RefreshFindingsList()
-        {
-            _lvFindings.BeginUpdate();
-            _lvFindings.Items.Clear();
-            if (_bundle?.RiskReport == null) { _lvFindings.EndUpdate(); return; }
-
-            int sevIdx = _cmbRiskSeverity.SelectedIndex;
-            string sheetFilter = _cmbRiskSheet.SelectedIndex > 0 ? Convert.ToString(_cmbRiskSheet.SelectedItem) : null;
-            string query = (_txtRiskSearch.Text ?? string.Empty).Trim();
-
-            foreach (var f in _bundle.RiskReport.Findings)
-            {
-                if (sevIdx == 1 && f.Severity != AuditSeverity.HighRisk) continue;
-                if (sevIdx == 2 && f.Severity != AuditSeverity.Weakness) continue;
-                if (sevIdx == 3 && f.Severity != AuditSeverity.Observation) continue;
-                if (!string.IsNullOrEmpty(sheetFilter) && !string.Equals(f.SheetName, sheetFilter, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!string.IsNullOrEmpty(query) &&
-                    f.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    f.Explanation.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    f.SampleFormula.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0 &&
-                    f.RangeAddress.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
-                {
-                    continue;
-                }
-
-                var lvi = new ListViewItem(new[]
-                {
-                    f.Severity == AuditSeverity.HighRisk ? "High Risk" : f.Severity.ToString(),
-                    f.SheetName,
-                    f.RangeAddress,
-                    f.CellCount.ToString("N0"),
-                    f.Title,
-                    f.SampleFormula
-                })
-                { Tag = f };
-
-                if (f.Severity == AuditSeverity.HighRisk) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
-                else if (f.Severity == AuditSeverity.Weakness) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
-                _lvFindings.Items.Add(lvi);
-            }
-            _lvFindings.EndUpdate();
-
-            int totalAll = _bundle.RiskReport.Findings.Count;
-            int shown = _lvFindings.Items.Count;
-            if (_lblRiskFilterCount != null)
-            {
-                _lblRiskFilterCount.Text = shown == totalAll
-                    ? $"{shown:N0} finding(s)"
-                    : $"Showing {shown:N0} of {totalAll:N0}";
-            }
-
-            if (shown > 0)
-            {
-                _lvFindings.Items[0].Selected = true;
-                ShowSelectedFindingDetail();
-            }
-            else if (_txtFindingDetail != null)
-            {
-                _txtFindingDetail.Text = totalAll == 0
-                    ? "No risks detected — this scope passed all active OKO XL checks."
-                    : "No findings match the current filter. Click 'Clear' to show all findings.";
-            }
-        }
-
-        private void CopySelectedFinding()
-        {
-            if (!string.IsNullOrWhiteSpace(_txtFindingDetail?.Text))
-            {
-                OKO.ComInterop.ClipboardHelper.TrySetUnicodeText(_txtFindingDetail.Text, out _);
-            }
-        }
-
-        private void ShowSelectedFindingDetail()
-        {
-            if (_lvFindings.SelectedItems.Count != 1) { _txtFindingDetail.Text = string.Empty; return; }
-            var f = _lvFindings.SelectedItems[0].Tag as BundledAuditFinding;
-            if (f == null) return;
-            _txtFindingDetail.Text =
-                $"[{f.Severity}] {f.SheetName}!{f.RangeAddress} ({f.CellCount} cell(s)) — {f.Title}{Environment.NewLine}" +
-                $"Why: {f.Explanation}{Environment.NewLine}" +
-                $"Fix: {f.Remediation}" +
-                (string.IsNullOrEmpty(f.CyclePath) ? string.Empty : $"{Environment.NewLine}Cycle: {f.CyclePath}");
-        }
-
-        private void JumpToSelectedFinding()
-        {
-            if (_lvFindings.SelectedItems.Count != 1) return;
-            var f = _lvFindings.SelectedItems[0].Tag as BundledAuditFinding;
-            if (f == null || f.StartRow <= 0) return;
-            JumpToBundleCell(f.SheetName, f.RangeAddress);
-        }
-
-        // ---- TAB 2: VISUAL SHEET FORMULA MAP (Virtual-Scrolled with Sticky Headers & Swatch Legend!) ----
+        // ---- TAB 1: VISUAL SHEET FORMULA MAP (Virtual-Scrolled with Sticky Headers & Swatch Legend!) ----
         private TabPage BuildFormulaMapTab()
         {
-            var tp = new TabPage("2. Formula Map") { Padding = new Padding(6) };
+            var tp = new TabPage("1. Formula Map") { Padding = new Padding(6) };
 
             var bar = new Panel { Size = new Size(1060, 68), Dock = DockStyle.Top };
             var lblSh = new Label { Text = "Worksheet:", Left = 4, Top = 10, Width = 70 };
@@ -805,10 +475,10 @@ namespace OKO.Excel.Audit
             _lblMapStats.Text = $"Formulas: {map.FormulaCount:N0} | Consistency: {map.ConsistencyPercent:0.0}% | Links: {map.CrossSheetLinkCount} | Errors: {map.ErrorCount} | Anomalies: {map.AnomalyCount}";
         }
 
-        // ---- TAB 3: WORKBOOK DEPENDENCY GRAPH ----
+        // ---- TAB 2: WORKBOOK DEPENDENCY GRAPH ----
         private TabPage BuildDependencyGraphTab()
         {
-            var tp = new TabPage("3. Dependency Graph") { Padding = new Padding(6) };
+            var tp = new TabPage("2. Dependency Graph") { Padding = new Padding(6) };
 
             var bar = new Panel { Size = new Size(1060, 38), Dock = DockStyle.Top };
             var btnHtml = new Button { Text = "Open Offline HTML/SVG...", Left = 4, Top = 5, Width = 176, Height = 26 };
@@ -831,7 +501,15 @@ namespace OKO.Excel.Audit
             };
             bar.Controls.AddRange(new Control[] { btnHtml, btnReset, lblHint });
 
-            var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, Panel1MinSize = 340, Panel2MinSize = 220, SplitterDistance = 610 };
+            var split = new SplitContainer();
+            ((System.ComponentModel.ISupportInitialize)split).BeginInit();
+            split.Size = new Size(1060, 560);
+            split.Orientation = Orientation.Vertical;
+            split.Panel1MinSize = 340;
+            split.Panel2MinSize = 220;
+            split.SplitterDistance = 610;
+            split.Dock = DockStyle.Fill;
+            ((System.ComponentModel.ISupportInitialize)split).EndInit();
 
             _graphCanvas = new DependencyGraphCanvas { Dock = DockStyle.Fill };
             _graphCanvas.NodeSelected += ShowGraphNodeDrilldown;
@@ -934,215 +612,10 @@ namespace OKO.Excel.Audit
             _lvGraphLinks.EndUpdate();
         }
 
-        // ---- TAB 4: MULTI-LEVEL TRACER ----
-        private TabPage BuildTracerTab()
-        {
-            var tp = new TabPage("4. Precedent / Dependent Tracer") { Padding = new Padding(6) };
-
-            var bar = new Panel { Size = new Size(1060, 38), Dock = DockStyle.Top };
-            _radTracePrec = new RadioButton { Text = "Precedents", Left = 6, Top = 9, Width = 92, Checked = true };
-            _radTraceDep = new RadioButton { Text = "Dependents", Left = 102, Top = 9, Width = 96 };
-            _radTracePrec.CheckedChanged += (s, e) => { if (!_updatingTraceControls && _radTracePrec.Checked) RetraceLastRootIfLoaded(); };
-            _radTraceDep.CheckedChanged += (s, e) => { if (!_updatingTraceControls && _radTraceDep.Checked) RetraceLastRootIfLoaded(); };
-
-            var lblDepth = new Label { Text = "Depth:", Left = 204, Top = 11, Width = 44 };
-            _numTraceDepth = new NumericUpDown { Left = 250, Top = 7, Width = 48, Minimum = 1, Maximum = 10, Value = 5 };
-            _numTraceDepth.ValueChanged += (s, e) => { if (!_updatingTraceControls) RetraceLastRootIfLoaded(); };
-
-            var btnTraceNow = new Button { Text = "Trace Active Cell", Left = 306, Top = 6, Width = 116, Height = 26 };
-            btnTraceNow.Click += (s, e) => _commands.TraceActiveCellIntoWorkbench(
-                _radTracePrec.Checked ? TraceDirection.Precedents : TraceDirection.Dependents,
-                (int)_numTraceDepth.Value);
-            _toolTip.SetToolTip(btnTraceNow, "Trace the currently selected cell in Excel.");
-
-            var btnExpandAll = new Button { Text = "Expand", Left = 428, Top = 6, Width = 64, Height = 26 };
-            btnExpandAll.Click += (s, e) => _tvTrace.ExpandAll();
-            var btnCollapseAll = new Button { Text = "Collapse", Left = 496, Top = 6, Width = 68, Height = 26 };
-            btnCollapseAll.Click += (s, e) =>
-            {
-                _tvTrace.CollapseAll();
-                if (_tvTrace.Nodes.Count > 0) _tvTrace.Nodes[0].Expand();
-            };
-
-            _lblTraceRoot = new Label
-            {
-                Left = 574,
-                Top = 11,
-                Width = 480,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                Font = _boldFont,
-                AutoEllipsis = true,
-                Text = "Select any cell in Excel and click 'Trace Active Cell'."
-            };
-            bar.Controls.AddRange(new Control[] { _radTracePrec, _radTraceDep, lblDepth, _numTraceDepth, btnTraceNow, btnExpandAll, btnCollapseAll, _lblTraceRoot });
-
-            _tvTrace = new TreeView { Dock = DockStyle.Fill, HideSelection = false, Font = _monoFont };
-            _tvTrace.AfterSelect += (s, e) =>
-            {
-                if (e.Node?.Tag is TraceTreeNode tn)
-                {
-                    _txtTraceFormula.Text = string.IsNullOrEmpty(tn.Formula) ? $"{tn.SheetName}!{tn.Address} = {tn.ValueDisplay}" : $"{tn.SheetName}!{tn.Address}:  {tn.Formula}   =>   {tn.ValueDisplay}";
-                }
-            };
-            _tvTrace.NodeMouseDoubleClick += (s, e) => JumpToTraceNode(e.Node?.Tag as TraceTreeNode);
-            _tvTrace.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter) { JumpToTraceNode(_tvTrace.SelectedNode?.Tag as TraceTreeNode); e.Handled = true; }
-                else if (e.Control && e.KeyCode == Keys.C && !string.IsNullOrEmpty(_txtTraceFormula.Text))
-                {
-                    OKO.ComInterop.ClipboardHelper.TrySetUnicodeText(_txtTraceFormula.Text, out _);
-                    e.Handled = true;
-                }
-            };
-
-            _txtTraceFormula = new TextBox
-            {
-                Dock = DockStyle.Bottom,
-                Height = 58,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(0xF8, 0xFA, 0xFC),
-                Font = _monoFont
-            };
-
-            tp.Controls.Add(_tvTrace);
-            tp.Controls.Add(bar);
-            tp.Controls.Add(_txtTraceFormula);
-            return tp;
-        }
-
-        private void RetraceLastRootIfLoaded()
-        {
-            if (_lastTraceRoot == null || string.IsNullOrEmpty(_lastTraceRoot.SheetName) ||
-                !ExcelFormulaReferenceParser.TryParseCellAddress(_lastTraceRoot.Address, out int row, out int col, out _, out _))
-            {
-                return;
-            }
-            _commands.RetraceCellIntoWorkbench(
-                _lastTraceRoot.SheetName,
-                row,
-                col,
-                _radTracePrec.Checked ? TraceDirection.Precedents : TraceDirection.Dependents,
-                (int)_numTraceDepth.Value);
-        }
-
-        private void JumpToTraceNode(TraceTreeNode tn)
-        {
-            if (tn != null && !tn.IsExternal && !tn.IsDefinedName && !string.IsNullOrEmpty(tn.SheetName))
-            {
-                JumpToBundleCell(tn.SheetName, tn.Address);
-            }
-        }
-
-        private static TreeNode BuildUiTreeNode(TraceTreeNode tn)
-        {
-            var ui = new TreeNode(tn.DisplayLabel) { Tag = tn };
-            if (tn.IsCircular) ui.ForeColor = Color.FromArgb(0xB9, 0x1C, 0x1C);
-            else if (tn.IsExternal) ui.ForeColor = Color.FromArgb(0xB4, 0x53, 0x09);
-            else if (tn.IsDefinedName) ui.ForeColor = Color.FromArgb(0x6D, 0x28, 0xD9);
-            foreach (var child in tn.Children) ui.Nodes.Add(BuildUiTreeNode(child));
-            return ui;
-        }
-
-        // ---- TAB 5: PRE-SHARE HYGIENE ----
-        private TabPage BuildHygieneTab()
-        {
-            var tp = new TabPage("5. Pre-Share Hygiene") { Padding = new Padding(6) };
-
-            var bar = new Panel { Size = new Size(1060, 34), Dock = DockStyle.Top, BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9) };
-            _lblHygieneSummary = new Label
-            {
-                Left = 6,
-                Top = 7,
-                Width = 910,
-                Height = 20,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                Font = _boldFont,
-                TextAlign = ContentAlignment.MiddleLeft,
-                AutoEllipsis = true,
-                Text = "Pre-share hygiene checklist — urgent Action Needed items appear first."
-            };
-            var btnJumpHyg = new Button { Text = "Jump to Sheet", Left = 928, Top = 4, Width = 124, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnJumpHyg.Click += (s, e) => JumpToSelectedHygieneItem();
-            bar.Controls.AddRange(new Control[] { _lblHygieneSummary, btnJumpHyg });
-
-            _lvHygiene = CreateStandardListView();
-            _lvHygiene.Columns.Add("Status", 110);
-            _lvHygiene.Columns.Add("Category", 150);
-            _lvHygiene.Columns.Add("Sheet", 140);
-            _lvHygiene.Columns.Add("Summary (double-click sheet item to jump)", 640);
-            _lvHygiene.SelectedIndexChanged += (s, e) =>
-            {
-                if (_lvHygiene.SelectedItems.Count == 1 && _lvHygiene.SelectedItems[0].Tag is HygieneFinding h)
-                {
-                    _txtHygieneDetail.Text = $"{h.Category} — {h.Summary}{Environment.NewLine}{h.Detail}";
-                }
-            };
-            _lvHygiene.DoubleClick += (s, e) => JumpToSelectedHygieneItem();
-            _lvHygiene.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter) { JumpToSelectedHygieneItem(); e.Handled = true; }
-                else if (e.Control && e.KeyCode == Keys.C && !string.IsNullOrEmpty(_txtHygieneDetail.Text))
-                {
-                    OKO.ComInterop.ClipboardHelper.TrySetUnicodeText(_txtHygieneDetail.Text, out _);
-                    e.Handled = true;
-                }
-            };
-
-            _txtHygieneDetail = new TextBox
-            {
-                Dock = DockStyle.Bottom,
-                Height = 68,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = Color.FromArgb(0xF8, 0xFA, 0xFC),
-                Font = _monoFont
-            };
-
-            tp.Controls.Add(_lvHygiene);
-            tp.Controls.Add(bar);
-            tp.Controls.Add(_txtHygieneDetail);
-            return tp;
-        }
-
-        private void JumpToSelectedHygieneItem()
-        {
-            if (_lvHygiene.SelectedItems.Count == 1 && _lvHygiene.SelectedItems[0].Tag is HygieneFinding h && !string.IsNullOrEmpty(h.SheetName))
-            {
-                JumpToBundleCell(h.SheetName, string.IsNullOrEmpty(h.RangeAddress) ? "A1" : h.RangeAddress);
-            }
-        }
-
-        private void PopulateHygieneTab(OkoXlAnalysisBundle bundle)
-        {
-            var h = bundle.HygieneReport;
-            _lblHygieneSummary.Text = $"Action Needed: {h.ActionNeededCount}   |   Review: {h.ReviewCount}   |   Clean: {h.CleanCount}   (double-click any sheet item to jump)";
-            _lblHygieneSummary.ForeColor = h.ActionNeededCount > 0 ? Color.FromArgb(0x99, 0x1B, 0x1B) : Color.FromArgb(0x16, 0x65, 0x34);
-
-            _lvHygiene.BeginUpdate();
-            _lvHygiene.Items.Clear();
-            foreach (var item in h.Items)
-            {
-                string st = item.Status == HygieneItemStatus.ActionNeeded ? "Action Needed" : item.Status.ToString();
-                var lvi = new ListViewItem(new[] { st, item.Category, item.SheetName, item.Summary }) { Tag = item };
-                if (item.Status == HygieneItemStatus.ActionNeeded) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
-                else if (item.Status == HygieneItemStatus.Review) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
-                else lvi.BackColor = Color.FromArgb(0xF0, 0xFD, 0xF4);
-                _lvHygiene.Items.Add(lvi);
-            }
-            _lvHygiene.EndUpdate();
-            if (_lvHygiene.Items.Count > 0)
-            {
-                _lvHygiene.Items[0].Selected = true;
-            }
-        }
-
-        // ---- TAB 6: OPEN XML WORKBOOK COMPARE (Responsive anchors down to MinimumSize 860x560!) ----
+        // ---- TAB 3: OPEN XML WORKBOOK COMPARE (Responsive anchors down to MinimumSize 860x560!) ----
         private TabPage BuildCompareTab()
         {
-            var tp = new TabPage("6. Compare Workbooks") { Padding = new Padding(6) };
+            var tp = new TabPage("3. Compare Workbooks") { Padding = new Padding(6) };
 
             var top = new Panel { Size = new Size(920, 104), Dock = DockStyle.Top };
             // Row 1: Baseline file (supports drag-and-drop!)
@@ -1210,7 +683,15 @@ namespace OKO.Excel.Audit
 
             top.Controls.AddRange(new Control[] { lblBase, _txtBaseFile, btnBrowseBase, btnSwap, btnRunCompare, lblRev, _txtRevFile, btnBrowseRev, btnUseActive, _lblCompareSummary, lblFilter, _cmbCompareFilter, _btnExportCompareTab });
 
-            var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, SplitterDistance = 135 };
+            var split = new SplitContainer();
+            ((System.ComponentModel.ISupportInitialize)split).BeginInit();
+            split.Size = new Size(1060, 480);
+            split.Orientation = Orientation.Horizontal;
+            split.Panel1MinSize = 70;
+            split.Panel2MinSize = 120;
+            split.SplitterDistance = 135;
+            split.Dock = DockStyle.Fill;
+            ((System.ComponentModel.ISupportInitialize)split).EndInit();
 
             _lvCompareSheets = CreateStandardListView();
             _lvCompareSheets.Columns.Add("Sheet", 150);
@@ -1377,6 +858,51 @@ namespace OKO.Excel.Audit
                 HideSelection = false,
                 MultiSelect = false
             };
+        }
+    }
+
+    /// <summary>
+    /// Modeless Excel-owned right-aligned side window hosting <see cref="OkoXlSidePaneHost"/> as a
+    /// seamless fallback when native Excel Custom Task Panes are unavailable (e.g. ActiveX restricted
+    /// by enterprise policy or unregistered adapter test sessions).
+    /// </summary>
+    internal sealed class OkoXlSidePaneFallbackForm : Form
+    {
+        private bool _allowRealClose;
+
+        public OkoXlSidePaneHost SidePaneControl { get; }
+
+        public OkoXlSidePaneFallbackForm(ExcelAuditCommands commands)
+        {
+            Text = "OKO XL — Audit & Trace";
+            FormBorderStyle = FormBorderStyle.SizableToolWindow;
+            ShowInTaskbar = false;
+            MinimumSize = new Size(340, 440);
+            StartPosition = FormStartPosition.Manual;
+
+            Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+            int w = 440;
+            int h = Math.Max(520, wa.Height - 120);
+            Bounds = new Rectangle(Math.Max(wa.Left, wa.Right - w - 18), wa.Top + 60, w, h);
+
+            SidePaneControl = new OkoXlSidePaneHost { Dock = DockStyle.Fill };
+            SidePaneControl.AttachCommands(commands);
+            Controls.Add(SidePaneControl);
+
+            FormClosing += (s, e) =>
+            {
+                if (!_allowRealClose && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    Hide();
+                }
+            };
+        }
+
+        public void ForceCloseForShutdown()
+        {
+            _allowRealClose = true;
+            try { if (!IsDisposed) Close(); } catch { }
         }
     }
 
