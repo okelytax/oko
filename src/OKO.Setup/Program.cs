@@ -29,6 +29,8 @@ namespace OKO.Setup
             bool purgeSettings = false;
             bool quiet = false;
             bool hasTimeZoneArg = false;
+            bool hasExcelAuditArg = false;
+            bool enableExcelAudit = false;
             string installDir = null;
             string importProfilePath = null;
             string dataDir = null;
@@ -48,6 +50,31 @@ namespace OKO.Setup
                 else if (a.Equals("--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) dataDir = args[++i];
                 else if (a.Equals("--timezone", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { timeZoneId = args[++i]; hasTimeZoneArg = true; }
                 else if (a.Equals("--timezone-label", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { timeZoneLabel = args[++i]; hasTimeZoneArg = true; }
+                else if (a.Equals("--enable-excel-audit", StringComparison.OrdinalIgnoreCase)) { enableExcelAudit = true; hasExcelAuditArg = true; }
+                else if (a.Equals("--disable-excel-audit", StringComparison.OrdinalIgnoreCase)) { enableExcelAudit = false; hasExcelAuditArg = true; }
+                else if (a.Equals("--excel-audit", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    string val = args[++i].Trim();
+                    if (val.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+                        val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                        val.Equals("1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        enableExcelAudit = true;
+                        hasExcelAuditArg = true;
+                    }
+                    else if (val.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                             val.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                             val.Equals("0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        enableExcelAudit = false;
+                        hasExcelAuditArg = true;
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Invalid value for --excel-audit: '{val}'. Expected 'on' or 'off'.");
+                        return 2;
+                    }
+                }
                 else if (a.Equals("--purge-settings", StringComparison.OrdinalIgnoreCase)) purgeSettings = true;
                 else if (a.Equals("--quiet", StringComparison.OrdinalIgnoreCase) || a.Equals("-q", StringComparison.OrdinalIgnoreCase)) quiet = true;
                 else if (a.Equals("--install-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) installDir = args[++i];
@@ -71,7 +98,15 @@ namespace OKO.Setup
             }
             else if (install)
             {
-                report = InstallerEngine.Install(installDir, hosts, timeZoneId, timeZoneLabel, applyTimeZone: hasTimeZoneArg, dataDirOverride: dataDir);
+                report = InstallerEngine.Install(
+                    installDir,
+                    hosts,
+                    timeZoneId,
+                    timeZoneLabel,
+                    applyTimeZone: hasTimeZoneArg,
+                    dataDirOverride: dataDir,
+                    enableExcelAudit: enableExcelAudit,
+                    applyExcelAudit: hasExcelAuditArg);
             }
             else if (uninstall)
             {
@@ -89,9 +124,29 @@ namespace OKO.Setup
             {
                 report = InstallerEngine.RemoveImportedProfile(dataDir);
             }
-            else if (hasTimeZoneArg)
+            else if (hasTimeZoneArg || hasExcelAuditArg)
             {
-                report = InstallerEngine.SaveTimeZonePreference(timeZoneId, timeZoneLabel, dataDir);
+                report = new SetupReport { Success = true };
+                if (hasTimeZoneArg)
+                {
+                    SetupReport tzRep = InstallerEngine.SaveTimeZonePreference(timeZoneId, timeZoneLabel, dataDir);
+                    foreach (string line in tzRep.Lines) report.Log(line);
+                    if (!tzRep.Success)
+                    {
+                        foreach (string err in tzRep.Errors) report.Errors.Add(err);
+                        report.Success = false;
+                    }
+                }
+                if (hasExcelAuditArg)
+                {
+                    SetupReport audRep = InstallerEngine.SaveExcelAuditPreference(enableExcelAudit, dataDir);
+                    foreach (string line in audRep.Lines) report.Log(line);
+                    if (!audRep.Success)
+                    {
+                        foreach (string err in audRep.Errors) report.Errors.Add(err);
+                        report.Success = false;
+                    }
+                }
             }
             else
             {
@@ -124,6 +179,9 @@ namespace OKO.Setup
             Console.WriteLine("  --hosts excel,word,powerpoint,outlook       Limit installation to selected desktop hosts");
             Console.WriteLine("  --timezone <id|system>                      Pin a Windows time zone ID or use 'system' (automatic)");
             Console.WriteLine("  --timezone-label <label>                    Optional short display label (blank = auto from time zone)");
+            Console.WriteLine("  --enable-excel-audit                        Enable the optional OKO XL Excel audit & visualisation tab (off by default)");
+            Console.WriteLine("  --disable-excel-audit                       Hide the optional OKO XL Excel audit & visualisation tab");
+            Console.WriteLine("  --excel-audit <on|off>                      Explicitly enable or disable the OKO XL tab");
             Console.WriteLine("  --purge-settings                            Also delete %LOCALAPPDATA%\\OKO\\settings.json on uninstall");
             Console.WriteLine("  --quiet                                     Suppress standard output on success");
         }

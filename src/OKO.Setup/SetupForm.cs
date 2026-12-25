@@ -16,6 +16,8 @@ namespace OKO.Setup
 
         private readonly TextBox _txtInstallDir;
         private readonly CheckedListBox _chkHosts;
+        private readonly CheckBox _chkExcelAudit;
+        private readonly Label _lblExcelAuditHint;
         private readonly ComboBox _cmbTimeZone;
         private readonly TextBox _txtTimeZoneLabel;
         private readonly Label _lblAutoZoneHint;
@@ -75,11 +77,41 @@ namespace OKO.Setup
             _chkHosts.Items.Add("PowerPoint", true);
             _chkHosts.Items.Add("Outlook", true);
 
-            var lblTz = new Label { Text = "Time zone:", Left = 16, Top = 192, Width = 155 };
+            var lblExcelOpt = new Label { Text = "Excel audit tools:", Left = 16, Top = 190, Width = 155 };
+            _chkExcelAudit = new CheckBox
+            {
+                Text = "Enable Excel audit && visualisation (OKO XL tab)",
+                Left = 175,
+                Top = 188,
+                Width = 443,
+                Height = 22,
+                Checked = InstallerEngine.LoadExcelAuditPreference(null)
+            };
+            _lblExcelAuditHint = new Label
+            {
+                Text = "Optional (off by default): risk checks, formula maps, dependency graph, tracer & compare.",
+                Left = 193,
+                Top = 211,
+                Width = 425,
+                Height = 18,
+                ForeColor = Color.DimGray,
+                AutoEllipsis = true
+            };
+            _chkHosts.ItemCheck += (s, e) =>
+            {
+                if (e.Index == 0) // Excel
+                {
+                    bool excelEnabled = e.NewValue == CheckState.Checked;
+                    _chkExcelAudit.Enabled = excelEnabled;
+                    _lblExcelAuditHint.Enabled = excelEnabled;
+                }
+            };
+
+            var lblTz = new Label { Text = "Time zone:", Left = 16, Top = 238, Width = 155 };
             _cmbTimeZone = new ComboBox
             {
                 Left = 175,
-                Top = 188,
+                Top = 234,
                 Width = 443,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
@@ -97,12 +129,12 @@ namespace OKO.Setup
                 });
             }
 
-            var lblTzLabel = new Label { Text = "Time label (optional):", Left = 16, Top = 224, Width = 155 };
-            _txtTimeZoneLabel = new TextBox { Left = 175, Top = 220, Width = 220 };
+            var lblTzLabel = new Label { Text = "Time label (optional):", Left = 16, Top = 270, Width = 155 };
+            _txtTimeZoneLabel = new TextBox { Left = 175, Top = 266, Width = 220 };
             _lblAutoZoneHint = new Label
             {
                 Left = 403,
-                Top = 224,
+                Top = 270,
                 Width = 215,
                 ForeColor = Color.DimGray,
                 AutoEllipsis = true
@@ -127,13 +159,13 @@ namespace OKO.Setup
             _cmbTimeZone.SelectedIndexChanged += (s, e) => UpdateAutoZoneHint();
             _txtTimeZoneLabel.TextChanged += (s, e) => UpdateAutoZoneHint();
 
-            var btnValidate = new Button { Text = "Validate Only", Left = 16, Top = 260, Width = 134, Height = 32 };
-            var btnInstall = new Button { Text = "Install", Left = 162, Top = 260, Width = 134, Height = 32 };
-            var btnUninstall = new Button { Text = "Uninstall", Left = 308, Top = 260, Width = 134, Height = 32 };
-            var btnStatus = new Button { Text = "Status", Left = 454, Top = 260, Width = 164, Height = 32 };
+            var btnValidate = new Button { Text = "Validate Only", Left = 16, Top = 306, Width = 134, Height = 32 };
+            var btnInstall = new Button { Text = "Install", Left = 162, Top = 306, Width = 134, Height = 32 };
+            var btnUninstall = new Button { Text = "Uninstall", Left = 308, Top = 306, Width = 134, Height = 32 };
+            var btnStatus = new Button { Text = "Status", Left = 454, Top = 306, Width = 164, Height = 32 };
 
-            var btnImportProfile = new Button { Text = "Import Brand Profile (.json)...", Left = 16, Top = 300, Width = 280, Height = 30 };
-            var btnResetProfile = new Button { Text = "Reset Brand Profile to Neutral", Left = 308, Top = 300, Width = 310, Height = 30 };
+            var btnImportProfile = new Button { Text = "Import Brand Profile (.json)...", Left = 16, Top = 346, Width = 280, Height = 30 };
+            var btnResetProfile = new Button { Text = "Reset Brand Profile to Neutral", Left = 308, Top = 346, Width = 310, Height = 30 };
 
             _txtLog = new TextBox
             {
@@ -143,9 +175,9 @@ namespace OKO.Setup
                 WordWrap = false,
                 Font = _logFont,
                 Left = 16,
-                Top = 342,
+                Top = 388,
                 Width = 602,
-                Height = 222
+                Height = 220
             };
 
             btnValidate.Click += (s, e) => RunAndDisplay(() => InstallerEngine.ValidateOnly(_txtInstallDir.Text));
@@ -154,7 +186,9 @@ namespace OKO.Setup
                 GetSelectedHosts(),
                 GetSelectedTimeZoneId(),
                 _txtTimeZoneLabel.Text,
-                applyTimeZone: true));
+                applyTimeZone: true,
+                enableExcelAudit: _chkExcelAudit.Checked,
+                applyExcelAudit: true));
             btnUninstall.Click += (s, e) =>
             {
                 if (MessageBox.Show(this,
@@ -187,12 +221,13 @@ namespace OKO.Setup
             Controls.AddRange(new Control[]
             {
                 lblTitle, lblGuide, lblDir, _txtInstallDir, btnBrowse, lblHosts, _chkHosts,
+                lblExcelOpt, _chkExcelAudit, _lblExcelAuditHint,
                 lblTz, _cmbTimeZone, lblTzLabel, _txtTimeZoneLabel, _lblAutoZoneHint,
                 btnValidate, btnInstall, btnUninstall, btnStatus,
                 btnImportProfile, btnResetProfile, _txtLog
             });
             AcceptButton = btnInstall;
-            ClientSize = new Size(634, 580);
+            ClientSize = new Size(634, 624);
             AutoScaleDimensions = new SizeF(7f, 15f);
             AutoScaleMode = AutoScaleMode.Font;
             ResumeLayout(false);

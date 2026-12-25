@@ -1075,6 +1075,49 @@ namespace OKO.IntegrationTests
             Require((bool)sysTz.GetType().GetProperty("Success").GetValue(sysTz));
             var sysReloaded = new SettingsStore(newDir).Load();
             Require(sysReloaded.TimeZoneId == string.Empty && sysReloaded.TimeZoneLabel == string.Empty);
+
+            // Excel audit & visualisation (OKO XL tab) defaults to OFF on fresh install and persists opt-in without clobbering other settings
+            Require(!(bool)Call(engineType, "LoadExcelAuditPreference", newDir));
+            object enableAud = Call(engineType, "SaveExcelAuditPreference", true, newDir);
+            Require((bool)enableAud.GetType().GetProperty("Success").GetValue(enableAud));
+            Require((bool)Call(engineType, "LoadExcelAuditPreference", newDir));
+            var audEnabled = new SettingsStore(newDir).Load();
+            Require(audEnabled.ExcelShowOkoXlTab && audEnabled.ExcelFinanceFormatMode == "Silent" && audEnabled.TimeZoneId == string.Empty);
+
+            string prevData2 = Environment.GetEnvironmentVariable("OKO_DATA_DIR");
+            Environment.SetEnvironmentVariable("OKO_DATA_DIR", newDir);
+            try
+            {
+                object exAudCtrl = Create("Excel", "ExcelController", new FakeCom());
+                Require((bool)exAudCtrl.GetType().GetProperty("ShowOkoXlTab").GetValue(exAudCtrl));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevData2);
+            }
+
+            object disableAud = Call(engineType, "SaveExcelAuditPreference", false, newDir);
+            Require((bool)disableAud.GetType().GetProperty("Success").GetValue(disableAud));
+            Require(!(bool)Call(engineType, "LoadExcelAuditPreference", newDir));
+
+            // Verify SetupForm instantiates cleanly and defaults the Excel audit checkbox to OFF on a clean data dir
+            string cleanDataDir = Path.Combine(workRoot, "clean_gui_data");
+            Directory.CreateDirectory(cleanDataDir);
+            string prevData3 = Environment.GetEnvironmentVariable("OKO_DATA_DIR");
+            Environment.SetEnvironmentVariable("OKO_DATA_DIR", cleanDataDir);
+            try
+            {
+                Type setupFormType = setupAssembly.GetType("OKO.Setup.SetupForm", true);
+                using (var formInst = (IDisposable)Activator.CreateInstance(setupFormType))
+                {
+                    object chkField = setupFormType.GetField("_chkExcelAudit", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(formInst);
+                    Require(chkField != null && !(bool)chkField.GetType().GetProperty("Checked").GetValue(chkField));
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevData3);
+            }
         }
 
         private static void NameRollback()
@@ -1316,11 +1359,11 @@ namespace OKO.IntegrationTests
                 Type engineType = setupAssembly.GetType("OKO.Setup.InstallerEngine", true);
                 MethodInfo installMethod = engineType.GetMethod("Install", BindingFlags.Public | BindingFlags.Static);
                 string fakeInstallDir = Path.Combine(tempDir, "never-created-bin");
-                object emptyRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase), null, null, false, tempDir });
+                object emptyRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase), null, null, false, tempDir, false, false });
                 Require(!(bool)emptyRep.GetType().GetProperty("Success").GetValue(emptyRep));
                 Require(!Directory.Exists(fakeInstallDir));
 
-                object badHostRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Exel" }, null, null, false, tempDir });
+                object badHostRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Exel" }, null, null, false, tempDir, false, false });
                 Require(!(bool)badHostRep.GetType().GetProperty("Success").GetValue(badHostRep));
                 Require(!Directory.Exists(fakeInstallDir));
 
@@ -3954,11 +3997,13 @@ namespace OKO.IntegrationTests
 
                 object ctrl = Create("Excel", "ExcelController", excelApp);
 
-                // A. Persisted Show OKO XL tab toggle (default true -> false -> survives fresh controller -> true)
-                Require((bool)ctrl.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrl));
-                Require((string)Call(ctrl, "InvokeCommandForAutomation", "SetShowOkoXlTab", "false") == "OK");
+                // A. Persisted Show OKO XL tab toggle (default false -> true -> survives fresh controller -> false -> true)
                 Require(!(bool)ctrl.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrl));
+                Require((string)Call(ctrl, "InvokeCommandForAutomation", "SetShowOkoXlTab", "true") == "OK");
+                Require((bool)ctrl.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrl));
                 object ctrlReloaded = Create("Excel", "ExcelController", excelApp);
+                Require((bool)ctrlReloaded.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrlReloaded));
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "SetShowOkoXlTab", "false") == "OK");
                 Require(!(bool)ctrlReloaded.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrlReloaded));
                 Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "SetShowOkoXlTab", "true") == "OK");
                 Require((bool)ctrlReloaded.GetType().GetProperty("ShowOkoXlTab").GetValue(ctrlReloaded));

@@ -223,6 +223,74 @@ namespace OKO.Setup
             return report;
         }
 
+        public static bool LoadExcelAuditPreference(string targetDataDir = null)
+        {
+            string dataDir = string.IsNullOrWhiteSpace(targetDataDir) ? DefaultDataDir : Path.GetFullPath(targetDataDir);
+            string[] candidates = string.IsNullOrWhiteSpace(targetDataDir) && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OKO_DATA_DIR"))
+                ? new[] { Path.Combine(dataDir, "settings.json"), Path.Combine(LegacyLocalDataDir, "settings.json") }
+                : new[] { Path.Combine(dataDir, "settings.json") };
+
+            foreach (string settingsPath in candidates)
+            {
+                if (!File.Exists(settingsPath)) continue;
+                try
+                {
+                    var dict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath));
+                    if (dict == null) continue;
+                    var ci = ToCaseInsensitiveDictionary(dict);
+                    if (ci.TryGetValue("ExcelShowOkoXlTab", out object raw) && raw != null)
+                    {
+                        if (raw is bool b) return b;
+                        if (bool.TryParse(raw.ToString(), out bool parsed)) return parsed;
+                    }
+                    return false;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        public static SetupReport SaveExcelAuditPreference(bool enableExcelAudit, string targetDataDir = null)
+        {
+            var report = new SetupReport();
+            try
+            {
+                string dataDir = string.IsNullOrWhiteSpace(targetDataDir) ? DefaultDataDir : Path.GetFullPath(targetDataDir);
+                Directory.CreateDirectory(dataDir);
+                string settingsPath = Path.Combine(dataDir, "settings.json");
+
+                var serializer = new JavaScriptSerializer();
+                Dictionary<string, object> dict = null;
+                if (File.Exists(settingsPath))
+                {
+                    try
+                    {
+                        dict = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath));
+                    }
+                    catch { }
+                }
+                if (dict == null) dict = new Dictionary<string, object>();
+
+                foreach (string existingKey in dict.Keys.Where(k =>
+                    string.Equals(k, "ExcelShowOkoXlTab", StringComparison.OrdinalIgnoreCase)).ToList())
+                {
+                    dict.Remove(existingKey);
+                }
+                dict["ExcelShowOkoXlTab"] = enableExcelAudit;
+
+                File.WriteAllText(settingsPath, serializer.Serialize(dict), new UTF8Encoding(false));
+                report.Log(enableExcelAudit
+                    ? $"[OK] Excel audit & visualisation (OKO XL tab): Enabled (saved to {settingsPath})"
+                    : $"[OK] Excel audit & visualisation (OKO XL tab): Disabled (off by default; can be toggled anytime in Excel under OKO > Tools > Advanced)");
+                report.Success = true;
+            }
+            catch (Exception ex)
+            {
+                report.Fail("Could not save Excel audit preference: " + ex.Message);
+            }
+            return report;
+        }
+
         public static void MigrateLegacyUserData(string targetDataDir, SetupReport report, string legacySourceDir = null)
         {
             string sourceDir = string.IsNullOrWhiteSpace(legacySourceDir) ? LegacyLocalDataDir : Path.GetFullPath(legacySourceDir);
@@ -444,7 +512,9 @@ namespace OKO.Setup
             string timeZoneId = null,
             string timeZoneLabel = null,
             bool applyTimeZone = false,
-            string dataDirOverride = null)
+            string dataDirOverride = null,
+            bool enableExcelAudit = false,
+            bool applyExcelAudit = false)
         {
             var report = new SetupReport();
             string targetDir = string.IsNullOrWhiteSpace(installDir) ? DefaultInstallDir : Path.GetFullPath(installDir);
@@ -610,6 +680,17 @@ namespace OKO.Setup
                     }
                 }
 
+                bool excelSelected = selectedHosts == null || selectedHosts.Count == 0 || selectedHosts.Contains("Excel");
+                if (applyExcelAudit && excelSelected)
+                {
+                    SetupReport auditRep = SaveExcelAuditPreference(enableExcelAudit, effectiveDataDir);
+                    foreach (string line in auditRep.Lines) report.Log(line);
+                    if (!auditRep.Success)
+                    {
+                        throw new InvalidOperationException(string.Join("; ", auditRep.Errors));
+                    }
+                }
+
                 journal.Commit();
                 report.Log("[OK] Mutation journal committed cleanly.");
 
@@ -688,7 +769,7 @@ namespace OKO.Setup
                             report.Log($"[OK] Purged {filePath}");
                         }
                     }
-                    foreach (string subDir in new[] { "Journals", "Temp", "Prompts" })
+                    foreach (string subDir in new[] { "Journals", "Temp", "TempGraphs", "Prompts" })
                     {
                         string subPath = Path.Combine(dataDir, subDir);
                         if (Directory.Exists(subPath))
@@ -761,6 +842,11 @@ namespace OKO.Setup
             report.Log(string.IsNullOrWhiteSpace(tzId)
                 ? $"  TimeZone     Follow Windows system time zone (Automatic; Label: {effLabel})"
                 : $"  TimeZone     {tzId} (Label: {effLabel})");
+
+            bool excelAuditEnabled = LoadExcelAuditPreference(null);
+            report.Log(excelAuditEnabled
+                ? "  ExcelAudit   Enabled (OKO XL audit & visualisation tab visible)"
+                : "  ExcelAudit   Disabled (off by default; enable in OKOSetup or Excel > OKO > Tools > Advanced)");
 
             report.Success = true;
             return report;
