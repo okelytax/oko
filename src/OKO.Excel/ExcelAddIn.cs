@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using OKO.ComInterop;
+using OKO.ComInterop.Ribbon;
 
 namespace OKO.Excel
 {
@@ -134,7 +135,8 @@ namespace OKO.Excel
 
         public string GetCustomUI(string RibbonID)
         {
-            return ComHelper.ReadEmbeddedResource(typeof(ExcelAddIn).Assembly, "ExcelRibbon.xml");
+            string rawXml = ComHelper.ReadEmbeddedResource(typeof(ExcelAddIn).Assembly, "ExcelRibbon.xml");
+            return RibbonUiModeHelper.ApplyUiMode(rawXml, Controller.UseModernUi);
         }
 
         // ---- Automation entry points (gated to isolated test sessions only) ----
@@ -161,6 +163,7 @@ namespace OKO.Excel
 
         // ---- Ribbon Callbacks ----
         public void OnRibbonLoad(IRibbonUI ribbonUI) => Controller.OnRibbonLoad(ribbonUI);
+        public object GetRibbonImage(IRibbonControl control) => Controller.GetRibbonImage(control?.Id, control?.Tag);
 
         public string GetScopeSelectedId(IRibbonControl control) => Controller.GetScopeSelectedId();
         public string GetScopeMenuLabel(IRibbonControl control) => Controller.GetScopeMenuLabel();
@@ -197,6 +200,8 @@ namespace OKO.Excel
         public bool GetOkoXlWorkbookActionEnabled(IRibbonControl control) => Controller.IsOkoXlWorkbookActionEnabled();
         public bool GetShowOkoXlTabPressed(IRibbonControl control) => Controller.ShowOkoXlTab;
         public void OnShowOkoXlTabToggle(IRibbonControl control, bool pressed) => Controller.SetShowOkoXlTab(pressed);
+        public bool GetModernUiPressed(IRibbonControl control) => Controller.UseModernUi;
+        public void OnModernUiToggle(IRibbonControl control, bool pressed) => Controller.SetUseModernUi(pressed, notifyRestart: true);
         public void OnOkoXlAction(IRibbonControl control) => Controller.ExecuteOkoXlAction(control?.Tag);
 
         public void OnStyleAction(IRibbonControl control) => Controller.ExecuteStyleAction(control.Tag);

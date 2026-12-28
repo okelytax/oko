@@ -34,6 +34,9 @@ namespace OKO.Excel.Audit
 
         private ContextMenuStrip _exportCtx;
         private bool _allowRealClose;
+        private bool _useModernUi = UiPrompts.ActiveModernUi;
+        private FluentWinFormsPalette _palette;
+        private bool _isStale;
         private bool _disposed;
         private OkoXlAnalysisBundle _bundle;
         private WorkbookDiffReport _lastDiff;
@@ -55,6 +58,7 @@ namespace OKO.Excel.Audit
         private TrackBar _trkMapZoom;
         private Label _lblMapStats;
         private Label _lblMapHover;
+        private FormulaMapLegendStrip _legendStrip;
         private FormulaMapCanvas _mapCanvas;
 
         // Tab 2: Dependency Graph
@@ -86,12 +90,51 @@ namespace OKO.Excel.Audit
             KeyPreview = true;
 
             BuildLayout();
-            UiPrompts.EndDialogLayout(this, new Size(1104, 701));
+            UiPrompts.EndDialogLayout(this, new Size(1104, 701), OfficeHostAccent.Excel);
+            ApplyUiTheme(UiPrompts.ActiveModernUi);
             FormClosing += OnWorkbenchClosing;
             KeyDown += OnWorkbenchKeyDown;
         }
 
         public OkoXlAnalysisBundle CurrentBundle => _bundle;
+
+        private FluentWinFormsPalette ActivePalette => _palette ?? (_palette = FluentWinFormsPalette.Create(OfficeHostAccent.Excel));
+
+        public void ApplyUiTheme(bool useModernUi, OfficeUiThemeMode? themeOverride = null)
+        {
+            if (IsDisposed) return;
+            _useModernUi = useModernUi;
+            _palette = ModernWinFormsTheme.Apply(this, OfficeHostAccent.Excel, useModernUi, themeOverride);
+
+            if (_exportCtx != null)
+            {
+                if (useModernUi && _palette.IsDark)
+                {
+                    _exportCtx.BackColor = _palette.Surface;
+                    _exportCtx.ForeColor = _palette.Ink;
+                }
+                else
+                {
+                    _exportCtx.BackColor = SystemColors.Menu;
+                    _exportCtx.ForeColor = SystemColors.MenuText;
+                }
+            }
+
+            _legendStrip?.ApplyUiTheme(useModernUi, _palette);
+            _mapCanvas?.ApplyUiTheme(useModernUi, _palette);
+            _graphCanvas?.ApplyUiTheme(useModernUi, _palette);
+
+            if (_isStale)
+            {
+                ApplyStaleVisualState();
+            }
+            else
+            {
+                ResetRescanButtonStyle();
+            }
+
+            ApplyDynamicColors();
+        }
 
         public void ForceCloseForShutdown()
         {
@@ -106,12 +149,13 @@ namespace OKO.Excel.Audit
         public void ClearAnalysisData()
         {
             _bundle = null;
+            _isStale = false;
             if (IsDisposed) return;
             try
             {
                 Text = "OKO XL — Visualise & Compare";
                 _lblStatusBadge.Text = "No scan loaded — click Rescan (F5) to inspect the active workbook.";
-                _lblStatusBadge.ForeColor = Color.FromArgb(0x47, 0x55, 0x69);
+                _lblStatusBadge.ForeColor = _useModernUi ? ActivePalette.Muted : Color.FromArgb(0x47, 0x55, 0x69);
                 ResetRescanButtonStyle();
                 _lblWarningsBadge.Visible = false;
                 _cmbMapSheet?.Items.Clear();
@@ -125,24 +169,66 @@ namespace OKO.Excel.Audit
         public void MarkDataStale()
         {
             if (IsDisposed || _bundle == null) return;
+            _isStale = true;
             try
             {
-                _lblStatusBadge.Text = "Edited in Excel — press F5 or Rescan to refresh";
-                _lblStatusBadge.ForeColor = Color.FromArgb(0xB4, 0x53, 0x09);
-                if (_btnRescan != null)
-                {
-                    _btnRescan.BackColor = Color.FromArgb(0xFE, 0xF3, 0xC7);
-                    _btnRescan.Font = _boldFont;
-                }
+                ApplyStaleVisualState();
             }
             catch { }
+        }
+
+        private void ApplyStaleVisualState()
+        {
+            FluentWinFormsPalette p = ActivePalette;
+            _lblStatusBadge.Text = "Edited in Excel — press F5 or Rescan to refresh";
+            _lblStatusBadge.ForeColor = _useModernUi ? p.WarnFg : Color.FromArgb(0xB4, 0x53, 0x09);
+            if (_btnRescan != null)
+            {
+                _btnRescan.UseVisualStyleBackColor = false;
+                _btnRescan.BackColor = _useModernUi ? p.WarnBg : Color.FromArgb(0xFE, 0xF3, 0xC7);
+                _btnRescan.ForeColor = _useModernUi ? p.WarnFg : Color.FromArgb(0x78, 0x35, 0x0F);
+                _btnRescan.Font = _boldFont;
+            }
         }
 
         private void ResetRescanButtonStyle()
         {
             if (_btnRescan == null) return;
-            _btnRescan.UseVisualStyleBackColor = true;
-            _btnRescan.Font = _baseFont;
+            ModernWinFormsTheme.StyleButton(_btnRescan, ActivePalette, isPrimary: true, useModernUi: _useModernUi);
+            _btnRescan.Font = _useModernUi ? _boldFont : _baseFont;
+        }
+
+        private void ApplyDynamicColors()
+        {
+            FluentWinFormsPalette p = ActivePalette;
+            if (_bundle?.RiskReport != null && !_isStale)
+            {
+                _lblStatusBadge.ForeColor = _bundle.RiskReport.HighRiskCount > 0
+                    ? (_useModernUi ? p.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                    : (_useModernUi ? p.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34));
+            }
+            if (_lastDiff != null)
+            {
+                UpdateCompareSummaryBanner();
+                if (_lvCompareSheets != null)
+                {
+                    foreach (ListViewItem lvi in _lvCompareSheets.Items)
+                    {
+                        bool hasChanges = false;
+                        if (lvi.SubItems.Count > 6)
+                        {
+                            int fc = 0;
+                            int.TryParse(lvi.SubItems[6].Text, out fc);
+                            hasChanges = fc > 0 || !string.Equals(lvi.SubItems[1].Text, "Matched", StringComparison.Ordinal);
+                        }
+                        lvi.BackColor = _useModernUi ? p.Surface : SystemColors.Window;
+                        lvi.ForeColor = hasChanges
+                            ? (_useModernUi ? p.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                            : (_useModernUi ? p.Ink : SystemColors.WindowText);
+                    }
+                }
+                RefreshCompareDiffsList();
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -199,6 +285,7 @@ namespace OKO.Excel.Audit
         public void LoadAnalysisBundle(OkoXlAnalysisBundle bundle)
         {
             _bundle = bundle;
+            _isStale = false;
             if (bundle == null || IsDisposed) return;
 
             Text = $"OKO XL — Visualise & Compare — {bundle.Snapshot?.WorkbookName ?? "Workbook"}";
@@ -208,7 +295,9 @@ namespace OKO.Excel.Audit
             var rr = bundle.RiskReport;
             string scannedAt = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             _lblStatusBadge.Text = $"High Risk: {rr.HighRiskCount}  |  Weakness: {rr.WeaknessCount}  |  Observation: {rr.ObservationCount}  (scanned {scannedAt})";
-            _lblStatusBadge.ForeColor = rr.HighRiskCount > 0 ? Color.FromArgb(0x99, 0x1B, 0x1B) : Color.FromArgb(0x16, 0x65, 0x34);
+            _lblStatusBadge.ForeColor = rr.HighRiskCount > 0
+                ? (_useModernUi ? ActivePalette.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                : (_useModernUi ? ActivePalette.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34));
 
             var warnings = bundle.Snapshot?.Warnings;
             if (warnings != null && warnings.Count > 0)
@@ -264,7 +353,11 @@ namespace OKO.Excel.Audit
                 { Tag = s.SheetName };
                 if (s.FormulaChanges > 0 || !string.Equals(s.Status, "Matched", StringComparison.Ordinal))
                 {
-                    lvi.ForeColor = Color.FromArgb(0x99, 0x1B, 0x1B);
+                    lvi.ForeColor = _useModernUi ? ActivePalette.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B);
+                }
+                else
+                {
+                    lvi.ForeColor = _useModernUi ? ActivePalette.Ink : SystemColors.WindowText;
                 }
                 _lvCompareSheets.Items.Add(lvi);
             }
@@ -285,13 +378,13 @@ namespace OKO.Excel.Audit
             if (_lastDiff.TotalDifferences == 0)
             {
                 _lblCompareSummary.Text = $"Workbooks are identical within tolerance (0 differences)   |   VBA: {_lastDiff.VbaStatus}{sheetNote}";
-                _lblCompareSummary.ForeColor = Color.FromArgb(0x16, 0x65, 0x34);
+                _lblCompareSummary.ForeColor = _useModernUi ? ActivePalette.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34);
             }
             else
             {
                 _lblCompareSummary.Text =
                     $"Diffs: {_lastDiff.TotalDifferences:N0}  |  VBA: {_lastDiff.VbaStatus}  |  Structure: {_lastDiff.StructuralDiffs.Count}  |  Names: {_lastDiff.DefinedNameDiffs.Count}  |  Links: {_lastDiff.ExternalLinkDiffs.Count}{truncNote}{sheetNote}";
-                _lblCompareSummary.ForeColor = Color.FromArgb(0x99, 0x1B, 0x1B);
+                _lblCompareSummary.ForeColor = _useModernUi ? ActivePalette.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B);
             }
         }
 
@@ -314,7 +407,7 @@ namespace OKO.Excel.Audit
             _cmbScope.SelectedIndex = 0;
             _toolTip.SetToolTip(_cmbScope, "Choose whether Rescan inspects the whole workbook or only the active worksheet.");
 
-            _btnRescan = new Button { Text = "Rescan", Left = 188, Top = 9, Width = 72, Height = 27 };
+            _btnRescan = new Button { Text = "Rescan", Left = 188, Top = 9, Width = 72, Height = 27, Tag = ModernWinFormsTheme.PrimaryButtonTag };
             _btnRescan.Click += (s, e) => _commands.RescanIntoHybridUi(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
             _toolTip.SetToolTip(_btnRescan, "Re-read the active workbook and refresh both the Visualise window and Audit Side Pane (F5).");
 
@@ -418,17 +511,18 @@ namespace OKO.Excel.Audit
                 AutoEllipsis = true
             };
 
-            var legendStrip = new FormulaMapLegendStrip
+            _legendStrip = new FormulaMapLegendStrip
             {
                 Left = 4,
                 Top = 37,
                 Width = 1050,
                 Height = 26,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Tag = ModernWinFormsTheme.PreserveColorsTag
             };
-            bar.Controls.AddRange(new Control[] { lblSh, _cmbMapSheet, lblZoom, _trkMapZoom, btnExportMap, _lblMapStats, legendStrip });
+            bar.Controls.AddRange(new Control[] { lblSh, _cmbMapSheet, lblZoom, _trkMapZoom, btnExportMap, _lblMapStats, _legendStrip });
 
-            _mapCanvas = new FormulaMapCanvas { Dock = DockStyle.Fill };
+            _mapCanvas = new FormulaMapCanvas { Dock = DockStyle.Fill, Tag = ModernWinFormsTheme.PreserveColorsTag };
             _mapCanvas.CellHovered += (sh, addr, cell, kind) =>
             {
                 if (string.IsNullOrEmpty(addr)) { _lblMapHover.Text = "Hover over any cell to inspect formula/value; click to jump directly in Excel. Scroll wheel pans vertically (Shift+Wheel horizontally)."; return; }
@@ -512,7 +606,7 @@ namespace OKO.Excel.Audit
             split.Dock = DockStyle.Fill;
             ((System.ComponentModel.ISupportInitialize)split).EndInit();
 
-            _graphCanvas = new DependencyGraphCanvas { Dock = DockStyle.Fill };
+            _graphCanvas = new DependencyGraphCanvas { Dock = DockStyle.Fill, Tag = ModernWinFormsTheme.PreserveColorsTag };
             _graphCanvas.NodeSelected += ShowGraphNodeDrilldown;
             _graphCanvas.NodeDoubleClicked += node =>
             {
@@ -653,7 +747,7 @@ namespace OKO.Excel.Audit
             };
             _toolTip.SetToolTip(btnSwap, "Swap the Baseline and Revised workbook paths.");
 
-            var btnRunCompare = new Button { Text = "Compare Files", Dock = DockStyle.Fill, Margin = new Padding(4, 3, 2, 3), Font = _boldFont };
+            var btnRunCompare = new Button { Text = "Compare Files", Dock = DockStyle.Fill, Margin = new Padding(4, 3, 2, 3), Font = _boldFont, Tag = ModernWinFormsTheme.PrimaryButtonTag };
             btnRunCompare.Click += (s, e) =>
             {
                 if (string.IsNullOrWhiteSpace(_txtBaseFile.Text) || string.IsNullOrWhiteSpace(_txtRevFile.Text))
@@ -819,24 +913,29 @@ namespace OKO.Excel.Audit
             int filter = _cmbCompareFilter.SelectedIndex;
 
             // Show Structural, Defined Name, and External Link diffs in "All Differences" (0) or "Structure, Names & Links" (4)
+            FluentWinFormsPalette p = ActivePalette;
+            Color inkFg = _useModernUi ? p.Ink : SystemColors.WindowText;
             if (filter == 0 || filter == 4)
             {
                 foreach (string st in _lastDiff.StructuralDiffs)
                 {
                     var lvi = new ListViewItem(new[] { "(Workbook)", "", "", "Structure / VBA", st, "", "", "" });
-                    lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
+                    lvi.BackColor = _useModernUi ? p.DangerBg : Color.FromArgb(0xFE, 0xF2, 0xF2);
+                    lvi.ForeColor = inkFg;
                     _lvCompareDiffs.Items.Add(lvi);
                 }
                 foreach (string dn in _lastDiff.DefinedNameDiffs)
                 {
                     var lvi = new ListViewItem(new[] { "(Workbook)", "", "", "Defined Name", dn, "", "", "" });
-                    lvi.BackColor = Color.FromArgb(0xF5, 0xF3, 0xFF);
+                    lvi.BackColor = _useModernUi ? p.VioletBg : Color.FromArgb(0xF5, 0xF3, 0xFF);
+                    lvi.ForeColor = inkFg;
                     _lvCompareDiffs.Items.Add(lvi);
                 }
                 foreach (string el in _lastDiff.ExternalLinkDiffs)
                 {
                     var lvi = new ListViewItem(new[] { "(Workbook)", "", "", "External Link", el, "", "", "" });
-                    lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
+                    lvi.BackColor = _useModernUi ? p.WarnBg : Color.FromArgb(0xFF, 0xFB, 0xEB);
+                    lvi.ForeColor = inkFg;
                     _lvCompareDiffs.Items.Add(lvi);
                 }
             }
@@ -855,12 +954,12 @@ namespace OKO.Excel.Audit
                         d.SheetName, d.BaselineAddress, d.RevisedAddress, d.Kind.ToString(),
                         d.BaselineFormula, d.RevisedFormula, d.BaselineValue, d.RevisedValue
                     })
-                    { Tag = d };
+                    { Tag = d, ForeColor = inkFg };
 
-                    if (d.Kind == CellDiffKind.FormulaChanged) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
-                    else if (d.Kind == CellDiffKind.ValueChanged) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
-                    else if (d.Kind == CellDiffKind.Added) lvi.BackColor = Color.FromArgb(0xF0, 0xFD, 0xF4);
-                    else if (d.Kind == CellDiffKind.Removed) lvi.BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9);
+                    if (d.Kind == CellDiffKind.FormulaChanged) lvi.BackColor = _useModernUi ? p.DangerBg : Color.FromArgb(0xFE, 0xF2, 0xF2);
+                    else if (d.Kind == CellDiffKind.ValueChanged) lvi.BackColor = _useModernUi ? p.WarnBg : Color.FromArgb(0xFF, 0xFB, 0xEB);
+                    else if (d.Kind == CellDiffKind.Added) lvi.BackColor = _useModernUi ? p.SuccessBg : Color.FromArgb(0xF0, 0xFD, 0xF4);
+                    else if (d.Kind == CellDiffKind.Removed) lvi.BackColor = _useModernUi ? p.Subtle : Color.FromArgb(0xF1, 0xF5, 0xF9);
                     _lvCompareDiffs.Items.Add(lvi);
                 }
             }
@@ -925,6 +1024,7 @@ namespace OKO.Excel.Audit
             SidePaneControl = new OkoXlSidePaneHost { Dock = DockStyle.Fill };
             SidePaneControl.AttachCommands(commands);
             Controls.Add(SidePaneControl);
+            ApplyUiTheme(UiPrompts.ActiveModernUi);
 
             FormClosing += (s, e) =>
             {
@@ -934,6 +1034,13 @@ namespace OKO.Excel.Audit
                     Hide();
                 }
             };
+        }
+
+        public void ApplyUiTheme(bool useModernUi, OfficeUiThemeMode? themeOverride = null)
+        {
+            if (IsDisposed) return;
+            ModernWinFormsTheme.Apply(this, OfficeHostAccent.Excel, useModernUi, themeOverride);
+            SidePaneControl?.ApplyUiTheme(useModernUi, themeOverride);
         }
 
         public void ForceCloseForShutdown()
@@ -979,6 +1086,21 @@ namespace OKO.Excel.Audit
             {
                 _brushes[item.Item1] = new SolidBrush(ExcelAuditReportExporter.GetFormulaMapColor(item.Item1));
             }
+        }
+
+        public void ApplyUiTheme(bool useModernUi, FluentWinFormsPalette palette)
+        {
+            if (useModernUi && palette != null && palette.IsDark)
+            {
+                _textBrush.Color = palette.Ink;
+                _chipBorder.Color = palette.Border;
+            }
+            else
+            {
+                _textBrush.Color = Color.FromArgb(0x33, 0x41, 0x55);
+                _chipBorder.Color = Color.FromArgb(0x94, 0xA3, 0xB8);
+            }
+            Invalidate();
         }
 
         protected override void Dispose(bool disposing)
@@ -1123,6 +1245,38 @@ namespace OKO.Excel.Audit
             Invalidate();
         }
 
+        public void ApplyUiTheme(bool useModernUi, FluentWinFormsPalette palette)
+        {
+            if (useModernUi && palette != null && palette.IsDark)
+            {
+                BackColor = palette.Surface;
+                _headerBgBrush.Color = palette.Subtle;
+                _headerTextBrush.Color = palette.Ink;
+                _gridPen.Color = Color.FromArgb(0x35, 0x3D, 0x4D);
+                _headerBorderPen.Color = palette.Border;
+                _hoverPen.Color = palette.AccentText;
+            }
+            else if (useModernUi && palette != null)
+            {
+                BackColor = Color.White;
+                _headerBgBrush.Color = palette.Subtle;
+                _headerTextBrush.Color = Color.FromArgb(0x33, 0x41, 0x55);
+                _gridPen.Color = Color.FromArgb(0xE2, 0xE8, 0xF0);
+                _headerBorderPen.Color = palette.Border;
+                _hoverPen.Color = palette.PrimaryFill;
+            }
+            else
+            {
+                BackColor = Color.White;
+                _headerBgBrush.Color = Color.FromArgb(0xF1, 0xF5, 0xF9);
+                _headerTextBrush.Color = Color.FromArgb(0x33, 0x41, 0x55);
+                _gridPen.Color = Color.FromArgb(0xE2, 0xE8, 0xF0);
+                _headerBorderPen.Color = Color.FromArgb(0xCB, 0xD5, 0xE1);
+                _hoverPen.Color = Color.FromArgb(0x1E, 0x3A, 0x5F);
+            }
+            Invalidate();
+        }
+
         public void SetCellSize(int size)
         {
             int clamped = Math.Max(8, Math.Min(28, size));
@@ -1192,7 +1346,7 @@ namespace OKO.Excel.Audit
         {
             base.OnPaint(e);
             var g = e.Graphics;
-            g.Clear(Color.White);
+            g.Clear(BackColor);
 
             if (_map == null || _totalRows <= 0 || _totalCols <= 0)
             {
@@ -1369,6 +1523,7 @@ namespace OKO.Excel.Audit
         private Point _mouseDownPoint;
         private string _selectedNodeId;
         private int _selectedEdgeIndex = -1;
+        private bool _isDarkModern;
         private bool _disposed;
 
         public event Action<DependencyGraphNode> NodeSelected;
@@ -1382,6 +1537,26 @@ namespace OKO.Excel.Audit
             SetStyle(ControlStyles.Selectable | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
             BackColor = Color.FromArgb(0xF8, 0xFA, 0xFC);
             Cursor = Cursors.Hand;
+        }
+
+        public void ApplyUiTheme(bool useModernUi, FluentWinFormsPalette palette)
+        {
+            _isDarkModern = useModernUi && palette != null && palette.IsDark;
+            if (_isDarkModern)
+            {
+                BackColor = palette.Canvas;
+                _titleBrush.Color = palette.Ink;
+                _statsBrush.Color = palette.Muted;
+                _badgeRedBrush.Color = Color.FromArgb(0xEF, 0x44, 0x44);
+            }
+            else
+            {
+                BackColor = Color.FromArgb(0xF8, 0xFA, 0xFC);
+                _titleBrush.Color = Color.FromArgb(0x0F, 0x17, 0x2A);
+                _statsBrush.Color = Color.FromArgb(0x47, 0x55, 0x69);
+                _badgeRedBrush.Color = Color.FromArgb(0xDC, 0x26, 0x26);
+            }
+            Invalidate();
         }
 
         protected override void Dispose(bool disposing)
@@ -1523,9 +1698,9 @@ namespace OKO.Excel.Audit
                 bool isSel = _selectedEdgeIndex == i ||
                     (_selectedNodeId != null && (string.Equals(edge.SourceId, _selectedNodeId, StringComparison.OrdinalIgnoreCase) ||
                                                  string.Equals(edge.TargetId, _selectedNodeId, StringComparison.OrdinalIgnoreCase)));
-                Color col = edge.IsPartOfSheetCycle ? Color.FromArgb(0xDC, 0x26, 0x26)
-                          : isSel ? Color.FromArgb(0x1D, 0x4E, 0xD8)
-                          : Color.FromArgb(0x94, 0xA3, 0xB8);
+                Color col = edge.IsPartOfSheetCycle ? (_isDarkModern ? Color.FromArgb(0xF8, 0x71, 0x71) : Color.FromArgb(0xDC, 0x26, 0x26))
+                          : isSel ? (_isDarkModern ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x1D, 0x4E, 0xD8))
+                          : (_isDarkModern ? Color.FromArgb(0x64, 0x74, 0x8B) : Color.FromArgb(0x94, 0xA3, 0xB8));
                 float width = Math.Min(4f, 1.4f + (float)Math.Log10(edge.ReferenceCount + 1) * 1.2f) + (isSel ? 1f : 0f);
 
                 using (var pen = new Pen(col, width))
@@ -1544,16 +1719,32 @@ namespace OKO.Excel.Audit
                 Color stroke;
                 switch (n.Role)
                 {
-                    case SheetDependencyRole.Input: fill = Color.FromArgb(0xEC, 0xFD, 0xF5); stroke = Color.FromArgb(0x16, 0x65, 0x34); break;
-                    case SheetDependencyRole.Calculation: fill = Color.FromArgb(0xEF, 0xF6, 0xFF); stroke = Color.FromArgb(0x2B, 0x6C, 0xB0); break;
-                    case SheetDependencyRole.Output: fill = Color.FromArgb(0xEE, 0xF2, 0xFF); stroke = Color.FromArgb(0x1E, 0x3A, 0x5F); break;
-                    case SheetDependencyRole.External: fill = Color.FromArgb(0xFF, 0xFB, 0xEB); stroke = Color.FromArgb(0xB4, 0x53, 0x09); break;
-                    default: fill = Color.FromArgb(0xF8, 0xFA, 0xFC); stroke = Color.FromArgb(0x64, 0x74, 0x8B); break;
+                    case SheetDependencyRole.Input:
+                        fill = _isDarkModern ? Color.FromArgb(0x16, 0x32, 0x27) : Color.FromArgb(0xEC, 0xFD, 0xF5);
+                        stroke = _isDarkModern ? Color.FromArgb(0x34, 0xD3, 0x99) : Color.FromArgb(0x16, 0x65, 0x34);
+                        break;
+                    case SheetDependencyRole.Calculation:
+                        fill = _isDarkModern ? Color.FromArgb(0x1A, 0x2B, 0x42) : Color.FromArgb(0xEF, 0xF6, 0xFF);
+                        stroke = _isDarkModern ? Color.FromArgb(0x60, 0xA5, 0xFA) : Color.FromArgb(0x2B, 0x6C, 0xB0);
+                        break;
+                    case SheetDependencyRole.Output:
+                        fill = _isDarkModern ? Color.FromArgb(0x22, 0x25, 0x46) : Color.FromArgb(0xEE, 0xF2, 0xFF);
+                        stroke = _isDarkModern ? Color.FromArgb(0xA5, 0xB4, 0xFC) : Color.FromArgb(0x1E, 0x3A, 0x5F);
+                        break;
+                    case SheetDependencyRole.External:
+                        fill = _isDarkModern ? Color.FromArgb(0x38, 0x2C, 0x16) : Color.FromArgb(0xFF, 0xFB, 0xEB);
+                        stroke = _isDarkModern ? Color.FromArgb(0xFB, 0xBF, 0x24) : Color.FromArgb(0xB4, 0x53, 0x09);
+                        break;
+                    default:
+                        fill = _isDarkModern ? Color.FromArgb(0x27, 0x2B, 0x34) : Color.FromArgb(0xF8, 0xFA, 0xFC);
+                        stroke = _isDarkModern ? Color.FromArgb(0x94, 0xA3, 0xB8) : Color.FromArgb(0x64, 0x74, 0x8B);
+                        break;
                 }
 
                 var rect = new RectangleF(n.LayoutX, n.LayoutY, NodeW, NodeH);
+                Color selStroke = _isDarkModern ? Color.FromArgb(0x38, 0xBD, 0xF8) : Color.FromArgb(0x1D, 0x4E, 0xD8);
                 using (var fillBr = new SolidBrush(fill))
-                using (var borderPen = new Pen(isSel ? Color.FromArgb(0x1D, 0x4E, 0xD8) : stroke, isSel ? 2.8f : 1.5f))
+                using (var borderPen = new Pen(isSel ? selStroke : stroke, isSel ? 2.8f : 1.5f))
                 using (var roleBr = new SolidBrush(stroke))
                 {
                     if (n.Visibility != SheetVisibilityKind.Visible) borderPen.DashStyle = DashStyle.Dash;
@@ -1587,10 +1778,11 @@ namespace OKO.Excel.Audit
                 string cntText = item.Item2.ReferenceCount.ToString(CultureInfo.InvariantCulture);
                 float pw = Math.Max(28f, cntText.Length * 6.5f + 12f);
                 var pillRect = new RectangleF(item.Item3.Mid.X - pw / 2f, item.Item3.Mid.Y - 8.5f, pw, 17f);
+                using (var pillBg = new SolidBrush(_isDarkModern ? Color.FromArgb(0x22, 0x26, 0x30) : Color.White))
                 using (var pillPen = new Pen(item.Item4, 1.2f))
                 using (var pillTxtBr = new SolidBrush(item.Item4))
                 {
-                    g.FillRectangle(Brushes.White, pillRect);
+                    g.FillRectangle(pillBg, pillRect);
                     g.DrawRectangle(pillPen, pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height);
                     g.DrawString(cntText, _pillFont, pillTxtBr, pillRect, _centerFmt);
                 }
@@ -1807,7 +1999,7 @@ namespace OKO.Excel.Audit
                 form.AcceptButton = btnOk;
                 form.CancelButton = btnCancel;
                 form.Controls.AddRange(new Control[] { lblConst, txtConst, lblConstHint, lblIf, numIf, lblLen, numLen, lblTol, txtTol, lblTolHint, btnReset, btnOk, btnCancel });
-                UiPrompts.EndDialogLayout(form, new Size(520, 276));
+                UiPrompts.EndDialogLayout(form, new Size(520, 276), OfficeHostAccent.Excel);
 
                 if (form.ShowDialog(owner) != DialogResult.OK) return false;
 

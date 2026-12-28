@@ -33,6 +33,7 @@
     <Compile Include="CellColorPainterState.cs" />
     <Compile Include="TablePresetStore.cs" />
     <Compile Include="SettingsStore.cs" />
+    <Compile Include="OfficeThemeDetector.cs" />
     <Compile Include="GeometryHelpers.cs" />
     <Compile Include="AlignmentCycleEngine.cs" />
     <Compile Include="TableCleanupLogic.cs" />

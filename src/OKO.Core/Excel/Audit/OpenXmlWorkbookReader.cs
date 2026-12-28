@@ -217,15 +217,15 @@ namespace OKO.Core.Excel.Audit
                         if (string.IsNullOrEmpty(resolved)) continue;
                         relMap[id] = resolved;
 
-                        if (type.IndexOf("externalLink", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (type.EndsWith("/externalLink", StringComparison.OrdinalIgnoreCase))
                         {
                             externalLinkRelPaths.Add(resolved);
                         }
-                        else if (type.IndexOf("sharedStrings", StringComparison.OrdinalIgnoreCase) >= 0)
+                        else if (type.EndsWith("/sharedStrings", StringComparison.OrdinalIgnoreCase))
                         {
                             sharedStringsPath = resolved;
                         }
-                        else if (type.IndexOf("vbaProject", StringComparison.OrdinalIgnoreCase) >= 0)
+                        else if (type.EndsWith("/vbaProject", StringComparison.OrdinalIgnoreCase))
                         {
                             vbaPath = resolved;
                         }
@@ -400,7 +400,7 @@ namespace OKO.Core.Excel.Audit
                     {
                         string type = (string)rel.Attribute("Type") ?? string.Empty;
                         string target = (string)rel.Attribute("Target") ?? string.Empty;
-                        if (type.IndexOf("officeDocument", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(target))
+                        if (type.EndsWith("/officeDocument", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(target))
                         {
                             string resolved = ResolveOpcPartPath(string.Empty, target);
                             if (!string.IsNullOrEmpty(resolved) && entryMap.ContainsKey(resolved)) return resolved;
@@ -939,19 +939,19 @@ namespace OKO.Core.Excel.Audit
                     string resolved = ResolveOpcPartPath(wsDir, target);
                     if (string.IsNullOrEmpty(resolved)) continue;
 
-                    if (type.IndexOf("/table", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (type.EndsWith("/table", StringComparison.OrdinalIgnoreCase))
                     {
                         tables++;
                     }
-                    else if (type.IndexOf("pivotTable", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (type.EndsWith("/pivotTable", StringComparison.OrdinalIgnoreCase))
                     {
                         pivots++;
                     }
-                    else if (type.IndexOf("threadedComment", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (type.EndsWith("/threadedComment", StringComparison.OrdinalIgnoreCase))
                     {
                         comments += CountXmlElementsStreaming(entryMap, resolved, "threadedComment", budget);
                     }
-                    else if (type.IndexOf("/comments", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (type.EndsWith("/comments", StringComparison.OrdinalIgnoreCase))
                     {
                         comments += CountXmlElementsStreaming(entryMap, resolved, "comment", budget);
                     }

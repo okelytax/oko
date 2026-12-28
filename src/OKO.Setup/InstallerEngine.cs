@@ -291,6 +291,106 @@ namespace OKO.Setup
             return report;
         }
 
+        public static bool LoadModernUiPreference(string targetDataDir = null)
+        {
+            string dataDir = string.IsNullOrWhiteSpace(targetDataDir) ? DefaultDataDir : Path.GetFullPath(targetDataDir);
+            string[] candidates = string.IsNullOrWhiteSpace(targetDataDir) && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OKO_DATA_DIR"))
+                ? new[] { Path.Combine(dataDir, "settings.json"), Path.Combine(LegacyLocalDataDir, "settings.json") }
+                : new[] { Path.Combine(dataDir, "settings.json") };
+
+            foreach (string settingsPath in candidates)
+            {
+                if (!File.Exists(settingsPath)) continue;
+                try
+                {
+                    var dict = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath));
+                    if (dict == null) continue;
+                    var ci = ToCaseInsensitiveDictionary(dict);
+                    if (ci.TryGetValue("UseModernUi", out object raw) && raw != null)
+                    {
+                        if (raw is bool b) return b;
+                        if (bool.TryParse(raw.ToString(), out bool parsed)) return parsed;
+                    }
+                    return true;
+                }
+                catch { }
+            }
+            return true;
+        }
+
+        public static SetupReport SaveModernUiPreference(bool useModernUi, string targetDataDir = null)
+        {
+            var report = new SetupReport();
+            try
+            {
+                string dataDir = string.IsNullOrWhiteSpace(targetDataDir) ? DefaultDataDir : Path.GetFullPath(targetDataDir);
+                Directory.CreateDirectory(dataDir);
+                string settingsPath = Path.Combine(dataDir, "settings.json");
+
+                var serializer = new JavaScriptSerializer();
+                Dictionary<string, object> dict = null;
+                if (File.Exists(settingsPath))
+                {
+                    try
+                    {
+                        dict = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath));
+                    }
+                    catch { }
+                }
+                if (dict == null) dict = new Dictionary<string, object>();
+
+                foreach (string existingKey in dict.Keys.Where(k =>
+                    string.Equals(k, "UseModernUi", StringComparison.OrdinalIgnoreCase)).ToList())
+                {
+                    dict.Remove(existingKey);
+                }
+                dict["UseModernUi"] = useModernUi;
+
+                File.WriteAllText(settingsPath, serializer.Serialize(dict), new UTF8Encoding(false));
+                report.Log(useModernUi
+                    ? $"[OK] UI appearance: Modern UI (custom Fluent Ribbon icons & themed dialogs; saved to {settingsPath})"
+                    : $"[OK] UI appearance: Classic Office UI (native Office icons & standard dialogs; saved to {settingsPath})");
+                report.Success = true;
+            }
+            catch (Exception ex)
+            {
+                report.Fail("Could not save UI appearance preference: " + ex.Message);
+            }
+            return report;
+        }
+
+        public static bool DetectOfficeDarkMode()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office\16.0\Common", false))
+                {
+                    object raw = key?.GetValue("UI Theme");
+                    if (raw != null && int.TryParse(raw.ToString(), out int code))
+                    {
+                        if (code == 3 || code == 4) return true;
+                        if (code == 0 || code == 5) return false;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    object raw = key?.GetValue("AppsUseLightTheme");
+                    if (raw != null && int.TryParse(raw.ToString(), out int val))
+                    {
+                        return val == 0;
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
         public static void MigrateLegacyUserData(string targetDataDir, SetupReport report, string legacySourceDir = null)
         {
             string sourceDir = string.IsNullOrWhiteSpace(legacySourceDir) ? LegacyLocalDataDir : Path.GetFullPath(legacySourceDir);
@@ -514,7 +614,9 @@ namespace OKO.Setup
             bool applyTimeZone = false,
             string dataDirOverride = null,
             bool enableExcelAudit = false,
-            bool applyExcelAudit = false)
+            bool applyExcelAudit = false,
+            bool useModernUi = true,
+            bool applyModernUi = false)
         {
             var report = new SetupReport();
             string targetDir = string.IsNullOrWhiteSpace(installDir) ? DefaultInstallDir : Path.GetFullPath(installDir);
@@ -691,6 +793,16 @@ namespace OKO.Setup
                     }
                 }
 
+                if (applyModernUi)
+                {
+                    SetupReport uiRep = SaveModernUiPreference(useModernUi, effectiveDataDir);
+                    foreach (string line in uiRep.Lines) report.Log(line);
+                    if (!uiRep.Success)
+                    {
+                        throw new InvalidOperationException(string.Join("; ", uiRep.Errors));
+                    }
+                }
+
                 journal.Commit();
                 report.Log("[OK] Mutation journal committed cleanly.");
 
@@ -847,6 +959,11 @@ namespace OKO.Setup
             report.Log(excelAuditEnabled
                 ? "  ExcelAudit   Enabled (OKO XL audit & visualisation tab visible)"
                 : "  ExcelAudit   Disabled (off by default; enable in OKOSetup or Excel > OKO > Tools > Advanced)");
+
+            bool modernUiEnabled = LoadModernUiPreference(null);
+            report.Log(modernUiEnabled
+                ? "  UiMode       Modern UI (custom Fluent Ribbon icons & themed dialogs)"
+                : "  UiMode       Classic Office UI (native Office icons & standard dialogs)");
 
             report.Success = true;
             return report;

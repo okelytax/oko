@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using OKO.ComInterop;
+using OKO.ComInterop.Ribbon;
 
 namespace OKO.Outlook
 {
@@ -117,21 +118,27 @@ namespace OKO.Outlook
 
         public string GetCustomUI(string RibbonID)
         {
+            string rawXml;
             switch (RibbonID)
             {
                 case "Microsoft.Outlook.Mail.Compose":
-                    return ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "MailComposeRibbon.xml");
+                    rawXml = ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "MailComposeRibbon.xml");
+                    break;
                 case "Microsoft.Outlook.Mail.Read":
-                    return ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "MailReadRibbon.xml");
+                    rawXml = ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "MailReadRibbon.xml");
+                    break;
                 case "Microsoft.Outlook.Explorer":
-                    return ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "ExplorerRibbon.xml");
+                    rawXml = ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "ExplorerRibbon.xml");
+                    break;
                 case "Microsoft.Outlook.Appointment":
                 case "Microsoft.Outlook.MeetingRequest.Read":
                 case "Microsoft.Outlook.MeetingRequest.Send":
-                    return ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "AppointmentRibbon.xml");
+                    rawXml = ComHelper.ReadEmbeddedResource(typeof(OutlookAddIn).Assembly, "AppointmentRibbon.xml");
+                    break;
                 default:
                     return null;
             }
+            return RibbonUiModeHelper.ApplyUiMode(rawXml, Controller.UseModernUi);
         }
 
         // ---- Automation entry points (gated to isolated test sessions only) ----
@@ -153,6 +160,7 @@ namespace OKO.Outlook
 
         // ---- Ribbon Callbacks (every callback preserves exact invoking control.Context!) ----
         public void OnRibbonLoad(IRibbonUI ribbon) => Controller.OnRibbonLoad(ribbon);
+        public object GetRibbonImage(IRibbonControl control) => Controller.GetRibbonImage(control?.Id, control?.Tag);
 
         public void OnDraftAction(IRibbonControl control) => Controller.ExecuteDraftAction(control.Tag, control.Context);
         public bool GetDraftFormatEnabled(IRibbonControl control) => Controller.IsEditableDraftAvailable(control.Context);

@@ -1,15 +1,18 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Dynamic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 using System.Xml.Linq;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
+using OKO.ComInterop.Ribbon;
 using OKO.Core;
 using OKO.Core.Excel;
 
@@ -54,6 +57,7 @@ namespace OKO.IntegrationTests
                     Assemblies[host] = Assembly.Load(File.ReadAllBytes(Path.Combine(_payload, "OKO." + host + ".dll")));
                 Check(ctx, "Setup", "D1 Office process names guarded", () => { Require(Program.IsOfficeProcessName("WINWORD") && !Program.IsOfficeProcessName("test")); });
                 Check(ctx, "Excel", "Compact Home controls reuse full-tab actions, native gallery remains, and custom tab appends by default", ExcelHomeRibbon);
+                Check(ctx, "ModernUI", "Modern UI rewrites all 7 Ribbons + dynamic menus with 100% Fluent icon coverage, Light/Dark alpha bitmaps, zero GDI handle leaks, WinForms theming, and OKOSetup CLI", () => ModernUiRibbonIconsGdiLeakThemeAndSetupCli(setupAssembly));
                 Check(ctx, "Setup", "Setup ImportProfile validates JSON, saves cleanly, protects existing profile on error, and resets", () => SetupProfileImport(setupAssembly));
                 Check(ctx, "Setup", "Setup time zone option persists system/pinned/label settings, migrates legacy user data, and drives Excel/Outlook labels", () => SetupTimeZoneAndLegacyMigration(setupAssembly));
                 Check(ctx, "Excel", "D2 failed replacement restored through real name adapter", NameRollback);
@@ -139,6 +143,14 @@ namespace OKO.IntegrationTests
 
         private static void ExcelHomeRibbon()
         {
+            // Verify Classic Office UI mode (UseModernUi = false) preserves all native imageMso mappings and structural guarantees.
+            // Default Modern UI rewriting (UseModernUi = true) is validated exhaustively in ModernUiRibbonIconsGdiLeakThemeAndSetupCli.
+            var settingsStore = new SettingsStore();
+            OkoSettings prevSettings = settingsStore.Load();
+            prevSettings.UseModernUi = false;
+            settingsStore.Save(prevSettings);
+            try
+            {
             object addIn = Create("Excel", "ExcelAddIn");
             string xml = (string)Call(addIn, "GetRibbonXml");
             IntegrationContext.ValidateRibbonXml(xml);
@@ -252,6 +264,10 @@ namespace OKO.IntegrationTests
                 (string)t.Attribute("id") == "tglShowOkoXlTab" &&
                 (string)t.Attribute("getPressed") == "GetShowOkoXlTabPressed" &&
                 (string)t.Attribute("onAction") == "OnShowOkoXlTabToggle"));
+            Require(advMenu.Elements(ns + "toggleButton").Any(t =>
+                (string)t.Attribute("id") == "tglModernUi" &&
+                (string)t.Attribute("getPressed") == "GetModernUiPressed" &&
+                (string)t.Attribute("onAction") == "OnModernUiToggle"));
 
             // Dedicated OKO XL second tab checks (appended, zero insert* attributes, 5 groups, Excel-native imageMso icons, getEnabled gates)
             var xlTab = tabs.Single(t => (string)t.Attribute("id") == "okoXlTab");
@@ -480,6 +496,248 @@ namespace OKO.IntegrationTests
                     Require(alignTag == "Centre" ? sup.Contains("Middle") : sup.Contains("Top"));
                 }
             }
+            }
+            finally
+            {
+                OkoSettings restore = settingsStore.Load();
+                restore.UseModernUi = true;
+                settingsStore.Save(restore);
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+
+        private sealed class FakeRibbonControl : IRibbonControl
+        {
+            public string Id { get; set; }
+            public object Context { get; set; }
+            public string Tag { get; set; }
+        }
+
+        private static void ModernUiRibbonIconsGdiLeakThemeAndSetupCli(Assembly setupAssembly)
+        {
+            var settingsStore = new SettingsStore();
+            OkoSettings s = settingsStore.Load();
+            s.UseModernUi = true;
+            settingsStore.Save(s);
+
+            XNamespace ns = "http://schemas.microsoft.com/office/2009/07/customui";
+            object excelAddIn = Create("Excel", "ExcelAddIn");
+            object wordAddIn = Create("Word", "WordAddIn");
+            object pptAddIn = Create("PowerPoint", "PowerPointAddIn");
+            object olAddIn = Create("Outlook", "OutlookAddIn");
+
+            var hostRibbons = new[]
+            {
+                Tuple.Create(OfficeHostAccent.Excel, excelAddIn, (string)Call(excelAddIn, "GetRibbonXml")),
+                Tuple.Create(OfficeHostAccent.Word, wordAddIn, (string)Call(wordAddIn, "GetRibbonXml")),
+                Tuple.Create(OfficeHostAccent.PowerPoint, pptAddIn, (string)Call(pptAddIn, "GetRibbonXml")),
+                Tuple.Create(OfficeHostAccent.Outlook, olAddIn, (string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Explorer")),
+                Tuple.Create(OfficeHostAccent.Outlook, olAddIn, (string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Mail.Compose")),
+                Tuple.Create(OfficeHostAccent.Outlook, olAddIn, (string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Mail.Read")),
+                Tuple.Create(OfficeHostAccent.Outlook, olAddIn, (string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Appointment"))
+            };
+
+            // Also include dynamic Table Presets menu XML in Modern UI mode
+            var presetStore = new TablePresetStore(Path.GetDirectoryName(settingsStore.SettingsFilePath));
+            var samplePreset = TableFormatPreset.CreateBuiltInDefault(ProfileConfig.CreateDefault());
+            samplePreset.Name = "Audit Executive";
+            presetStore.UpsertPreset(samplePreset);
+            string dynTableMenuModern = WordTableFormatBridge.BuildTablePresetsMenuXml(
+                presetStore, TableHostKind.Word, "OnTablePresetAction", "modTbl", includeCopyPaste: true, useModernUi: true);
+            string dynTableMenuClassic = WordTableFormatBridge.BuildTablePresetsMenuXml(
+                presetStore, TableHostKind.Word, "OnTablePresetAction", "clsTbl", includeCopyPaste: true, useModernUi: false);
+            Require(dynTableMenuClassic.Contains("imageMso=") && !dynTableMenuClassic.Contains("getImage=\"GetRibbonImage\""));
+            Require(!dynTableMenuModern.Contains("imageMso=") && dynTableMenuModern.Contains("getImage=\"GetRibbonImage\""));
+
+            // 1. Validate every Ribbon XML in Modern mode + verify 100% deterministic Fluent icon mapping (zero unmapped fallbacks)
+            var testProfile = ProfileConfig.CreateDefault();
+            testProfile.Label = "Test Swatch Brand";
+            testProfile.Palette.Primary = "#2A6F97";
+            testProfile.Palette.Accent = "#D97706";
+
+            int totalMappedControls = 0;
+            var sampleControlsForGdiTest = new List<Tuple<OfficeHostAccent, string, string>>();
+
+            foreach (var entry in hostRibbons)
+            {
+                OfficeHostAccent host = entry.Item1;
+                string xml = entry.Item3;
+                IntegrationContext.ValidateRibbonXml(xml);
+                var doc = XDocument.Parse(xml);
+
+                // Built-in Office idMso controls must never gain getImage
+                foreach (var builtIn in doc.Descendants().Where(e => e.Attribute("idMso") != null))
+                {
+                    Require(builtIn.Attribute("getImage") == null);
+                }
+
+                // No custom control may carry both imageMso and getImage simultaneously
+                foreach (var el in doc.Descendants())
+                {
+                    Require(!(el.Attribute("imageMso") != null && el.Attribute("getImage") != null));
+                }
+
+                var iconControls = doc.Descendants()
+                    .Where(e => (string)e.Attribute("getImage") == RibbonUiModeHelper.ModernImageCallbackName)
+                    .ToList();
+                Require(iconControls.Count > 0);
+
+                foreach (var el in iconControls)
+                {
+                    string id = (string)el.Attribute("id") ?? string.Empty;
+                    string tag = (string)el.Attribute("tag") ?? string.Empty;
+                    bool isLarge = string.Equals((string)el.Attribute("size"), "large", StringComparison.OrdinalIgnoreCase);
+
+                    // Verify large-control size registry matches actual XML size="large"
+                    Require(RibbonUiModeHelper.IsKnownLargeControlId(id) == isLarge);
+
+                    // 100% explicit semantic mapping required — zero Unknown fallbacks allowed
+                    Require(FluentRibbonIconRenderer.TryResolveIconKind(host, id, tag, out FluentIconKind kind));
+                    Require(kind != FluentIconKind.Unknown);
+                    totalMappedControls++;
+
+                    if (sampleControlsForGdiTest.Count < 40)
+                    {
+                        sampleControlsForGdiTest.Add(Tuple.Create(host, id, tag));
+                    }
+
+                    // Render in Light and Dark themes and verify valid 32bpp PArgb bitmap with both opaque pixels & transparent corners
+                    int px = isLarge ? 32 : 16;
+                    foreach (OfficeUiThemeMode theme in new[] { OfficeUiThemeMode.Light, OfficeUiThemeMode.Black })
+                    {
+                        using (Bitmap bmp = FluentRibbonIconRenderer.RenderIconBitmap(host, id, tag, isLarge, testProfile, theme, px))
+                        {
+                            Require(bmp != null && bmp.Width == px && bmp.Height == px);
+                            Require(bmp.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                            Require(bmp.GetPixel(0, 0).A == 0); // Transparent corner -> zero opaque black halo
+                            bool hasOpaque = false;
+                            for (int y = 0; y < px && !hasOpaque; y++)
+                            {
+                                for (int x = 0; x < px; x++)
+                                {
+                                    if (bmp.GetPixel(x, y).A > 40) { hasOpaque = true; break; }
+                                }
+                            }
+                            Require(hasOpaque);
+                        }
+                    }
+                }
+            }
+            Require(totalMappedControls >= 200);
+
+            // Also verify dynamic Table Presets menu items all map cleanly
+            var dynDoc = XDocument.Parse(dynTableMenuModern);
+            foreach (var btn in dynDoc.Descendants(ns + "button"))
+            {
+                string id = (string)btn.Attribute("id") ?? string.Empty;
+                string tag = (string)btn.Attribute("tag") ?? string.Empty;
+                Require((string)btn.Attribute("getImage") == RibbonUiModeHelper.ModernImageCallbackName);
+                Require(FluentRibbonIconRenderer.TryResolveIconKind(OfficeHostAccent.Word, id, tag, out FluentIconKind kind) && kind != FluentIconKind.Unknown);
+            }
+
+            // 2. Verify live Brand Swatch chip renders exact active ProfileConfig hex colour
+            using (Bitmap swatchBmp = FluentRibbonIconRenderer.RenderIconBitmap(
+                OfficeHostAccent.Excel, "btnSwatchPrimary", "Primary", isLarge: false, testProfile, OfficeUiThemeMode.Light, 24))
+            {
+                Color center = swatchBmp.GetPixel(12, 12);
+                Require(Math.Abs(center.R - 0x2A) <= 2 && Math.Abs(center.G - 0x6F) <= 2 && Math.Abs(center.B - 0x97) <= 2);
+            }
+
+            // 3. Verify live Excel Model Role mini-cell previews render distinct role colours (Title dark fill vs Good green fill vs Input fill)
+            using (Bitmap titleBmp = FluentRibbonIconRenderer.RenderIconBitmap(OfficeHostAccent.Excel, "btnRoleTitle", "Title", false, testProfile, OfficeUiThemeMode.Light, 24))
+            using (Bitmap goodBmp = FluentRibbonIconRenderer.RenderIconBitmap(OfficeHostAccent.Excel, "btnRoleGood", "Good", false, testProfile, OfficeUiThemeMode.Light, 24))
+            {
+                Color titlePx = titleBmp.GetPixel(5, 5);
+                Color goodPx = goodBmp.GetPixel(5, 5);
+                Require(titlePx.A > 200 && goodPx.A > 200);
+                Require(titlePx.ToArgb() != goodPx.ToArgb());
+            }
+
+            // 4. Verify real AddIn GetRibbonImage COM callbacks return non-null IPictureDisp across all 4 hosts
+            foreach (var pair in new[]
+            {
+                Tuple.Create(excelAddIn, "btnXlScanWorkbook", "ScanWorkbook"),
+                Tuple.Create(wordAddIn, "btnWordApplyDefaultTable", "ApplyDefaultTable"),
+                Tuple.Create(pptAddIn, "btnPptApplyDefaultTable", "ApplyDefaultTable"),
+                Tuple.Create(olAddIn, "btnOlPasteFormat", "PasteFormat")
+            })
+            {
+                var ctrl = new FakeRibbonControl { Id = pair.Item2, Tag = pair.Item3 };
+                object pic = Call(pair.Item1, "GetRibbonImage", ctrl);
+                Require(pic != null && Marshal.IsComObject(pic));
+                Marshal.FinalReleaseComObject(pic);
+            }
+
+            // 5. GDI handle leak check across 200 IPictureDisp allocations + releases
+            IntPtr procHandle = System.Diagnostics.Process.GetCurrentProcess().Handle;
+            const uint GrGdiObjects = 0;
+            // Warm up GDI+ caches once before measuring baseline
+            object warmupPic = FluentRibbonIconRenderer.RenderControlPictureDisp(OfficeHostAccent.Excel, "btnThousands", "ScaleThousands", testProfile, OfficeUiThemeMode.Light);
+            if (warmupPic != null && Marshal.IsComObject(warmupPic)) Marshal.FinalReleaseComObject(warmupPic);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            uint gdiBefore = GetGuiResources(procHandle, GrGdiObjects);
+
+            for (int i = 0; i < 200; i++)
+            {
+                var sample = sampleControlsForGdiTest[i % sampleControlsForGdiTest.Count];
+                OfficeUiThemeMode mode = (i % 2 == 0) ? OfficeUiThemeMode.Light : OfficeUiThemeMode.Black;
+                object pic = FluentRibbonIconRenderer.RenderControlPictureDisp(sample.Item1, sample.Item2, sample.Item3, testProfile, mode);
+                Require(pic != null && Marshal.IsComObject(pic));
+                Marshal.FinalReleaseComObject(pic);
+            }
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            uint gdiAfter = GetGuiResources(procHandle, GrGdiObjects);
+            long gdiDelta = (long)gdiAfter - (long)gdiBefore;
+            Require(gdiDelta <= 5);
+
+            // 6. Verify ModernWinFormsTheme Light, Dark, preserved swatch, and Classic revert
+            using (var form = new Form())
+            using (var primaryBtn = new Button { Text = "Apply" })
+            using (var secBtn = new Button { Text = "Cancel" })
+            using (var swatchTile = new Panel { BackColor = Color.FromArgb(0x2A, 0x6F, 0x97), Tag = ModernWinFormsTheme.PreserveColorsTag })
+            using (var mutedLbl = new Label { Text = "Hint", ForeColor = Color.DimGray })
+            {
+                form.Controls.AddRange(new Control[] { primaryBtn, secBtn, swatchTile, mutedLbl });
+                form.AcceptButton = primaryBtn;
+
+                FluentWinFormsPalette lightPal = ModernWinFormsTheme.Apply(form, OfficeHostAccent.Excel, useModernUi: true, themeOverride: OfficeUiThemeMode.Light);
+                Require(!lightPal.IsDark);
+                Require(primaryBtn.FlatStyle == FlatStyle.Flat && primaryBtn.BackColor == Color.FromArgb(0x10, 0x7C, 0x41) && primaryBtn.ForeColor == Color.White);
+                Require(swatchTile.BackColor == Color.FromArgb(0x2A, 0x6F, 0x97));
+
+                FluentWinFormsPalette darkPal = ModernWinFormsTheme.Apply(form, OfficeHostAccent.Word, useModernUi: true, themeOverride: OfficeUiThemeMode.Black);
+                Require(darkPal.IsDark);
+                Require(form.BackColor.R < 0x30 && form.ForeColor.R > 0xE0);
+                Require(swatchTile.BackColor == Color.FromArgb(0x2A, 0x6F, 0x97));
+
+                ModernWinFormsTheme.Apply(form, OfficeHostAccent.Excel, useModernUi: false, themeOverride: OfficeUiThemeMode.Light);
+                Require(primaryBtn.FlatStyle == FlatStyle.Standard && primaryBtn.UseVisualStyleBackColor);
+                Require(swatchTile.BackColor == Color.FromArgb(0x2A, 0x6F, 0x97));
+            }
+
+            // 7. Verify OKOSetup Modern UI preference & CLI (--classic-ui, --modern-ui, --ui classic, --status)
+            string setupDataDir = Path.Combine(Path.GetDirectoryName(_payload), "setup_modern_ui_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(setupDataDir);
+            Type engineType = setupAssembly.GetType("OKO.Setup.InstallerEngine", true);
+            Type progType = setupAssembly.GetType("OKO.Setup.Program", true);
+
+            Require((bool)Call(engineType, "LoadModernUiPreference", setupDataDir) == true);
+            int rcClassic = (int)Call(progType, "Main", (object)new[] { "--classic-ui", "--data-dir", setupDataDir, "--quiet" });
+            Require(rcClassic == 0 && (bool)Call(engineType, "LoadModernUiPreference", setupDataDir) == false);
+
+            int rcModern = (int)Call(progType, "Main", (object)new[] { "--ui", "modern", "--data-dir", setupDataDir, "--quiet" });
+            Require(rcModern == 0 && (bool)Call(engineType, "LoadModernUiPreference", setupDataDir) == true);
+
+            int rcBadUi = (int)Call(progType, "Main", (object)new[] { "--ui", "bogus", "--data-dir", setupDataDir, "--quiet" });
+            Require(rcBadUi == 2);
+
+            object statusRep = Call(engineType, "GetStatus", _payload);
+            string statusText = (string)Call(statusRep, "FormatText");
+            Require(statusText.Contains("UiMode"));
         }
 
         private static void OutlookCustomPromptImportAndReset()
@@ -1362,11 +1620,11 @@ namespace OKO.IntegrationTests
                 Type engineType = setupAssembly.GetType("OKO.Setup.InstallerEngine", true);
                 MethodInfo installMethod = engineType.GetMethod("Install", BindingFlags.Public | BindingFlags.Static);
                 string fakeInstallDir = Path.Combine(tempDir, "never-created-bin");
-                object emptyRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase), null, null, false, tempDir, false, false });
+                object emptyRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase), null, null, false, tempDir, false, false, true, false });
                 Require(!(bool)emptyRep.GetType().GetProperty("Success").GetValue(emptyRep));
                 Require(!Directory.Exists(fakeInstallDir));
 
-                object badHostRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Exel" }, null, null, false, tempDir, false, false });
+                object badHostRep = installMethod.Invoke(null, new object[] { fakeInstallDir, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Exel" }, null, null, false, tempDir, false, false, true, false });
                 Require(!(bool)badHostRep.GetType().GetProperty("Success").GetValue(badHostRep));
                 Require(!Directory.Exists(fakeInstallDir));
 

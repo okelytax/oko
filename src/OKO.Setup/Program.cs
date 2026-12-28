@@ -31,6 +31,8 @@ namespace OKO.Setup
             bool hasTimeZoneArg = false;
             bool hasExcelAuditArg = false;
             bool enableExcelAudit = false;
+            bool hasModernUiArg = false;
+            bool useModernUi = true;
             string installDir = null;
             string importProfilePath = null;
             string dataDir = null;
@@ -52,6 +54,35 @@ namespace OKO.Setup
                 else if (a.Equals("--timezone-label", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { timeZoneLabel = args[++i]; hasTimeZoneArg = true; }
                 else if (a.Equals("--enable-excel-audit", StringComparison.OrdinalIgnoreCase)) { enableExcelAudit = true; hasExcelAuditArg = true; }
                 else if (a.Equals("--disable-excel-audit", StringComparison.OrdinalIgnoreCase)) { enableExcelAudit = false; hasExcelAuditArg = true; }
+                else if (a.Equals("--modern-ui", StringComparison.OrdinalIgnoreCase)) { useModernUi = true; hasModernUiArg = true; }
+                else if (a.Equals("--classic-ui", StringComparison.OrdinalIgnoreCase)) { useModernUi = false; hasModernUiArg = true; }
+                else if (a.Equals("--ui", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    string val = args[++i].Trim();
+                    if (val.Equals("modern", StringComparison.OrdinalIgnoreCase) ||
+                        val.Equals("fluent", StringComparison.OrdinalIgnoreCase) ||
+                        val.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+                        val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                        val.Equals("1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        useModernUi = true;
+                        hasModernUiArg = true;
+                    }
+                    else if (val.Equals("classic", StringComparison.OrdinalIgnoreCase) ||
+                             val.Equals("office", StringComparison.OrdinalIgnoreCase) ||
+                             val.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                             val.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                             val.Equals("0", StringComparison.OrdinalIgnoreCase))
+                    {
+                        useModernUi = false;
+                        hasModernUiArg = true;
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Invalid value for --ui: '{val}'. Expected 'modern' or 'classic'.");
+                        return 2;
+                    }
+                }
                 else if (a.Equals("--excel-audit", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                 {
                     string val = args[++i].Trim();
@@ -106,7 +137,9 @@ namespace OKO.Setup
                     applyTimeZone: hasTimeZoneArg,
                     dataDirOverride: dataDir,
                     enableExcelAudit: enableExcelAudit,
-                    applyExcelAudit: hasExcelAuditArg);
+                    applyExcelAudit: hasExcelAuditArg,
+                    useModernUi: useModernUi,
+                    applyModernUi: hasModernUiArg);
             }
             else if (uninstall)
             {
@@ -124,7 +157,7 @@ namespace OKO.Setup
             {
                 report = InstallerEngine.RemoveImportedProfile(dataDir);
             }
-            else if (hasTimeZoneArg || hasExcelAuditArg)
+            else if (hasTimeZoneArg || hasExcelAuditArg || hasModernUiArg)
             {
                 report = new SetupReport { Success = true };
                 if (hasTimeZoneArg)
@@ -144,6 +177,16 @@ namespace OKO.Setup
                     if (!audRep.Success)
                     {
                         foreach (string err in audRep.Errors) report.Errors.Add(err);
+                        report.Success = false;
+                    }
+                }
+                if (hasModernUiArg)
+                {
+                    SetupReport uiRep = InstallerEngine.SaveModernUiPreference(useModernUi, dataDir);
+                    foreach (string line in uiRep.Lines) report.Log(line);
+                    if (!uiRep.Success)
+                    {
+                        foreach (string err in uiRep.Errors) report.Errors.Add(err);
                         report.Success = false;
                     }
                 }
@@ -182,6 +225,9 @@ namespace OKO.Setup
             Console.WriteLine("  --enable-excel-audit                        Enable the optional OKO XL Excel audit & visualisation tab (off by default)");
             Console.WriteLine("  --disable-excel-audit                       Hide the optional OKO XL Excel audit & visualisation tab");
             Console.WriteLine("  --excel-audit <on|off>                      Explicitly enable or disable the OKO XL tab");
+            Console.WriteLine("  --modern-ui                                 Enable Modern UI (custom Fluent Ribbon icons & themed dialogs; default)");
+            Console.WriteLine("  --classic-ui                                Use Classic Office UI (native Office icons & standard dialogs)");
+            Console.WriteLine("  --ui <modern|classic>                       Explicitly choose Modern UI or Classic Office UI");
             Console.WriteLine("  --purge-settings                            Also delete %LOCALAPPDATA%\\OKO\\settings.json on uninstall");
             Console.WriteLine("  --quiet                                     Suppress standard output on success");
         }

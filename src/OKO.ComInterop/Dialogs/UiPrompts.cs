@@ -72,6 +72,8 @@ namespace OKO.ComInterop.Dialogs
         public static IUiAutomationHook AutomationHook { get; set; }
         public static Func<ProfileConfig, WorkbookThemeColors, ModelStylesColorChoice> AutomationModelStylesColorHandler { get; set; }
         public static string LastNotification { get; private set; }
+        public static bool ActiveModernUi { get; set; } = true;
+        public static OfficeHostAccent ActiveHostAccent { get; set; } = OfficeHostAccent.Neutral;
 
         /// <summary>
         /// True only when both headless automation AND an isolated temp OKO_DATA_DIR (under %TEMP%) are configured.
@@ -130,11 +132,163 @@ namespace OKO.ComInterop.Dialogs
 
         public static void EndDialogLayout(Form form, Size clientSize)
         {
+            EndDialogLayout(form, clientSize, ActiveHostAccent);
+        }
+
+        public static void EndDialogLayout(Form form, Size clientSize, OfficeHostAccent hostAccent)
+        {
             form.ClientSize = clientSize;
             form.AutoScaleDimensions = new SizeF(7f, 15f);
             form.AutoScaleMode = AutoScaleMode.Font;
+            if (ActiveModernUi)
+            {
+                ModernWinFormsTheme.Apply(form, hostAccent, useModernUi: true);
+            }
             form.ResumeLayout(false);
             form.PerformLayout();
+        }
+
+        /// <summary>
+        /// Displays OKO's Build Info dialog with an inline Modern UI / Classic Office UI toggle
+        /// so users across Excel, Word, PowerPoint, and Classic Outlook can switch visual modes cleanly.
+        /// </summary>
+        public static void ShowBuildInfoDialog(
+            string title,
+            string buildInfoText,
+            SettingsStore settingsStore,
+            OfficeHostAccent hostAccent,
+            Action<bool> onUiModeChanged = null)
+        {
+            if (AutomationHook != null || IsHeadlessAutomation)
+            {
+                ShowInfo(title, buildInfoText);
+                return;
+            }
+
+            bool initialModern = ActiveModernUi;
+            if (settingsStore != null)
+            {
+                try { initialModern = settingsStore.Load().UseModernUi; } catch { }
+            }
+
+            OfficeUiThemeMode detectedTheme = OfficeThemeDetector.Detect();
+            string themeLabel = OfficeThemeDetector.FormatThemeDisplayName(detectedTheme);
+            string fullInfo =
+                (buildInfoText ?? string.Empty).TrimEnd() +
+                Environment.NewLine +
+                $"Office UI theme detected: {themeLabel}" +
+                Environment.NewLine +
+                $"Current UI mode: {(initialModern ? "Modern UI (Fluent icons & themed dialogs)" : "Classic Office UI")}";
+
+            LastNotification = $"[INFO] {title}: {fullInfo}";
+
+            using (var baseFont = SystemFonts.MessageBoxFont)
+            using (var boldFont = new Font(baseFont, FontStyle.Bold))
+            using (var monoFont = new Font("Consolas", 9.0f))
+            using (var form = new Form())
+            {
+                BeginDialogLayout(form, baseFont);
+                form.Text = title;
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.MaximizeBox = false;
+                form.MinimizeBox = false;
+
+                var txtInfo = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    WordWrap = true,
+                    Font = monoFont,
+                    Left = 16,
+                    Top = 14,
+                    Width = 516,
+                    Height = 158,
+                    Text = fullInfo
+                };
+
+                var grpUi = new GroupBox
+                {
+                    Text = "UI Appearance",
+                    Left = 16,
+                    Top = 182,
+                    Width = 516,
+                    Height = 98
+                };
+
+                var chkModern = new CheckBox
+                {
+                    Text = "Modern UI (custom Fluent Ribbon icons & Office-theme-matched dialogs)",
+                    UseMnemonic = false,
+                    Font = boldFont,
+                    Left = 14,
+                    Top = 24,
+                    Width = 488,
+                    Height = 22,
+                    Checked = initialModern
+                };
+
+                var lblUiNote = new Label
+                {
+                    Text = "Dialogs adapt immediately to your Office Light/Dark theme. Uncheck to restore classic Office icons & dialogs.",
+                    UseMnemonic = false,
+                    Tag = ModernWinFormsTheme.MutedLabelTag,
+                    ForeColor = Color.DimGray,
+                    Left = 32,
+                    Top = 50,
+                    Width = 470,
+                    Height = 36
+                };
+
+                grpUi.Controls.AddRange(new Control[] { chkModern, lblUiNote });
+
+                var btnCopy = new Button { Text = "Copy Info", Left = 16, Top = 294, Width = 96, Height = 30 };
+                var btnSave = new Button { Text = "Close", Left = 342, Top = 294, Width = 104, Height = 30, DialogResult = DialogResult.OK };
+                var btnCancel = new Button { Text = "Cancel", Left = 452, Top = 294, Width = 80, Height = 30, DialogResult = DialogResult.Cancel };
+
+                btnCopy.Click += (s, e) => ClipboardHelper.TrySetUnicodeText(txtInfo.Text, out _);
+
+                chkModern.CheckedChanged += (s, e) =>
+                {
+                    bool previewModern = chkModern.Checked;
+                    bool changed = previewModern != initialModern;
+                    btnSave.Text = changed ? "Save && Close" : "Close";
+                    lblUiNote.Text = changed
+                        ? "Click Save & Close to apply: dialogs switch immediately; restart this Office app for Ribbon icons to switch."
+                        : "Dialogs adapt immediately to your Office Light/Dark theme. Uncheck to restore classic Office icons & dialogs.";
+                    ModernWinFormsTheme.Apply(form, hostAccent, previewModern, detectedTheme);
+                };
+
+                form.Controls.AddRange(new Control[] { txtInfo, grpUi, btnCopy, btnSave, btnCancel });
+                form.AcceptButton = btnSave;
+                form.CancelButton = btnCancel;
+                form.Shown += (s, e) =>
+                {
+                    txtInfo.SelectionStart = 0;
+                    txtInfo.SelectionLength = 0;
+                    btnSave.Focus();
+                };
+                EndDialogLayout(form, new Size(548, 340), hostAccent);
+
+                if (form.ShowDialog() == DialogResult.OK && chkModern.Checked != initialModern)
+                {
+                    bool chosen = chkModern.Checked;
+                    ActiveModernUi = chosen;
+                    if (settingsStore != null)
+                    {
+                        try
+                        {
+                            OkoSettings current = settingsStore.Load();
+                            current.UseModernUi = chosen;
+                            settingsStore.Save(current);
+                        }
+                        catch { }
+                    }
+
+                    try { onUiModeChanged?.Invoke(chosen); } catch { }
+                }
+            }
         }
 
         public static void ShowInfo(string title, string message)
@@ -680,7 +834,8 @@ namespace OKO.ComInterop.Dialogs
                     Width = 22,
                     Height = 20,
                     BackColor = colors[i],
-                    BorderStyle = BorderStyle.FixedSingle
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Tag = ModernWinFormsTheme.PreserveColorsTag
                 };
                 panel.Controls.Add(tile);
                 x += 26;
@@ -1206,17 +1361,18 @@ namespace OKO.ComInterop.Dialogs
 
                     Action refreshRow = () =>
                     {
+                        FluentWinFormsPalette pal = ActiveModernUi ? FluentWinFormsPalette.Create(ActiveHostAccent) : null;
                         PromptSlotStatus st = getStatus(kind);
                         if (st != null && st.IsCustom)
                         {
                             lblStatus.Text = "Custom: " + st.DisplayName;
-                            lblStatus.ForeColor = Color.FromArgb(22, 101, 52);
+                            lblStatus.ForeColor = pal != null ? pal.SuccessFg : Color.FromArgb(22, 101, 52);
                             btnReset.Enabled = true;
                         }
                         else
                         {
                             lblStatus.Text = "Built-in default";
-                            lblStatus.ForeColor = Color.DimGray;
+                            lblStatus.ForeColor = pal != null ? pal.Muted : Color.DimGray;
                             btnReset.Enabled = false;
                         }
                     };

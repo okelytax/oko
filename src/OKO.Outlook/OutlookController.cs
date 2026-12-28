@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
+using OKO.ComInterop.Ribbon;
 using OKO.Core;
 using OKO.Core.Outlook;
 
@@ -48,6 +49,8 @@ namespace OKO.Outlook
             _settingsStore = new SettingsStore();
             _settings = _settingsStore.Load();
             _profile = _settingsStore.LoadActiveProfile(_settings);
+            UiPrompts.ActiveModernUi = _settings.UseModernUi;
+            UiPrompts.ActiveHostAccent = OfficeHostAccent.Outlook;
             _tablePresets = new TablePresetStore(Path.GetDirectoryName(_settingsStore.SettingsFilePath));
             _sessionExportFolder = KnownFolderHelper.GetDownloadsFolder();
 
@@ -69,6 +72,20 @@ namespace OKO.Outlook
         public bool ColorFillMode => _colorFill;
         public bool HasValidBulletPreset => _profile.HasValidBulletPreset;
         public bool HasBrandProfile => _profile.HasBrandProfile;
+        public bool UseModernUi => _settings.UseModernUi;
+
+        public void SetUseModernUi(bool enabled)
+        {
+            _settings.UseModernUi = enabled;
+            _settingsStore.Save(_settings);
+            UiPrompts.ActiveModernUi = enabled;
+            InvalidateAllRibbons();
+        }
+
+        public object GetRibbonImage(string controlId, string controlTag)
+        {
+            return FluentRibbonIconRenderer.RenderControlPictureDisp(OfficeHostAccent.Outlook, controlId, controlTag, _profile);
+        }
 
         public string GetProfileGroupLabel()
         {
@@ -927,7 +944,7 @@ namespace OKO.Outlook
         public bool GetCellColorPaintPressed(string tag, object context) => _editorCommands.GetCellColorPaintPressed(tag, context);
         public string GetCellColorPaintSupertip(string tag, object context) => _editorCommands.GetCellColorPaintSupertip(tag, context);
         public string GetTablePresetsMenuXml(string idPrefix) =>
-            WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.Outlook, "OnTablePresetAction", idPrefix);
+            WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.Outlook, "OnTablePresetAction", idPrefix, includeCopyPaste: false, useModernUi: UseModernUi);
         public void ApplyBuiltInExecutiveTable(dynamic tbl, string fontFamily, float bodySizePt) =>
             _draftFormatter.ApplyBuiltInExecutiveTable(tbl, fontFamily, bodySizePt);
         public void ExecuteMarginAction(string tag, object context) => _editorCommands.ExecuteMarginAction(tag, context);
@@ -951,8 +968,12 @@ namespace OKO.Outlook
                     CopyText(TimeService.FormatUtcTimestamp(TimeService.NowUtc));
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowInfo("OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Classic Microsoft Outlook (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019 (Classic Outlook)"));
+                    UiPrompts.ShowBuildInfoDialog(
+                        "OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Classic Microsoft Outlook (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019 (Classic Outlook)"),
+                        _settingsStore,
+                        OfficeHostAccent.Outlook,
+                        SetUseModernUi);
                     break;
             }
         }

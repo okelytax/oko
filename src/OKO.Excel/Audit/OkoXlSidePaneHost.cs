@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
+using OKO.Core;
 using OKO.Core.Excel.Audit;
 
 namespace OKO.Excel.Audit
@@ -38,6 +39,9 @@ namespace OKO.Excel.Audit
         private OkoXlAnalysisBundle _bundle;
         private TraceTreeNode _lastTraceRoot;
         private bool _updatingTraceControls;
+        private bool _useModernUi = UiPrompts.ActiveModernUi;
+        private FluentWinFormsPalette _palette;
+        private bool _isStale;
         private bool _disposed;
 
         // Top header bar
@@ -83,6 +87,7 @@ namespace OKO.Excel.Audit
             MinimumSize = new Size(300, 360);
 
             BuildLayout();
+            ApplyUiTheme(UiPrompts.ActiveModernUi);
             ResumeLayout(performLayout: true);
         }
 
@@ -92,6 +97,42 @@ namespace OKO.Excel.Audit
         {
             _commands = commands;
         }
+
+        internal void ApplyUiTheme(bool useModernUi, OfficeUiThemeMode? themeOverride = null)
+        {
+            if (IsDisposed) return;
+            _useModernUi = useModernUi;
+            _palette = ModernWinFormsTheme.Apply(this, OfficeHostAccent.Excel, useModernUi, themeOverride);
+
+            if (_visualiseMenu != null)
+            {
+                if (useModernUi && _palette.IsDark)
+                {
+                    _visualiseMenu.BackColor = _palette.Surface;
+                    _visualiseMenu.ForeColor = _palette.Ink;
+                }
+                else
+                {
+                    _visualiseMenu.BackColor = SystemColors.Menu;
+                    _visualiseMenu.ForeColor = SystemColors.MenuText;
+                }
+            }
+
+            if (_isStale)
+            {
+                ApplyStaleVisualState();
+            }
+            else
+            {
+                ResetRescanButtonStyle();
+            }
+
+            ApplyDynamicStatusAndListColors();
+        }
+
+        private bool IsDarkModern => _useModernUi && _palette != null && _palette.IsDark;
+
+        private FluentWinFormsPalette ActivePalette => _palette ?? (_palette = FluentWinFormsPalette.Create(OfficeHostAccent.Excel));
 
         protected override void Dispose(bool disposing)
         {
@@ -149,11 +190,12 @@ namespace OKO.Excel.Audit
         {
             _bundle = null;
             _lastTraceRoot = null;
+            _isStale = false;
             if (IsDisposed) return;
             try
             {
                 _lblStatusBadge.Text = "No scan loaded — click Rescan (F5).";
-                _lblStatusBadge.ForeColor = Color.FromArgb(0x47, 0x55, 0x69);
+                _lblStatusBadge.ForeColor = _useModernUi ? ActivePalette.Muted : Color.FromArgb(0x47, 0x55, 0x69);
                 ResetRescanButtonStyle();
                 _lblWarningsBadge.Visible = false;
                 _lvSheetMatrix?.Items.Clear();
@@ -171,29 +213,39 @@ namespace OKO.Excel.Audit
         internal void MarkDataStale()
         {
             if (IsDisposed || _bundle == null) return;
+            _isStale = true;
             try
             {
-                _lblStatusBadge.Text = "Edited in Excel — press F5 or Rescan to refresh";
-                _lblStatusBadge.ForeColor = Color.FromArgb(0xB4, 0x53, 0x09);
-                if (_btnRescan != null)
-                {
-                    _btnRescan.BackColor = Color.FromArgb(0xFE, 0xF3, 0xC7);
-                    _btnRescan.Font = _boldFont;
-                }
+                ApplyStaleVisualState();
             }
             catch { }
+        }
+
+        private void ApplyStaleVisualState()
+        {
+            FluentWinFormsPalette p = ActivePalette;
+            _lblStatusBadge.Text = "Edited in Excel — press F5 or Rescan to refresh";
+            _lblStatusBadge.ForeColor = _useModernUi ? p.WarnFg : Color.FromArgb(0xB4, 0x53, 0x09);
+            if (_btnRescan != null)
+            {
+                _btnRescan.UseVisualStyleBackColor = false;
+                _btnRescan.BackColor = _useModernUi ? p.WarnBg : Color.FromArgb(0xFE, 0xF3, 0xC7);
+                _btnRescan.ForeColor = _useModernUi ? p.WarnFg : Color.FromArgb(0x78, 0x35, 0x0F);
+                _btnRescan.Font = _boldFont;
+            }
         }
 
         private void ResetRescanButtonStyle()
         {
             if (_btnRescan == null) return;
-            _btnRescan.UseVisualStyleBackColor = true;
-            _btnRescan.Font = _baseFont;
+            ModernWinFormsTheme.StyleButton(_btnRescan, ActivePalette, isPrimary: true, useModernUi: _useModernUi);
+            _btnRescan.Font = _useModernUi ? _boldFont : _baseFont;
         }
 
         internal void LoadAnalysisBundle(OkoXlAnalysisBundle bundle)
         {
             _bundle = bundle;
+            _isStale = false;
             if (bundle == null || IsDisposed) return;
 
             _cmbScope.SelectedIndex = bundle.Options?.Scope == AuditScanScope.ActiveSheet ? 1 : 0;
@@ -202,7 +254,10 @@ namespace OKO.Excel.Audit
             var rr = bundle.RiskReport;
             string scannedAt = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
             _lblStatusBadge.Text = $"HR: {rr.HighRiskCount} · Warn: {rr.WeaknessCount} · Obs: {rr.ObservationCount}  ({scannedAt})";
-            _lblStatusBadge.ForeColor = rr.HighRiskCount > 0 ? Color.FromArgb(0x99, 0x1B, 0x1B) : Color.FromArgb(0x16, 0x65, 0x34);
+            FluentWinFormsPalette p = ActivePalette;
+            _lblStatusBadge.ForeColor = rr.HighRiskCount > 0
+                ? (_useModernUi ? p.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                : (_useModernUi ? p.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34));
 
             var warnings = bundle.Snapshot?.Warnings;
             if (warnings != null && warnings.Count > 0)
@@ -247,7 +302,7 @@ namespace OKO.Excel.Audit
                         ? "(No upstream precedents — constant or self-contained)"
                         : "(No downstream dependents found in scanned sheets)")
                     {
-                        ForeColor = Color.FromArgb(0x64, 0x74, 0x8B)
+                        ForeColor = _useModernUi ? ActivePalette.Muted : Color.FromArgb(0x64, 0x74, 0x8B)
                     });
                 }
                 _tvTrace.Nodes.Add(uiRoot);
@@ -286,7 +341,7 @@ namespace OKO.Excel.Audit
             _cmbScope.SelectedIndex = 0;
             _toolTip.SetToolTip(_cmbScope, "Choose whether Rescan inspects the whole workbook or only the active worksheet.");
 
-            _btnRescan = new Button { Text = "Rescan", Left = 114, Top = 6, Width = 66, Height = 25 };
+            _btnRescan = new Button { Text = "Rescan", Left = 114, Top = 6, Width = 66, Height = 25, Tag = ModernWinFormsTheme.PrimaryButtonTag };
             _btnRescan.Click += (s, e) => _commands?.RescanIntoHybridUi(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
             _toolTip.SetToolTip(_btnRescan, "Re-read active workbook and refresh audit tabs (Shortcut: F5).");
 
@@ -450,7 +505,7 @@ namespace OKO.Excel.Audit
 
             var detailContainer = new Panel { Dock = DockStyle.Bottom, Height = 132 };
             var actionBar = new Panel { Size = new Size(404, 28), Dock = DockStyle.Top, BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9) };
-            var btnJump = new Button { Text = "Jump to Cell", Left = 2, Top = 2, Width = 96, Height = 24, Font = _boldFont };
+            var btnJump = new Button { Text = "Jump to Cell", Left = 2, Top = 2, Width = 96, Height = 24, Font = _boldFont, Tag = ModernWinFormsTheme.PrimaryButtonTag };
             btnJump.Click += (s, e) => JumpToSelectedFinding();
             var btnCopy = new Button { Text = "Copy", Left = 102, Top = 2, Width = 54, Height = 24 };
             btnCopy.Click += (s, e) => CopySelectedFinding();
@@ -505,7 +560,8 @@ namespace OKO.Excel.Audit
                     sq.ObservationCount.ToString("N0")
                 })
                 { Tag = sq.SheetName };
-                if (sq.HighRiskCount > 0) lvi.ForeColor = Color.FromArgb(0x99, 0x1B, 0x1B);
+                if (sq.HighRiskCount > 0) lvi.ForeColor = _useModernUi ? ActivePalette.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B);
+                else lvi.ForeColor = _useModernUi ? ActivePalette.Ink : SystemColors.WindowText;
                 _lvSheetMatrix.Items.Add(lvi);
             }
             _lvSheetMatrix.EndUpdate();
@@ -552,8 +608,7 @@ namespace OKO.Excel.Audit
                 string findingLabel = f.CellCount > 1 ? $"{f.Title} ({f.CellCount:N0})" : f.Title;
 
                 var lvi = new ListViewItem(new[] { sevShort, loc, findingLabel }) { Tag = f };
-                if (f.Severity == AuditSeverity.HighRisk) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
-                else if (f.Severity == AuditSeverity.Weakness) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
+                ApplyFindingRowColors(lvi, f.Severity);
                 _lvFindings.Items.Add(lvi);
             }
             _lvFindings.EndUpdate();
@@ -621,7 +676,7 @@ namespace OKO.Excel.Audit
             _numTraceDepth = new NumericUpDown { Left = 334, Top = 5, Width = 52, Minimum = 1, Maximum = 10, Value = 5, Anchor = AnchorStyles.Top | AnchorStyles.Right };
             _numTraceDepth.ValueChanged += (s, e) => { if (!_updatingTraceControls) RetraceLastRootIfLoaded(); };
 
-            var btnTraceNow = new Button { Text = "Trace Active Cell", Left = 4, Top = 33, Width = 128, Height = 25, Font = _boldFont };
+            var btnTraceNow = new Button { Text = "Trace Active Cell", Left = 4, Top = 33, Width = 128, Height = 25, Font = _boldFont, Tag = ModernWinFormsTheme.PrimaryButtonTag };
             btnTraceNow.Click += (s, e) => _commands?.TraceActiveCellIntoSidePane(
                 _radTracePrec.Checked ? TraceDirection.Precedents : TraceDirection.Dependents,
                 (int)_numTraceDepth.Value);
@@ -713,14 +768,106 @@ namespace OKO.Excel.Audit
             }
         }
 
-        private static TreeNode BuildUiTreeNode(TraceTreeNode tn)
+        private TreeNode BuildUiTreeNode(TraceTreeNode tn)
         {
             var ui = new TreeNode(tn.DisplayLabel) { Tag = tn };
-            if (tn.IsCircular) ui.ForeColor = Color.FromArgb(0xB9, 0x1C, 0x1C);
-            else if (tn.IsExternal) ui.ForeColor = Color.FromArgb(0xB4, 0x53, 0x09);
-            else if (tn.IsDefinedName) ui.ForeColor = Color.FromArgb(0x6D, 0x28, 0xD9);
+            ApplyTraceNodeColor(ui, tn);
             foreach (var child in tn.Children) ui.Nodes.Add(BuildUiTreeNode(child));
             return ui;
+        }
+
+        private void ApplyTraceNodeColor(TreeNode ui, TraceTreeNode tn)
+        {
+            if (ui == null) return;
+            FluentWinFormsPalette p = ActivePalette;
+            if (tn == null)
+            {
+                ui.ForeColor = _useModernUi ? p.Muted : Color.FromArgb(0x64, 0x74, 0x8B);
+                return;
+            }
+            if (tn.IsCircular) ui.ForeColor = _useModernUi ? p.DangerFg : Color.FromArgb(0xB9, 0x1C, 0x1C);
+            else if (tn.IsExternal) ui.ForeColor = _useModernUi ? p.WarnFg : Color.FromArgb(0xB4, 0x53, 0x09);
+            else if (tn.IsDefinedName) ui.ForeColor = _useModernUi ? p.VioletFg : Color.FromArgb(0x6D, 0x28, 0xD9);
+            else ui.ForeColor = _useModernUi ? p.Ink : SystemColors.WindowText;
+        }
+
+        private void ApplyFindingRowColors(ListViewItem lvi, AuditSeverity severity)
+        {
+            FluentWinFormsPalette p = ActivePalette;
+            lvi.ForeColor = _useModernUi ? p.Ink : SystemColors.WindowText;
+            if (severity == AuditSeverity.HighRisk) lvi.BackColor = _useModernUi ? p.DangerBg : Color.FromArgb(0xFE, 0xF2, 0xF2);
+            else if (severity == AuditSeverity.Weakness) lvi.BackColor = _useModernUi ? p.WarnBg : Color.FromArgb(0xFF, 0xFB, 0xEB);
+            else lvi.BackColor = _useModernUi ? p.Surface : SystemColors.Window;
+        }
+
+        private void ApplyHygieneRowColors(ListViewItem lvi, HygieneItemStatus status)
+        {
+            FluentWinFormsPalette p = ActivePalette;
+            lvi.ForeColor = _useModernUi ? p.Ink : SystemColors.WindowText;
+            if (status == HygieneItemStatus.ActionNeeded) lvi.BackColor = _useModernUi ? p.DangerBg : Color.FromArgb(0xFE, 0xF2, 0xF2);
+            else if (status == HygieneItemStatus.Review) lvi.BackColor = _useModernUi ? p.WarnBg : Color.FromArgb(0xFF, 0xFB, 0xEB);
+            else lvi.BackColor = _useModernUi ? p.SuccessBg : Color.FromArgb(0xF0, 0xFD, 0xF4);
+        }
+
+        private void ApplyDynamicStatusAndListColors()
+        {
+            FluentWinFormsPalette p = ActivePalette;
+
+            if (_bundle?.RiskReport != null && !_isStale)
+            {
+                _lblStatusBadge.ForeColor = _bundle.RiskReport.HighRiskCount > 0
+                    ? (_useModernUi ? p.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                    : (_useModernUi ? p.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34));
+            }
+            if (_bundle?.HygieneReport != null && _lblHygieneSummary != null)
+            {
+                _lblHygieneSummary.ForeColor = _bundle.HygieneReport.ActionNeededCount > 0
+                    ? (_useModernUi ? p.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                    : (_useModernUi ? p.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34));
+            }
+
+            if (_lvSheetMatrix != null)
+            {
+                foreach (ListViewItem lvi in _lvSheetMatrix.Items)
+                {
+                    int hr = 0;
+                    if (lvi.SubItems.Count > 2) int.TryParse(lvi.SubItems[2].Text.Replace(",", ""), out hr);
+                    lvi.BackColor = _useModernUi ? p.Surface : SystemColors.Window;
+                    lvi.ForeColor = hr > 0
+                        ? (_useModernUi ? p.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                        : (_useModernUi ? p.Ink : SystemColors.WindowText);
+                }
+            }
+
+            if (_lvFindings != null)
+            {
+                foreach (ListViewItem lvi in _lvFindings.Items)
+                {
+                    if (lvi.Tag is BundledAuditFinding f) ApplyFindingRowColors(lvi, f.Severity);
+                }
+            }
+
+            if (_lvHygiene != null)
+            {
+                foreach (ListViewItem lvi in _lvHygiene.Items)
+                {
+                    if (lvi.Tag is HygieneFinding h) ApplyHygieneRowColors(lvi, h.Status);
+                }
+            }
+
+            if (_tvTrace != null)
+            {
+                ApplyTraceTreeColorsRecursive(_tvTrace.Nodes);
+            }
+        }
+
+        private void ApplyTraceTreeColorsRecursive(TreeNodeCollection nodes)
+        {
+            foreach (TreeNode node in nodes)
+            {
+                ApplyTraceNodeColor(node, node.Tag as TraceTreeNode);
+                if (node.Nodes.Count > 0) ApplyTraceTreeColorsRecursive(node.Nodes);
+            }
         }
 
         // ---- SIDEBAR TAB 3: PRE-SHARE HYGIENE ----
@@ -788,7 +935,9 @@ namespace OKO.Excel.Audit
         {
             var h = bundle.HygieneReport;
             _lblHygieneSummary.Text = $"Action: {h.ActionNeededCount} · Review: {h.ReviewCount} · Clean: {h.CleanCount}";
-            _lblHygieneSummary.ForeColor = h.ActionNeededCount > 0 ? Color.FromArgb(0x99, 0x1B, 0x1B) : Color.FromArgb(0x16, 0x65, 0x34);
+            _lblHygieneSummary.ForeColor = h.ActionNeededCount > 0
+                ? (_useModernUi ? ActivePalette.DangerFg : Color.FromArgb(0x99, 0x1B, 0x1B))
+                : (_useModernUi ? ActivePalette.SuccessFg : Color.FromArgb(0x16, 0x65, 0x34));
 
             _lvHygiene.BeginUpdate();
             _lvHygiene.Items.Clear();
@@ -798,9 +947,7 @@ namespace OKO.Excel.Audit
                           : item.Status == HygieneItemStatus.Review ? "REVIEW"
                           : "CLEAN";
                 var lvi = new ListViewItem(new[] { st, item.Category, item.Summary }) { Tag = item };
-                if (item.Status == HygieneItemStatus.ActionNeeded) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
-                else if (item.Status == HygieneItemStatus.Review) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
-                else lvi.BackColor = Color.FromArgb(0xF0, 0xFD, 0xF4);
+                ApplyHygieneRowColors(lvi, item.Status);
                 _lvHygiene.Items.Add(lvi);
             }
             _lvHygiene.EndUpdate();

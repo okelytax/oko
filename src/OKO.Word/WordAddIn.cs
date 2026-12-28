@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using OKO.ComInterop;
+using OKO.ComInterop.Ribbon;
 
 namespace OKO.Word
 {
@@ -118,7 +119,8 @@ namespace OKO.Word
 
         public string GetCustomUI(string RibbonID)
         {
-            return ComHelper.ReadEmbeddedResource(typeof(WordAddIn).Assembly, "WordRibbon.xml");
+            string rawXml = ComHelper.ReadEmbeddedResource(typeof(WordAddIn).Assembly, "WordRibbon.xml");
+            return RibbonUiModeHelper.ApplyUiMode(rawXml, Controller.UseModernUi);
         }
 
         // ---- Automation entry points (gated to isolated test sessions only) ----
@@ -133,6 +135,7 @@ namespace OKO.Word
 
         // ---- Ribbon Callbacks ----
         public void OnRibbonLoad(IRibbonUI ribbon) => Controller.OnRibbonLoad(ribbon);
+        public object GetRibbonImage(IRibbonControl control) => Controller.GetRibbonImage(control?.Id, control?.Tag);
         public void OnParagraphAction(IRibbonControl control) => Controller.ExecuteParagraphAction(control.Tag);
         public void OnMarginAction(IRibbonControl control) => Controller.ExecuteMarginAction(control.Tag);
         public void OnBulletAction(IRibbonControl control) => Controller.ExecuteBulletAction(control.Tag);
