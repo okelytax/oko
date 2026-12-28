@@ -18,6 +18,7 @@ namespace OKO.ComInterop.Dialogs
     {
         public bool Confirmed { get; set; }
         public string SelectedPresetId { get; set; } = string.Empty; // empty = Built-in OKO Default
+        public TableFormatPreset NewlyCapturedPreset { get; set; } // non-null when user sniffed selected table directly in Set Default
         public bool ApplyToOutlook { get; set; }
         public bool ApplyToWord { get; set; }
         public bool ApplyToPowerPoint { get; set; }
@@ -25,12 +26,13 @@ namespace OKO.ComInterop.Dialogs
 
     /// <summary>
     /// Shared WinForms dialogs for saving captured table presets, assigning per-host defaults
-    /// (All programs or individual Outlook/Word/PowerPoint checkboxes), and managing saved presets.
+    /// (sniffer + All programs or individual Outlook/Word/PowerPoint checkboxes), and managing saved presets.
     /// </summary>
     public static class TablePresetDialogs
     {
         public static Func<TableFormatPreset, SaveTablePresetResult> AutomationSaveHandler { get; set; }
         public static Func<TablePresetLibrary, TableHostKind, SetDefaultTableResult> AutomationSetDefaultHandler { get; set; }
+        public static Func<TablePresetLibrary, TableHostKind, TableFormatPreset, SetDefaultTableResult> AutomationSetDefaultWithSniffHandler { get; set; }
 
         public static SaveTablePresetResult PromptSaveTablePreset(
             TableFormatPreset initialPreset,
@@ -73,6 +75,7 @@ namespace OKO.ComInterop.Dialogs
                 var radEffective = new RadioButton
                 {
                     Text = "Effective applied look (includes Word/PPT Table Style & theme colours)",
+                    UseMnemonic = false,
                     Left = 120,
                     Top = 42,
                     Width = 492,
@@ -83,6 +86,7 @@ namespace OKO.ComInterop.Dialogs
                 var radDirect = new RadioButton
                 {
                     Text = "Direct overrides only (ignore named Table Style definitions)",
+                    UseMnemonic = false,
                     Left = 120,
                     Top = 64,
                     Width = 492,
@@ -91,7 +95,7 @@ namespace OKO.ComInterop.Dialogs
                     Enabled = !isEditExisting && reSniffCallback != null
                 };
 
-                var lblSummary = new Label { Text = "Detected formatting (Total Row & First Column are always sniffed):", Font = boldFont, Left = 16, Top = 94, Width = 596, Height = 20 };
+                var lblSummary = new Label { Text = "Detected formatting (Total Row & First Column are always sniffed):", UseMnemonic = false, Font = boldFont, Left = 16, Top = 94, Width = 596, Height = 20 };
                 var txtSummary = new TextBox
                 {
                     Left = 16,
@@ -107,11 +111,11 @@ namespace OKO.ComInterop.Dialogs
 
                 var grpOpts = new GroupBox { Text = "Apply Options (choose what this preset controls)", Left = 16, Top = 270, Width = 596, Height = 212 };
 
-                var chkBorders = new CheckBox { Text = "Borders & gridlines", Left = 14, Top = 24, Width = 265, Checked = working.Options.ApplyBorders };
-                var chkShading = new CheckBox { Text = "Shading & alternating row banding", Left = 14, Top = 48, Width = 265, Checked = working.Options.ApplyShading };
-                var chkPadding = new CheckBox { Text = "Cell padding & 0pt paragraph spacing", Left = 14, Top = 72, Width = 265, Checked = working.Options.ApplyPaddingAndSpacing };
-                var chkTextStyle = new CheckBox { Text = "Text colour & bold/italic emphasis", Left = 14, Top = 96, Width = 265, Checked = working.Options.ApplyTextStyle };
-                var chkLayout = new CheckBox { Text = "Table layout (repeat header / AutoFit)", Left = 14, Top = 120, Width = 265, Checked = working.Options.ApplyLayoutFlags };
+                var chkBorders = new CheckBox { Text = "Borders & gridlines", UseMnemonic = false, Left = 14, Top = 24, Width = 265, Checked = working.Options.ApplyBorders };
+                var chkShading = new CheckBox { Text = "Shading & alternating row banding", UseMnemonic = false, Left = 14, Top = 48, Width = 265, Checked = working.Options.ApplyShading };
+                var chkPadding = new CheckBox { Text = "Cell padding & 0pt paragraph spacing", UseMnemonic = false, Left = 14, Top = 72, Width = 265, Checked = working.Options.ApplyPaddingAndSpacing };
+                var chkTextStyle = new CheckBox { Text = "Text colour & bold/italic emphasis", UseMnemonic = false, Left = 14, Top = 96, Width = 265, Checked = working.Options.ApplyTextStyle };
+                var chkLayout = new CheckBox { Text = "Table layout (repeat header / AutoFit)", UseMnemonic = false, Left = 14, Top = 120, Width = 265, Checked = working.Options.ApplyLayoutFlags };
 
                 var chkFontFamily = new CheckBox { Text = "Enforce font family", Left = 300, Top = 24, Width = 280, Checked = working.Options.ApplyFontFamily };
                 var chkFontSize = new CheckBox { Text = "Enforce font size", Left = 300, Top = 48, Width = 280, Checked = working.Options.ApplyFontSize };
@@ -281,24 +285,37 @@ namespace OKO.ComInterop.Dialogs
             TablePresetLibrary library,
             TableHostKind currentHost,
             string preselectPresetId = null,
+            TableFormatPreset sniffedSelection = null,
+            Func<TableCaptureMode, TableFormatPreset> reSniffCallback = null,
             IWin32Window owner = null)
         {
             TablePresetLibrary lib = library ?? new TablePresetLibrary();
+            if (AutomationSetDefaultWithSniffHandler != null)
+            {
+                return AutomationSetDefaultWithSniffHandler(lib, currentHost, sniffedSelection) ?? new SetDefaultTableResult { Confirmed = false };
+            }
             if (AutomationSetDefaultHandler != null)
             {
                 return AutomationSetDefaultHandler(lib, currentHost) ?? new SetDefaultTableResult { Confirmed = false };
             }
             if (UiPrompts.IsHeadlessAutomation)
             {
+                bool autoSniff = sniffedSelection != null && string.IsNullOrEmpty(preselectPresetId);
                 return new SetDefaultTableResult
                 {
                     Confirmed = true,
-                    SelectedPresetId = preselectPresetId ?? lib.GetDefaultId(currentHost),
+                    SelectedPresetId = autoSniff ? string.Empty : (preselectPresetId ?? lib.GetDefaultId(currentHost)),
+                    NewlyCapturedPreset = autoSniff ? sniffedSelection.Clone() : null,
                     ApplyToOutlook = currentHost == TableHostKind.Outlook,
                     ApplyToWord = currentHost == TableHostKind.Word,
                     ApplyToPowerPoint = currentHost == TableHostKind.PowerPoint
                 };
             }
+
+            bool hasSniffed = sniffedSelection != null;
+            bool startInSniffMode = hasSniffed && string.IsNullOrEmpty(preselectPresetId);
+            TableFormatPreset workingSniff = hasSniffed ? sniffedSelection.Clone() : null;
+            if (workingSniff != null && workingSniff.Options == null) workingSniff.Options = new TableApplyOptions();
 
             using (var baseFont = SystemFonts.MessageBoxFont)
             using (var boldFont = new Font(baseFont, FontStyle.Bold))
@@ -312,8 +329,179 @@ namespace OKO.ComInterop.Dialogs
                 form.MinimizeBox = false;
                 form.StartPosition = FormStartPosition.CenterScreen;
 
-                var lblPick = new Label { Text = "Default table format:", Font = boldFont, Left = 16, Top = 14, Width = 520, Height = 20 };
-                var cmbPreset = new ComboBox { Left = 16, Top = 36, Width = 516, DropDownStyle = ComboBoxStyle.DropDownList };
+                // Source choice: Sniff currently selected table vs Pick existing saved preset / Built-in default
+                var radSourceSniff = new RadioButton
+                {
+                    Text = hasSniffed
+                        ? "Sniff currently selected table & save as default"
+                        : "Sniff currently selected table (place cursor in a table first)",
+                    UseMnemonic = false,
+                    Font = boldFont,
+                    Left = 16,
+                    Top = 12,
+                    Width = 596,
+                    Height = 22,
+                    Enabled = hasSniffed,
+                    Checked = startInSniffMode
+                };
+                var radSourceExisting = new RadioButton
+                {
+                    Text = "Choose an existing saved preset or Built-in OKO Default",
+                    UseMnemonic = false,
+                    Font = boldFont,
+                    Left = 16,
+                    Top = 36,
+                    Width = 596,
+                    Height = 22,
+                    Checked = !startInSniffMode
+                };
+
+                // ---- Panel A: Sniffed Selected Table ----
+                var pnlSniff = new Panel { Left = 16, Top = 64, Width = 596, Height = 366, Visible = startInSniffMode };
+
+                string defaultSuggestedName = SuggestNewDefaultName(lib);
+                var lblSniffName = new Label { Text = "Preset name:", Font = boldFont, Left = 0, Top = 6, Width = 96, Height = 20 };
+                var txtSniffName = new TextBox
+                {
+                    Left = 100,
+                    Top = 3,
+                    Width = 496,
+                    Text = workingSniff != null && !string.IsNullOrWhiteSpace(workingSniff.Name) && workingSniff.Name != "Captured Table Format"
+                        ? workingSniff.Name
+                        : defaultSuggestedName
+                };
+
+                var lblCapMode = new Label { Text = "Capture mode:", Left = 0, Top = 33, Width = 96, Height = 20 };
+                var radCapEffective = new RadioButton
+                {
+                    Text = "Effective applied look (includes Word/PPT Table Style & theme colours)",
+                    UseMnemonic = false,
+                    Left = 100,
+                    Top = 31,
+                    Width = 496,
+                    Height = 20,
+                    Checked = workingSniff == null || workingSniff.CaptureMode == TableCaptureMode.EffectiveApplied,
+                    Enabled = hasSniffed && reSniffCallback != null
+                };
+                var radCapDirect = new RadioButton
+                {
+                    Text = "Direct overrides only (ignore named Table Style definitions)",
+                    UseMnemonic = false,
+                    Left = 100,
+                    Top = 52,
+                    Width = 496,
+                    Height = 20,
+                    Checked = workingSniff != null && workingSniff.CaptureMode == TableCaptureMode.DirectOverridesOnly,
+                    Enabled = hasSniffed && reSniffCallback != null
+                };
+
+                var txtSniffSummary = new TextBox
+                {
+                    Left = 0,
+                    Top = 76,
+                    Width = 596,
+                    Height = 102,
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    Font = monoFont,
+                    Text = workingSniff != null ? workingSniff.BuildSummaryText() : string.Empty
+                };
+
+                var grpSniffOpts = new GroupBox { Text = "Formatting to apply (Total Row && First Column are always sniffed)", Left = 0, Top = 184, Width = 596, Height = 178 };
+                var chkBorders = new CheckBox { Text = "Borders & gridlines", UseMnemonic = false, Left = 12, Top = 22, Width = 266, Checked = workingSniff?.Options.ApplyBorders ?? true };
+                var chkShading = new CheckBox { Text = "Shading & alternating row banding", UseMnemonic = false, Left = 12, Top = 44, Width = 266, Checked = workingSniff?.Options.ApplyShading ?? true };
+                var chkPadding = new CheckBox { Text = "Cell padding & 0pt paragraph spacing", UseMnemonic = false, Left = 12, Top = 66, Width = 266, Checked = workingSniff?.Options.ApplyPaddingAndSpacing ?? true };
+                var chkTextStyle = new CheckBox { Text = "Text colour & bold/italic emphasis", UseMnemonic = false, Left = 12, Top = 88, Width = 266, Checked = workingSniff?.Options.ApplyTextStyle ?? true };
+                var chkLayout = new CheckBox { Text = "Table layout (repeat header / AutoFit)", UseMnemonic = false, Left = 12, Top = 110, Width = 266, Checked = workingSniff?.Options.ApplyLayoutFlags ?? true };
+
+                var chkFontFamily = new CheckBox { Text = "Enforce font family", Left = 296, Top = 22, Width = 284, Checked = workingSniff?.Options.ApplyFontFamily ?? false };
+                var chkFontSize = new CheckBox { Text = "Enforce font size", Left = 296, Top = 44, Width = 284, Checked = workingSniff?.Options.ApplyFontSize ?? false };
+                var chkSmartNum = new CheckBox { Text = "Smart numeric column right-alignment", Left = 296, Top = 66, Width = 284, Checked = workingSniff?.Options.SmartNumericAlignment ?? true };
+                bool hasFirstCol = workingSniff != null && workingSniff.HasDistinctFirstColumn;
+                bool hasTotalRow = workingSniff != null && workingSniff.HasDistinctTotalRow;
+                var chkFirstCol = new CheckBox
+                {
+                    Text = hasFirstCol ? "Apply detected First Column style" : "Apply First Column style (none detected)",
+                    Left = 296,
+                    Top = 88,
+                    Width = 284,
+                    Checked = hasFirstCol && (workingSniff?.Options.ApplyFirstColumn ?? true),
+                    Enabled = hasFirstCol
+                };
+
+                var lblTotalMode = new Label { Text = "Total / last row:", Left = 12, Top = 142, Width = 104, Height = 20 };
+                var cmbTotalMode = new ComboBox
+                {
+                    Left = 120,
+                    Top = 138,
+                    Width = 460,
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Enabled = hasTotalRow
+                };
+                cmbTotalMode.Items.Add("Auto-detect on target (Total/Subtotal/Net or bold/bordered)");
+                cmbTotalMode.Items.Add("Always apply to last row");
+                cmbTotalMode.Items.Add("Never apply Total row style");
+                cmbTotalMode.SelectedIndex = workingSniff != null && workingSniff.Options.TotalRowMode == TotalRowApplyMode.Always ? 1
+                    : workingSniff != null && workingSniff.Options.TotalRowMode == TotalRowApplyMode.Never ? 2 : 0;
+
+                grpSniffOpts.Controls.AddRange(new Control[]
+                {
+                    chkBorders, chkShading, chkPadding, chkTextStyle, chkLayout,
+                    chkFontFamily, chkFontSize, chkSmartNum, chkFirstCol,
+                    lblTotalMode, cmbTotalMode
+                });
+                pnlSniff.Controls.AddRange(new Control[]
+                {
+                    lblSniffName, txtSniffName, lblCapMode, radCapEffective, radCapDirect,
+                    txtSniffSummary, grpSniffOpts
+                });
+
+                Action syncSniffUi = () =>
+                {
+                    if (workingSniff == null) return;
+                    txtSniffSummary.Text = workingSniff.BuildSummaryText();
+                    chkBorders.Checked = workingSniff.Options.ApplyBorders;
+                    chkShading.Checked = workingSniff.Options.ApplyShading;
+                    chkPadding.Checked = workingSniff.Options.ApplyPaddingAndSpacing;
+                    chkTextStyle.Checked = workingSniff.Options.ApplyTextStyle;
+                    chkLayout.Checked = workingSniff.Options.ApplyLayoutFlags;
+                    chkFontFamily.Checked = workingSniff.Options.ApplyFontFamily;
+                    chkFontSize.Checked = workingSniff.Options.ApplyFontSize;
+                    chkSmartNum.Checked = workingSniff.Options.SmartNumericAlignment;
+                    chkFirstCol.Enabled = workingSniff.HasDistinctFirstColumn;
+                    chkFirstCol.Checked = workingSniff.HasDistinctFirstColumn && workingSniff.Options.ApplyFirstColumn;
+                    chkFirstCol.Text = workingSniff.HasDistinctFirstColumn ? "Apply detected First Column style" : "Apply First Column style (none detected)";
+                    cmbTotalMode.Enabled = workingSniff.HasDistinctTotalRow;
+                    cmbTotalMode.SelectedIndex = workingSniff.Options.TotalRowMode == TotalRowApplyMode.Always ? 1
+                        : workingSniff.Options.TotalRowMode == TotalRowApplyMode.Never ? 2 : 0;
+                };
+
+                EventHandler sniffModeChanged = (s, e) =>
+                {
+                    if (reSniffCallback == null || workingSniff == null) return;
+                    TableCaptureMode mode = radCapDirect.Checked ? TableCaptureMode.DirectOverridesOnly : TableCaptureMode.EffectiveApplied;
+                    if (mode == workingSniff.CaptureMode) return;
+                    try
+                    {
+                        TableFormatPreset refreshed = reSniffCallback(mode);
+                        if (refreshed != null)
+                        {
+                            refreshed.Name = txtSniffName.Text;
+                            workingSniff = refreshed;
+                            syncSniffUi();
+                        }
+                    }
+                    catch { }
+                };
+                radCapEffective.CheckedChanged += sniffModeChanged;
+                radCapDirect.CheckedChanged += sniffModeChanged;
+
+                // ---- Panel B: Existing Saved Preset / Built-in Default ----
+                var pnlExisting = new Panel { Left = 16, Top = 64, Width = 596, Height = 196, Visible = !startInSniffMode };
+
+                var lblPick = new Label { Text = "Saved preset or built-in default:", Left = 0, Top = 4, Width = 596, Height = 20 };
+                var cmbPreset = new ComboBox { Left = 0, Top = 26, Width = 596, DropDownStyle = ComboBoxStyle.DropDownList };
 
                 var idList = new List<string> { string.Empty };
                 cmbPreset.Items.Add("Built-in OKO Default (open outer edges, profile header)");
@@ -329,10 +517,10 @@ namespace OKO.ComInterop.Dialogs
 
                 var txtPreview = new TextBox
                 {
-                    Left = 16,
-                    Top = 68,
-                    Width = 516,
-                    Height = 116,
+                    Left = 0,
+                    Top = 58,
+                    Width = 596,
+                    Height = 132,
                     Multiline = true,
                     ReadOnly = true,
                     ScrollBars = ScrollBars.Vertical,
@@ -350,38 +538,43 @@ namespace OKO.ComInterop.Dialogs
                 };
                 cmbPreset.SelectedIndexChanged += (s, e) => refreshPreview();
                 refreshPreview();
+                pnlExisting.Controls.AddRange(new Control[] { lblPick, cmbPreset, txtPreview });
 
-                var grpScope = new GroupBox { Text = "Apply this default to which programs?", Left = 16, Top = 194, Width = 516, Height = 158 };
+                // ---- Program Scope Checkboxes (All programs OR individual apps) ----
+                var grpScope = new GroupBox { Text = "Apply this default to which programs?", Left = 16, Top = startInSniffMode ? 436 : 266, Width = 596, Height = 148 };
 
                 string curOl = lib.FindById(lib.DefaultOutlookPresetId)?.Name ?? "Built-in OKO Default";
                 string curWd = lib.FindById(lib.DefaultWordPresetId)?.Name ?? "Built-in OKO Default";
                 string curPp = lib.FindById(lib.DefaultPowerPointPresetId)?.Name ?? "Built-in OKO Default";
 
-                var chkAll = new CheckBox { Text = "All programs (Classic Outlook, Word & PowerPoint)", Font = boldFont, Left = 14, Top = 24, Width = 486, Height = 22 };
+                var chkAll = new CheckBox { Text = "All programs (Classic Outlook, Word & PowerPoint)", UseMnemonic = false, Font = boldFont, Left = 14, Top = 22, Width = 566, Height = 22 };
                 var chkOutlook = new CheckBox
                 {
-                    Text = $"Classic Outlook (Paste & Format, Format Selection, Default Table) — now: {curOl}",
+                    Text = $"Classic Outlook (Apply Default, Paste & Format, Format Selection) — now: {curOl}",
+                    UseMnemonic = false,
                     Left = 32,
-                    Top = 54,
-                    Width = 470,
+                    Top = 50,
+                    Width = 548,
                     Height = 22,
                     Checked = currentHost == TableHostKind.Outlook
                 };
                 var chkWord = new CheckBox
                 {
-                    Text = $"Microsoft Word (Apply Default Table) — now: {curWd}",
+                    Text = $"Microsoft Word (Apply Default) — now: {curWd}",
+                    UseMnemonic = false,
                     Left = 32,
-                    Top = 82,
-                    Width = 470,
+                    Top = 76,
+                    Width = 548,
                     Height = 22,
                     Checked = currentHost == TableHostKind.Word
                 };
                 var chkPpt = new CheckBox
                 {
-                    Text = $"Microsoft PowerPoint (Apply Default Table) — now: {curPp}",
+                    Text = $"Microsoft PowerPoint (Apply Default) — now: {curPp}",
+                    UseMnemonic = false,
                     Left = 32,
-                    Top = 110,
-                    Width = 470,
+                    Top = 102,
+                    Width = 548,
                     Height = 22,
                     Checked = currentHost == TableHostKind.PowerPoint
                 };
@@ -409,8 +602,37 @@ namespace OKO.ComInterop.Dialogs
 
                 grpScope.Controls.AddRange(new Control[] { chkAll, chkOutlook, chkWord, chkPpt });
 
-                var btnApply = new Button { Text = "Set Default", Left = 344, Top = 366, Width = 98, Height = 30 };
-                var btnCancel = new Button { Text = "Cancel", Left = 448, Top = 366, Width = 84, Height = 30, DialogResult = DialogResult.Cancel };
+                var btnApply = new Button
+                {
+                    Text = startInSniffMode ? "Save && Set Default" : "Set Default",
+                    Left = 384,
+                    Top = grpScope.Bottom + 12,
+                    Width = 138,
+                    Height = 30
+                };
+                var btnCancel = new Button
+                {
+                    Text = "Cancel",
+                    Left = 528,
+                    Top = grpScope.Bottom + 12,
+                    Width = 84,
+                    Height = 30,
+                    DialogResult = DialogResult.Cancel
+                };
+
+                Action updateLayoutForMode = () =>
+                {
+                    bool sniffActive = radSourceSniff.Checked && workingSniff != null;
+                    pnlSniff.Visible = sniffActive;
+                    pnlExisting.Visible = !sniffActive;
+                    grpScope.Top = sniffActive ? (pnlSniff.Bottom + 6) : (pnlExisting.Bottom + 6);
+                    btnApply.Top = grpScope.Bottom + 12;
+                    btnCancel.Top = grpScope.Bottom + 12;
+                    btnApply.Text = sniffActive ? "Save && Set Default" : "Set Default";
+                    form.ClientSize = new Size(628, btnApply.Bottom + 14);
+                };
+                radSourceSniff.CheckedChanged += (s, e) => updateLayoutForMode();
+                radSourceExisting.CheckedChanged += (s, e) => updateLayoutForMode();
 
                 var result = new SetDefaultTableResult { Confirmed = false };
                 btnApply.Click += (s, e) =>
@@ -421,27 +643,93 @@ namespace OKO.ComInterop.Dialogs
                             "OKO - Set Default Table", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
-                    int idx = cmbPreset.SelectedIndex;
-                    result = new SetDefaultTableResult
+
+                    bool sniffActive = radSourceSniff.Checked && workingSniff != null;
+                    if (sniffActive)
                     {
-                        Confirmed = true,
-                        SelectedPresetId = idx >= 0 && idx < idList.Count ? idList[idx] : string.Empty,
-                        ApplyToOutlook = chkOutlook.Checked,
-                        ApplyToWord = chkWord.Checked,
-                        ApplyToPowerPoint = chkPpt.Checked
-                    };
+                        string name = (txtSniffName.Text ?? string.Empty).Trim();
+                        if (name.Length == 0)
+                        {
+                            MessageBox.Show(form, "Please enter a name for this table preset.", "OKO - Set Default Table", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        if (lib.Presets != null && lib.Presets.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            if (MessageBox.Show(form, $"A preset named '{name}' already exists. Update it and set it as default?",
+                                "OKO - Update Existing Preset", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                            {
+                                return;
+                            }
+                        }
+
+                        workingSniff.Name = name;
+                        workingSniff.Options.ApplyBorders = chkBorders.Checked;
+                        workingSniff.Options.ApplyShading = chkShading.Checked;
+                        workingSniff.Options.ApplyPaddingAndSpacing = chkPadding.Checked;
+                        workingSniff.Options.ApplyTextStyle = chkTextStyle.Checked;
+                        workingSniff.Options.ApplyLayoutFlags = chkLayout.Checked;
+                        workingSniff.Options.ApplyFontFamily = chkFontFamily.Checked;
+                        workingSniff.Options.ApplyFontSize = chkFontSize.Checked;
+                        workingSniff.Options.SmartNumericAlignment = chkSmartNum.Checked;
+                        workingSniff.Options.ApplyFirstColumn = chkFirstCol.Enabled && chkFirstCol.Checked;
+                        workingSniff.Options.TotalRowMode = cmbTotalMode.SelectedIndex == 1 ? TotalRowApplyMode.Always
+                            : cmbTotalMode.SelectedIndex == 2 ? TotalRowApplyMode.Never : TotalRowApplyMode.AutoDetect;
+
+                        result = new SetDefaultTableResult
+                        {
+                            Confirmed = true,
+                            NewlyCapturedPreset = workingSniff.Clone(),
+                            ApplyToOutlook = chkOutlook.Checked,
+                            ApplyToWord = chkWord.Checked,
+                            ApplyToPowerPoint = chkPpt.Checked
+                        };
+                    }
+                    else
+                    {
+                        int idx = cmbPreset.SelectedIndex;
+                        result = new SetDefaultTableResult
+                        {
+                            Confirmed = true,
+                            SelectedPresetId = idx >= 0 && idx < idList.Count ? idList[idx] : string.Empty,
+                            ApplyToOutlook = chkOutlook.Checked,
+                            ApplyToWord = chkWord.Checked,
+                            ApplyToPowerPoint = chkPpt.Checked
+                        };
+                    }
+
                     form.DialogResult = DialogResult.OK;
                     form.Close();
                 };
 
-                form.Controls.AddRange(new Control[] { lblPick, cmbPreset, txtPreview, grpScope, btnApply, btnCancel });
+                form.Controls.AddRange(new Control[]
+                {
+                    radSourceSniff, radSourceExisting, pnlSniff, pnlExisting, grpScope, btnApply, btnCancel
+                });
                 form.AcceptButton = btnApply;
                 form.CancelButton = btnCancel;
-                UiPrompts.EndDialogLayout(form, new Size(548, 412));
+                UiPrompts.EndDialogLayout(form, new Size(628, btnApply.Bottom + 14));
                 if (owner != null) form.ShowDialog(owner);
                 else form.ShowDialog();
                 return result;
             }
+        }
+
+        private static string SuggestNewDefaultName(TablePresetLibrary lib)
+        {
+            const string baseName = "My Default Table";
+            if (lib == null || lib.Presets == null || !lib.Presets.Any(p => string.Equals(p.Name, baseName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return baseName;
+            }
+            for (int i = 2; i < 100; i++)
+            {
+                string candidate = $"{baseName} {i}";
+                if (!lib.Presets.Any(p => string.Equals(p.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return candidate;
+                }
+            }
+            return baseName;
         }
 
         public static void ShowManageTablePresetsDialog(TablePresetStore store, TableHostKind currentHost)

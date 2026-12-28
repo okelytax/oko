@@ -26,7 +26,7 @@ namespace OKO.Excel.Audit
     {
         private const int ExcelEditModeHResult = unchecked((int)0x800AC472);
         private const string SidePaneProgId = "OKO.ExcelTaskPaneHost";
-        private const string SidePaneTitle = "OKO XL — Audit & Trace";
+        private const string SidePaneTitle = "OKO XL — Audit / Trace";
         private const int DefaultSidePaneWidth = 430;
 
         [DllImport("user32.dll")]

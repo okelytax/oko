@@ -292,11 +292,14 @@ namespace OKO.IntegrationTests
             Require(!pptXml.Contains("GetBuildIndicatorLabel") && pptXml.Contains("tag=\"BuildInfo\""));
             Require(!olCmpXml.Contains("GetBuildIndicatorLabel") && olCmpXml.Contains("tag=\"BuildInfo\""));
 
-            // Verify legacy CopyTable/PasteTable buttons are replaced by CopyTableFormat, PasteTableFormat, SetDefaultTable, and dynamic Table Presets menus across Word, PowerPoint, and Outlook
+            // Verify legacy CopyTable/PasteTable buttons are replaced by top-level ApplyDefaultTable, SetDefaultTable, CopyTableFormat, PasteTableFormat, and dynamic Table Presets menus across Word, PowerPoint, and Outlook
             foreach (string hostXml in new[] { wordXml, pptXml, olCmpXml, olExpXml })
             {
                 var hDoc = XDocument.Parse(hostXml);
                 Require(!hDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "CopyTable" || (string)b.Attribute("tag") == "PasteTable"));
+                var applyDefBtn = hDoc.Descendants(ns + "button").FirstOrDefault(b => (string)b.Attribute("tag") == "ApplyDefaultTable");
+                Require(applyDefBtn != null && (string)applyDefBtn.Attribute("getSupertip") == "GetApplyDefaultTableSupertip");
+                if (hostXml != olExpXml) Require((string)applyDefBtn.Attribute("size") == "large");
                 Require(hDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "CopyTableFormat"));
                 Require(hDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "PasteTableFormat"));
                 Require(hDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "SetDefaultTable"));
@@ -2376,11 +2379,50 @@ namespace OKO.IntegrationTests
                 Require(olMenu.Contains("Apply Default (Board Summary)"));
                 Require(wdMenu.Contains("Apply Default (Built-in OKO Default)"));
                 Require(pptMenu.Contains("Apply Default (Built-in OKO Default)"));
+
+                // 5. Smart one-step SetDefaultTable sniffs selected Word table directly & sets default for Word + PowerPoint in one click!
+                TableFormatPreset capturedInSetDefault = null;
+                TablePresetDialogs.AutomationSetDefaultWithSniffHandler = (lib, host, sniffed) =>
+                {
+                    capturedInSetDefault = sniffed;
+                    Require(sniffed != null && sniffed.HasDistinctTotalRow && sniffed.HasDistinctFirstColumn);
+                    var named = sniffed.Clone();
+                    named.Name = "Direct Sniff Default";
+                    return new SetDefaultTableResult
+                    {
+                        Confirmed = true,
+                        NewlyCapturedPreset = named,
+                        ApplyToOutlook = false,
+                        ApplyToWord = true,
+                        ApplyToPowerPoint = true
+                    };
+                };
+                Call(wordCtrl, "ExecuteTablePresetAction", "SetDefaultTable");
+                Require(capturedInSetDefault != null);
+                Require(store.GetDefaultPresetName(TableHostKind.Word) == "Direct Sniff Default");
+                Require(store.GetDefaultPresetName(TableHostKind.PowerPoint) == "Direct Sniff Default");
+                Require(store.GetDefaultPresetName(TableHostKind.Outlook) == "Board Summary");
+                Require(((string)Call(wordCtrl, "GetApplyDefaultTableSupertip")).Contains("Direct Sniff Default"));
+                Require(((string)Call(pptCtrl, "GetApplyDefaultTableSupertip")).Contains("Direct Sniff Default"));
+                Require(((string)Call(olCtrl, "GetApplyDefaultTableSupertip")).Contains("Board Summary"));
+
+                // Outlook Outbox guard: clicking SetDefaultTable on a persisted Outbox item NEVER sniffs it (sniffed == null)
+                var outboxFolder = MakeFolder("Outbox", "outbox-tbl-guard", olStore);
+                var outboxItem = MakeMailHarness(outboxFolder, entryId: "outbox-tbl-1", sent: false, submitted: false);
+                bool outboxSniffWasNull = false;
+                TablePresetDialogs.AutomationSetDefaultWithSniffHandler = (lib, host, sniffed) =>
+                {
+                    outboxSniffWasNull = sniffed == null;
+                    return new SetDefaultTableResult { Confirmed = false };
+                };
+                Call(olCtrl, "ExecuteTablePresetAction", "SetDefaultTable", outboxItem.Inspector);
+                Require(outboxSniffWasNull);
             }
             finally
             {
                 TablePresetDialogs.AutomationSaveHandler = null;
                 TablePresetDialogs.AutomationSetDefaultHandler = null;
+                TablePresetDialogs.AutomationSetDefaultWithSniffHandler = null;
                 Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevData);
                 try { Directory.Delete(isolatedDir, true); } catch { }
             }

@@ -785,6 +785,8 @@ namespace OKO.PowerPoint
         }
 
         public void ExecuteTablePresetAction(string tag) => _commands.ExecuteTablePresetAction(tag);
+        public string GetApplyDefaultTableSupertip() =>
+            $"Apply PowerPoint's active default table format ({_tablePresets.GetDefaultPresetName(TableHostKind.PowerPoint)}) in one click. Use Set Default to sniff a selected table or pick another preset.";
         public string GetTablePresetsMenuXml(string idPrefix) =>
             WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.PowerPoint, "OnTablePresetAction", idPrefix);
 

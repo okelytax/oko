@@ -843,6 +843,8 @@ namespace OKO.Word
         }
 
         public void ExecuteTablePresetAction(string tag) => _tableAndBullet.ExecuteTablePresetAction(tag);
+        public string GetApplyDefaultTableSupertip() =>
+            $"Apply Word's active default table format ({_tablePresets.GetDefaultPresetName(TableHostKind.Word)}) in one click. Use Set Default to sniff a selected table or pick another preset.";
         public string GetTablePresetsMenuXml(string idPrefix) =>
             WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.Word, "OnTablePresetAction", idPrefix);
 

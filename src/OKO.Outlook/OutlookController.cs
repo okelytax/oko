@@ -921,6 +921,8 @@ namespace OKO.Outlook
         public void ExecuteDraftAction(string tag, object context) => _draftFormatter.Execute(tag, context);
         public void ExecuteEditorAction(string tag, object context) => _editorCommands.ExecuteEditorAction(tag, context);
         public void ExecuteTablePresetAction(string tag, object context) => _editorCommands.ExecuteTablePresetAction(tag, context);
+        public string GetApplyDefaultTableSupertip() =>
+            $"Apply Classic Outlook's active default table format ({_tablePresets.GetDefaultPresetName(TableHostKind.Outlook)}) in one click. Use Set Default to sniff a selected table or pick another preset.";
         public void ToggleCellColorPainter(string tag, bool pressed, object context) => _editorCommands.ToggleCellColorPainter(tag, pressed, context);
         public bool GetCellColorPaintPressed(string tag, object context) => _editorCommands.GetCellColorPaintPressed(tag, context);
         public string GetCellColorPaintSupertip(string tag, object context) => _editorCommands.GetCellColorPaintSupertip(tag, context);

@@ -6,13 +6,13 @@ It runs **100% locally on your Windows PC**, needs **no administrator rights**, 
 
 ---
 
-## Visual Tour
+## Visual Tour (Real Screenshots)
 
 ### Excel — `OKO XL` Audit, Visualisation, Tracing & Compare (Optional Tab)
 
 `OKO XL` is off by default (tick **Enable Excel audit & visualisation** during install or toggle **OKO > Tools > Advanced > Show OKO XL tab** anytime). It is strictly read-only on your open model and pairs a **native dockable Excel Side Pane** for side-by-side editing with a **wide Visualise & Compare window** for diagrams and diffs:
 
-![Excel OKO XL Ribbon, Hybrid Two-Surface Architecture, and Right-Click Cell Context Menu](docs/images/toolbar-excel-oko-xl.png)
+![Live Microsoft Excel showing the OKO XL ribbon, P&L model with circular reference and error indicators, and the native docked OKO XL Audit Side Pane](docs/images/excel-oko-xl-live.png)
 
 #### 1. Native Dockable Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
 Docks beside your worksheet so you can double-click any risk, upstream/downstream formula node, or pre-share hygiene warning (very-hidden sheets, broken `#REF!` names, external links, hidden rows, comments) and jump straight to the cell while editing:
@@ -47,24 +47,37 @@ Compare any two saved `.xlsx` / `.xlsm` files offline with automatic row/column 
 
 Fast accounting/finance number formatting (`k`/`m`/`b`/`bn`/`t`, `%`, `()`, DR/CR, arrows, bps), silent `Ctrl+1` number formats or `__*` styles, WCAG-checked model styles, one-shot `Cell Fill` / `Fill + Text` painters, 5-step sign-anchored conditional formats, and a 29-entry `LAMBDA` library:
 
-![Excel Home OKO Shortcuts and Dedicated OKO Tab](docs/images/toolbar-excel-oko.png)
+**Excel `Home` tab (`OKO Formats` right after Number + `OKO Tools` on the right):**
+![Real Microsoft Excel Home tab showing OKO Formats and OKO Tools](docs/images/excel-home-ribbon.png)
 
-### Word, PowerPoint & Classic Outlook — `OKO` Ribbons
+**Excel dedicated `OKO` tab:**
+![Real Microsoft Excel OKO tab showing Formats, Model Styles, Headings, Model Roles, Alignment, Cell Paint, Conditional Formats, Lambda Library, and Tools](docs/images/excel-oko-ribbon.png)
 
-Unified bullet ruler and cell/shape margins, cross-host template-free Table Formats (`Copy Format`, `Paste Format`, saved toolbar `Table Presets`, `Set Default`) and single-cell `Cell Fill` / `Fill + Text` painters, plus Classic Outlook draft formatting, safe `Approval` & `Safe Reply All` (`donotsend` Bcc guard), detached `.msg` AI prompt exports, and on-demand `Clear Taskbar Badge`:
+---
 
-![Word, PowerPoint, and Classic Outlook OKO Toolbars](docs/images/toolbar-word-ppt-outlook.png)
+### Word, PowerPoint & Cross-Host Table Formats
 
-> Want the full control-by-control visual breakdown? See **[Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)**.
+Unified bullet ruler and cell/shape margins, one-click **`Apply Default`** right on the ribbon face, smart **`Set Default`** (sniffs the selected table and assigns it as default for **All programs** or individual Word/PowerPoint/Classic Outlook apps in a single dialog), cross-host `Copy Format` / `Paste Format`, saved toolbar `Table Presets`, and single-cell `Cell Fill` / `Fill + Text` painters:
+
+**Microsoft Word (`OKO` tab):**
+![Real Microsoft Word OKO tab showing Paragraph & Alignment, Margins, Bullets, revamped Table Formats with prominent Apply Default and Set Default, and Tools](docs/images/word-oko-ribbon.png)
+
+**Microsoft PowerPoint (`OKO` tab):**
+![Real Microsoft PowerPoint OKO tab showing Margins, Bullets, Paragraph & Alignment, revamped Table Formats, and Tools](docs/images/ppt-oko-ribbon.png)
+
+**Smart `Set Default Table` dialog (sniffs the selected table and sets All / per-app defaults in one step):**
+![OKO Set Default Table dialog sniffing the selected table with formatting options and per-program default checkboxes](docs/images/table-set-default-dialog.png)
+
+> Want the full control-by-control visual breakdown (including Classic Outlook ribbons and controls)? See **[Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)**.
 
 ---
 
 ## What It Does
 
 - **Excel (`OKO` + `OKO XL` tabs)** — One-click accounting/finance number formats (scaled `k`/`m`/`b`/`bn`/`t`, percentage, currency, parentheses, DR/CR, movement arrows, basis points), **Finance Silent** (registers **49** custom finance number formats including `b`/`bn` into `Ctrl+1 → Custom` with zero Cell Styles or palette changes) or **Finance Styles** (26 `__*` number-only styles), **Insert model styles** (live-swatch colour-source chooser to overwrite `Page Layout → Colors`, adopt the workbook's existing theme colours, or apply OKO colours to styles only; overwrites Excel's 15 overlapping built-in model styles with automatic restore backup, adds 27 `_` styles, and migrates legacy `A_*` styles), reversible **Apply/Restore Brand on Built-in Styles**, one-shot **Cell Paint** (`Cell Fill` and `Fill + Text` auto-painters that sniff effective `DisplayFormat` fill/No-Fill/text colours and apply automatically on the next clicked cell), 5-step sign-anchored native conditional formats, **Paste reference & link to comment** (pastes the last copied OKO sheet/cell reference + clickable SharePoint/OneDrive or local `file:///` range link straight into the active cell's modern Threaded Comment or reply from right-click menus, `OKO XL`, or `OKO > Tools > Advanced`), a 29-entry `LAMBDA` formula library (5 constants + 24 functions), and the optional dedicated **`OKO XL`** tab (off by default — opt in during install in `OKOSetup.exe` or toggle anytime under `OKO > Tools > Advanced > Show OKO XL tab`) combining a **native dockable Excel Side Pane** (for side-by-side **Workbook Risk & Formula Checking**, **Multi-Level Cross-Sheet Precedent/Dependent Tracing**, and **Pre-Share Hygiene Audits** while editing) with a **wide Visualise & Compare window** for **Visual Sheet Formula Maps** (interactive 2D canvas + 1:1 Formula Map Workbook export), **Workbook Dependency Visualisation** (interactive Input/Calculation/Output graph + 100%-offline HTML5/SVG export), and **Offline Open XML Workbook Compare** (automatic row/column insert & delete alignment + `vbaProject.bin` SHA-256 hash diff on saved `.xlsx`/`.xlsm` files). *(My Australian Tax Review & case-law regex templates live in my separate companion `okely-tax-review` project.)*
-- **Word** — Unified **Paragraph & Alignment**, clean bullet spacing (`Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`, `Profile default`), table and text-box cell margins, table cleanup (preserving lists), field-safe currency amount conversion (e.g. `$1,250,000` → `$1.3m`), **Format Pane**, dynamic `Time (<zone>)`, **template-free Table Formats** (`Copy Format`, `Paste Format`, saved toolbar **Table Presets**, and **Set Default** globally or per program), and one-shot single-cell **Cell Fill** / **Fill + Text** painters (sniffing effective style-inherited or direct cell fill/text colours and pasting onto only the next table cell you click).
-- **PowerPoint** — Shape and table cell margins, unified bullet ruler positioning (`Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`), alignment cycling, table cleanup, **Format Pane**, dynamic `Time (<zone>)`, **template-free Table Formats** (`Copy Format`, `Paste Format`, saved toolbar **Table Presets**, and **Set Default**, shared with Word and Outlook; plus confirmed slide-thumbnail bulk formatting for margins, bullets, alignment, colours, and table cleanup), and one-shot single-cell **Cell Fill** / **Fill + Text** painters.
-- **Classic Outlook** — Draft formatting (`Paste & Format`, `Paste Overwrite` / *Paste & Format (Overwrite)* to replace selected text or paste at the cursor, and `Format Selection` with executive or custom default table styling and single-step Undo), shared **template-free Table Formats** (`Copy Format`, `Paste Format`, live **Table Presets** menu, and **Set Default** for All programs or individual apps) plus one-shot single-cell **Cell Fill** / **Fill + Text** painters (Compose `Table Tools` and Explorer inline `Table & Padding`), safe **Approval** draft preparation and one-click **Safe Reply All** in Reading and Explorer windows (both attach a `donotsend` Bcc safety guard and never auto-send), detached `.msg` **Prompt Exports** (`Respond`, `Review draft`, `Change draft`) with in-Outlook `.txt`/`.md` **Load Prompts** and untrusted-source boundaries, **Save Email** with ISO timestamps and standard Windows folder picking (including OneDrive navigation), `UTC` / `Zulu (UTC)` / local **Copy Details**, and an on-demand **Clear Taskbar Badge** button (`OKO` tab — clears a stuck unread-mail overlay badge on the Outlook taskbar button without background hooks, tray overrides, Office setting changes, or marking any email as read).
+- **Word** — Unified **Paragraph & Alignment**, clean bullet spacing (`Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`, `Profile default`), table and text-box cell margins, table cleanup (preserving lists), field-safe currency amount conversion (e.g. `$1,250,000` → `$1.3m`), **Format Pane**, dynamic `Time (<zone>)`, **template-free Table Formats** (prominent one-click **`Apply Default`**, smart **`Set Default`** that sniffs the selected table and picks All / per-app defaults in one dialog, `Copy Format`, `Paste Format`, and saved toolbar **Table Presets**), and one-shot single-cell **Cell Fill** / **Fill + Text** painters (sniffing effective style-inherited or direct cell fill/text colours and pasting onto only the next table cell you click).
+- **PowerPoint** — Shape and table cell margins, unified bullet ruler positioning (`Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`), alignment cycling, table cleanup, **Format Pane**, dynamic `Time (<zone>)`, **template-free Table Formats** (one-click **`Apply Default`**, smart **`Set Default`**, `Copy Format`, `Paste Format`, and saved toolbar **Table Presets**, shared with Word and Outlook; plus confirmed slide-thumbnail bulk formatting for margins, bullets, alignment, colours, and table cleanup), and one-shot single-cell **Cell Fill** / **Fill + Text** painters.
+- **Classic Outlook** — Draft formatting (`Paste & Format`, `Paste Overwrite` / *Paste & Format (Overwrite)* to replace selected text or paste at the cursor, and `Format Selection` with executive or custom default table styling and single-step Undo), shared **template-free Table Formats** (one-click **`Apply Default`** on Compose `Table Tools` and Explorer inline replies, smart **`Set Default`** that sniffs an editable draft table without touching Outbox/submitted items, `Copy Format`, `Paste Format`, and live **Table Presets** menu) plus one-shot single-cell **Cell Fill** / **Fill + Text** painters, safe **Approval** draft preparation and one-click **Safe Reply All** in Reading and Explorer windows (both attach a `donotsend` Bcc safety guard and never auto-send), detached `.msg` **Prompt Exports** (`Respond`, `Review draft`, `Change draft`) with in-Outlook `.txt`/`.md` **Load Prompts** and untrusted-source boundaries, **Save Email** with ISO timestamps and standard Windows folder picking (including OneDrive navigation), `UTC` / `Zulu (UTC)` / local **Copy Details**, and an on-demand **Clear Taskbar Badge** button (`OKO` tab — clears a stuck unread-mail overlay badge on the Outlook taskbar button without background hooks, tray overrides, Office setting changes, or marking any email as read).
 
 ---
 

@@ -269,10 +269,10 @@ namespace OKO.Outlook
         {
             if (string.IsNullOrWhiteSpace(tag)) return;
 
-            // Dialog-only management actions do not mutate any mail item and work without an active table selection
+            // Dialog-only management actions work without an active table selection (Set Default sniffs selected editable table if present, respecting Outbox/submitted guards)
             if (tag == "SetDefaultTable")
             {
-                RunSetDefaultTable();
+                RunSetDefaultTable(context);
                 return;
             }
             if (tag == "ManageTablePresets")
@@ -845,7 +845,7 @@ namespace OKO.Outlook
                 _ctrl.InvalidateAllRibbons();
                 if (res.OpenSetDefaultAfterSave)
                 {
-                    RunSetDefaultTable(saved.Id);
+                    RunSetDefaultTable(context: null, preselectPresetId: saved.Id);
                 }
             }
             catch (Exception ex)
@@ -854,14 +854,45 @@ namespace OKO.Outlook
             }
         }
 
-        private void RunSetDefaultTable(string preselectPresetId = null)
+        private void RunSetDefaultTable(object context = null, string preselectPresetId = null)
         {
+            TableFormatPreset sniffed = null;
+            dynamic sourceTbl = null;
+            EditableDraftContext ctx = null;
+            if (string.IsNullOrEmpty(preselectPresetId) &&
+                context != null &&
+                _ctrl.TryResolveEditableDraft(context, out ctx, out _) &&
+                ctx != null && ctx.WordDocument != null)
+            {
+                dynamic sel = null;
+                dynamic tbl = null;
+                if (TryGetDocumentSelection((object)ctx.WordDocument, out sel) &&
+                    TryResolveSingleTable((object)sel, out tbl))
+                {
+                    try
+                    {
+                        sniffed = WordTableFormatBridge.SniffTable(tbl, TableHostKind.Outlook, TableCaptureMode.EffectiveApplied);
+                        sourceTbl = tbl;
+                    }
+                    catch { sniffed = null; sourceTbl = null; }
+                }
+            }
+
             SetDefaultTableResult res = TablePresetDialogs.PromptSetDefaultTable(
                 _ctrl.TablePresets.LoadLibrary(),
                 TableHostKind.Outlook,
-                preselectPresetId);
+                preselectPresetId,
+                sniffedSelection: sniffed,
+                reSniffCallback: sourceTbl != null ? (Func<TableCaptureMode, TableFormatPreset>)(mode => WordTableFormatBridge.SniffTable(sourceTbl, TableHostKind.Outlook, mode)) : null);
             if (res == null || !res.Confirmed) return;
-            _ctrl.TablePresets.SetDefaultPreset(res.SelectedPresetId, res.ApplyToOutlook, res.ApplyToWord, res.ApplyToPowerPoint);
+
+            string targetId = res.SelectedPresetId;
+            if (res.NewlyCapturedPreset != null)
+            {
+                TableFormatPreset saved = _ctrl.TablePresets.UpsertPreset(res.NewlyCapturedPreset);
+                targetId = saved.Id;
+            }
+            _ctrl.TablePresets.SetDefaultPreset(targetId, res.ApplyToOutlook, res.ApplyToWord, res.ApplyToPowerPoint);
             _ctrl.InvalidateAllRibbons();
         }
 

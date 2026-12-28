@@ -1126,7 +1126,7 @@ namespace OKO.ComInterop
                 SanitizeXmlId(idPrefix),
                 EscapeXmlAttr(onActionCallback, 128));
             sb.AppendFormat(
-                "<button id=\"{0}SetDefault\" label=\"Set Default Table...\" imageMso=\"TableProperties\" onAction=\"{1}\" tag=\"SetDefaultTable\" supertip=\"Choose which table preset is the default for All programs or individually for Outlook, Word, and PowerPoint.\" />",
+                "<button id=\"{0}SetDefault\" label=\"Set Default Table...\" imageMso=\"TableProperties\" onAction=\"{1}\" tag=\"SetDefaultTable\" supertip=\"Sniff the selected table and set it as default for All programs or chosen apps in one step, or pick an existing preset.\" />",
                 SanitizeXmlId(idPrefix),
                 EscapeXmlAttr(onActionCallback, 128));
             sb.AppendFormat(

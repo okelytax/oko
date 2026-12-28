@@ -138,6 +138,7 @@ namespace OKO.PowerPoint
         public void OnToolAction(IRibbonControl control) => Controller.ExecuteToolAction(control.Tag);
         public string GetTimeButtonLabel(IRibbonControl control) => Controller.GetTimeButtonLabel();
         public void OnTablePresetAction(IRibbonControl control) => Controller.ExecuteTablePresetAction(control.Tag);
+        public string GetApplyDefaultTableSupertip(IRibbonControl control) => Controller.GetApplyDefaultTableSupertip();
         public string GetTablePresetsMenuXml(IRibbonControl control) => Controller.GetTablePresetsMenuXml(control?.Id ?? "pptTbl");
         public void OnCellColorPaintToggle(IRibbonControl control, bool pressed) => Controller.ToggleCellColorPainter(control?.Tag, pressed);
         public bool GetCellColorPaintPressed(IRibbonControl control) => Controller.GetCellColorPaintPressed(control?.Tag);

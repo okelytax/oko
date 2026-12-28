@@ -118,17 +118,18 @@
           <button id="btnOlInk" getLabel="GetSwatchLabel" imageMso="ShapeFillColorPicker" onAction="OnSwatchAction" tag="Ink" />
         </group>
 
-        <!-- Table & Inspection (concise labels, full tooltips) -->
+        <!-- Table & Inspection (1-click Apply Default + smart Set Default sniffer + Copy/Paste + Presets) -->
         <group id="grpOlTableTools" label="Table Tools">
-          <button id="btnOlCleanTable" label="Clean Table" imageMso="TableDeleteRowsAndColumnsMenu" onAction="OnEditorAction" tag="CleanTable" screentip="Clean Table" supertip="Trim leading pasted whitespace, zero paragraph spacing, and clear plain-text indents in target table cells while preserving list indents." />
+          <button id="btnOlApplyDefaultTable" label="Apply Default" keytip="TD" size="large" imageMso="TableInsertGallery" onAction="OnTablePresetAction" tag="ApplyDefaultTable" getEnabled="GetDraftFormatEnabled" screentip="Apply Default Table" getSupertip="GetApplyDefaultTableSupertip" />
+          <button id="btnOlSetDefaultTable" label="Set Default" keytip="TS" imageMso="TableProperties" onAction="OnTablePresetAction" tag="SetDefaultTable" screentip="Set Default Table (Sniff or Pick)" supertip="Sniff the selected table and set it as default for All programs or individual apps in one step — or choose an existing saved preset when no table is selected." />
           <button id="btnOlCopyTableFmt" label="Copy Format" imageMso="FormatPainter" onAction="OnTablePresetAction" tag="CopyTableFormat" getEnabled="GetDraftFormatEnabled" screentip="Copy Table Format" supertip="Sniff applied borders, fills, banding, padding, Total Row, and First Column from the selected table (works across Outlook, Word, and PowerPoint)." />
-          <button id="btnOlPasteTableFmt" label="Paste Format" imageMso="PasteSpecial" onAction="OnTablePresetAction" tag="PasteTableFormat" getEnabled="GetDraftFormatEnabled" screentip="Paste Table Format" supertip="Apply the last copied table format to the target table in one undoable step." />
-          <dynamicMenu id="mnuOlTablePresets" label="Table Presets" imageMso="TableStyleGallery" getContent="GetTablePresetsMenuXml" invalidateContentOnDrop="true" getEnabled="GetDraftFormatEnabled" screentip="Table Presets" supertip="Apply saved table presets, save the selected table to the toolbar, set per-program defaults, or manage presets." />
-          <button id="btnOlSetDefaultTable" label="Set Default" imageMso="TableProperties" onAction="OnTablePresetAction" tag="SetDefaultTable" screentip="Set Default Table" supertip="Choose the default table preset for All programs or individually for Outlook, Word, and PowerPoint." />
+          <button id="btnOlPasteTableFmt" label="Paste Format" imageMso="Paste" onAction="OnTablePresetAction" tag="PasteTableFormat" getEnabled="GetDraftFormatEnabled" screentip="Paste Table Format" supertip="Apply the last copied table format to the target table in one undoable step." />
+          <dynamicMenu id="mnuOlTablePresets" label="Table Presets" imageMso="TableEffectsCellBevelGallery" getContent="GetTablePresetsMenuXml" invalidateContentOnDrop="true" getEnabled="GetDraftFormatEnabled" screentip="Table Presets" supertip="Apply any saved table preset, save the selected table as a named preset, or manage presets." />
+          <button id="btnOlCleanTable" label="Clean Table" imageMso="TableDeleteRowsAndColumnsMenu" onAction="OnEditorAction" tag="CleanTable" screentip="Clean Table" supertip="Trim leading pasted whitespace, zero paragraph spacing, and clear plain-text indents in target table cells while preserving list indents." />
+          <button id="btnOlInspect" label="Inspect" imageMso="Info" onAction="OnEditorAction" tag="Inspect" screentip="Inspect selection" supertip="Inspect current draft selection formatting details." />
           <separator id="sepOlCellPaint" />
           <toggleButton id="tglOlPaintCellFill" label="Cell Fill" imageMso="ShapeFillColorPicker" tag="FillOnly" getEnabled="GetDraftFormatEnabled" getPressed="GetCellColorPaintPressed" onAction="OnCellColorPaintToggle" screentip="Paint Cell Fill" getSupertip="GetCellColorPaintSupertip" />
           <toggleButton id="tglOlPaintCellFillText" label="Fill + Text" imageMso="FormatPainter" tag="FillAndText" getEnabled="GetDraftFormatEnabled" getPressed="GetCellColorPaintPressed" onAction="OnCellColorPaintToggle" screentip="Paint Cell Fill &amp; Text" getSupertip="GetCellColorPaintSupertip" />
-          <button id="btnOlInspect" label="Inspect" imageMso="Info" onAction="OnEditorAction" tag="Inspect" screentip="Inspect selection" supertip="Inspect current draft selection formatting details." />
         </group>
 
         <!-- Prompts and Save Email (Approval lives on Reading and Explorer windows) -->

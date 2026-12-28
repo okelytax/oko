@@ -325,12 +325,35 @@ namespace OKO.PowerPoint
 
         public void SetDefaultTable(string preselectPresetId = null)
         {
+            TableFormatPreset sniffed = null;
+            dynamic sourceTbl = null;
+            if (string.IsNullOrEmpty(preselectPresetId) &&
+                _ctrl.TryResolveSelectedTables(out List<dynamic> tables, out _) &&
+                tables != null && tables.Count == 1)
+            {
+                try
+                {
+                    sourceTbl = tables[0];
+                    sniffed = PowerPointTableFormatBridge.SniffTable(sourceTbl, TableCaptureMode.EffectiveApplied);
+                }
+                catch { sniffed = null; sourceTbl = null; }
+            }
+
             SetDefaultTableResult res = TablePresetDialogs.PromptSetDefaultTable(
                 _ctrl.TablePresets.LoadLibrary(),
                 TableHostKind.PowerPoint,
-                preselectPresetId);
+                preselectPresetId,
+                sniffedSelection: sniffed,
+                reSniffCallback: sourceTbl != null ? (Func<TableCaptureMode, TableFormatPreset>)(mode => PowerPointTableFormatBridge.SniffTable(sourceTbl, mode)) : null);
             if (res == null || !res.Confirmed) return;
-            _ctrl.TablePresets.SetDefaultPreset(res.SelectedPresetId, res.ApplyToOutlook, res.ApplyToWord, res.ApplyToPowerPoint);
+
+            string targetId = res.SelectedPresetId;
+            if (res.NewlyCapturedPreset != null)
+            {
+                TableFormatPreset saved = _ctrl.TablePresets.UpsertPreset(res.NewlyCapturedPreset);
+                targetId = saved.Id;
+            }
+            _ctrl.TablePresets.SetDefaultPreset(targetId, res.ApplyToOutlook, res.ApplyToWord, res.ApplyToPowerPoint);
             _ctrl.InvalidateRibbon();
         }
 

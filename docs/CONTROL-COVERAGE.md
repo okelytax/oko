@@ -11,14 +11,18 @@ This visual guide and matrix maps every section and control I built across **Exc
 | Profile colours (all 11 controls: `Text` & `Fill` inline toggles/checkboxes plus 9 swatches — `Primary`, `Accent`, `Highlight`, `Dark accent`, `Light accent`, `Bright accent`, `Positive`, `Negative`, `Ink`; no standalone `Brand Mode` group) | Excel (Tab + Home), Word (Tab), PowerPoint (Tab + Home), Classic Outlook (Compose + Inline Reply) | Implemented | `ProfileAndColorTests` + Integration |
 | Optional external neutral profile validation & graceful fallback | All hosts (`%LOCALAPPDATA%\OKO\profile.json`) | Implemented | `ProfileAndColorTests` |
 | Configurable civil time (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS±HH:MM`) & UTC (`YYYY-MM-DDTHH:MM:SSZ`) | Defaults to Windows system time zone (configurable in `OKOSetup.exe` with optional display label); `Date` & dynamic `Time (<zone>)` on all 4 hosts; `Zulu (UTC)` on Excel; `UTC` & `Zulu (UTC)` on Classic Outlook | Implemented | `TimeServiceTests` + `SafeRegressionTests` |
-| Template-free Cross-Host Table Formats (`Copy Format`, `Paste Format`, dynamic `Table Presets`, `Set Default` globally or per program; always sniffs distinct Total Row & First Column) | Word, PowerPoint, Classic Outlook (`Mail.Compose` + `Explorer` inline reply); atomic `%LOCALAPPDATA%\OKO\table-presets.json` & `table-clipboard.json` | Implemented | `TableFormatTests` + Integration |
+| Template-free Cross-Host Table Formats (prominent 1-click **`Apply Default`** with active-default tooltip, smart **`Set Default`** sniffing the selected table & setting All / per-app defaults in one dialog, `Copy Format`, `Paste Format`, dynamic `Table Presets`; always sniffs distinct Total Row & First Column) | Word, PowerPoint, Classic Outlook (`Mail.Compose` + `Explorer` inline reply); atomic `%LOCALAPPDATA%\OKO\table-presets.json` & `table-clipboard.json` | Implemented | `TableFormatTests` + `SafeRegressionTests` |
 | One-shot Cell Colour Painter (`Cell Fill` and `Fill + Text` toggle buttons: sniff active cell fill/No-Fill and optional text colour—including style-inherited / `DisplayFormat` colours—apply automatically to the next clicked cell(s), and auto-disarm; clicking again or outside a table cancels cleanly) | Excel (`OKO > Cell Paint` + `Home > OKO Formats > More`), Word (`Table Formats`), PowerPoint (`Table Formats`), Classic Outlook (`Mail.Compose > Table Tools` + `Explorer > Table & Padding` menu) | Implemented | `CellColorPainterTests` + `SafeRegressionTests` |
 | Unicode clipboard copy with failure handling | All hosts (`ClipboardHelper`) | Implemented | Integration |
 | `Build info` dialog | All hosts | Implemented | Unit + Integration |
 
 ## 2. Excel (`OKO.Excel` — `OKO` Tab & `Home` Shortcuts)
 
-![Excel Home OKO Shortcuts and Dedicated OKO Tab](images/toolbar-excel-oko.png)
+**Excel `Home` tab (`OKO Formats` & `OKO Tools`):**
+![Real Microsoft Excel Home tab showing OKO Formats and OKO Tools](images/excel-home-ribbon.png)
+
+**Excel `OKO` tab:**
+![Real Microsoft Excel OKO tab](images/excel-oko-ribbon.png)
 
 The compact Home groups place **OKO Formats** after Number (Thousands, Millions, Unscaled, Decimals, Negatives, Percent, Zeros, Alignment, More — with Billions, Trillions, Currency, and ISO Date in More and on the full tab; moving to another cell automatically resets click toggles and refreshes dynamic labels), **Profile Colours** after Styles when a brand profile is active, and **OKO Tools** (Flags, Colour Scale, Clear All, Add Names, Finance Styles, Finance Silent, Prepare and Save, Gridlines, Inspect) at the right end of Home. They use the same callbacks and scope rules as the full tab. The full tab appends by default; existing ribbon customisations are preserved. `Finance Silent (Ctrl+1)` registers **49** custom finance number formats (monochrome and 4-section coloured variants, including `b` and `bn`) without adding Cell Styles or changing workbook palette slots, while `Finance Styles (__*)` adds **26** `__` number-format-only styles. Native Cell Styles orders the suite's 26 `__` financial formats before its 27 `_` model styles, with WCAG 2.1 AA contrast enforcement (≥ 4.5:1 text / ≥ 3.0:1 borders). Installing model styles presents a live-swatch colour-source chooser (overwrite `Page Layout > Colors`, adopt workbook theme colours, or OKO colours on styles only), overwrites Excel's 15 overlapping built-in model styles in place (saving a Custom XML style+theme restore backup), and migrates/removes legacy `A_*` model styles on unprotected workbooks. See [Home shortcuts and style ordering](../README.md#excel-home-shortcuts-and-style-ordering).
 
@@ -38,7 +42,7 @@ The compact Home groups place **OKO Formats** after Number (Thousands, Millions,
 
 I designed **`OKO XL`** to stay strictly read-only on your active model and opt-in at install time (enable via `OKOSetup.exe` or anytime under **OKO > Tools > Advanced > Show OKO XL tab**). It splits naturally into two surfaces: a **native dockable Excel Custom Task Pane** (`OKO.ExcelTaskPaneHost`) for grid-companion workflows (**Risks**, **Tracer**, **Hygiene**), and a **wide Visualise & Compare window** for full-canvas diagrams and workbook diffs.
 
-![Excel OKO XL Ribbon, Hybrid Two-Surface Architecture, and Right-Click Cell Context Menu](images/toolbar-excel-oko-xl.png)
+![Live Microsoft Excel with OKO XL tab, P&L model, and docked Audit Side Pane](images/excel-oko-xl-live.png)
 
 ### Dockable Audit Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
 ![OKO XL Dockable Side Pane: Risks & Sheet Matrix, Multi-Level Precedent Tracer, and Pre-Share Hygiene](images/oko-xl-side-pane-trio.png)
@@ -62,11 +66,14 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | **Compare** | `Compare Workbooks` (offline Open XML `.xlsx`/`.xlsm` diff with LCS row/column insert & delete shift alignment, drag-and-drop, Swap, Active shortcut, formula/value/structure/name/link diffs, `vbaProject.bin` SHA-256 macro hash check, and Excel Report export) | Wide Visualise & Compare window (`3. Compare Workbooks`) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Comments & Reports** | `Ref to Comment` (pastes cached OKO sheet/cell reference + clickable SharePoint/OneDrive or local `file:///` link into Threaded Comments), `Export Audit Book` (Quality Matrix, Bundled Risks, Hygiene Checklist, Dependencies), `OKO XL Settings` (allowed constants, nested-IF/length thresholds, numeric tolerance), `Audit Side Pane` toggle | Active cell Threaded Comment / New unsaved workbook / Side Pane | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 
-## 3. Word, PowerPoint & Classic Outlook (`OKO` Ribbons)
+## 3. Word (`OKO.Word` — Application-Level COM Add-in, No `.dotm`)
 
-![Word, PowerPoint, and Classic Outlook OKO Toolbars](images/toolbar-word-ppt-outlook.png)
+![Real Microsoft Word OKO tab with revamped Table Formats](images/word-oko-ribbon.png)
 
-### Word (`OKO.Word` — Application-Level COM Add-in, No `.dotm`)
+### Smart `Set Default Table` Sniffer (Shared Across Word, PowerPoint & Classic Outlook)
+Clicking **`Set Default`** while your cursor is inside a table automatically sniffs its effective applied formatting (including Total Row & First Column detection) and lets you save and assign it as the default for **All programs** or individual hosts in one click — then **`Apply Default`** on the ribbon face applies it in one click:
+
+![OKO Set Default Table dialog sniffing the selected table](images/table-set-default-dialog.png)
 
 | Section | Controls / Options | Supported Contexts | Status | Test Coverage |
 |---|---|---|---|---|
@@ -74,10 +81,12 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | Margins | `All 0`, `All 0.01`, `Set`, `Top +0.01`, `Bottom +0.01`, `L/R +0.01` | Selected table cells, whole table, or text boxes | Implemented | `GeometryAndAlignmentTests` + `WordIntegrationTests` |
 | Bullets | `Reset 0/0.1`, `Bullet +0.1`, `Bullet -0.1`, `Gap +0.1`, `Gap -0.1`, `Off` (retains indents), `Profile default` (hidden until valid brand profile) | Active paragraphs / text boxes | Implemented | `GeometryAndAlignmentTests` + `WordIntegrationTests` |
 | Profile Colours | All 11 controls (`Text`/`Fill` inline + 9 swatches) | Selected text, table cells, text boxes | Implemented | `ProfileAndColorTests` |
-| Table Formats | `Clean Table` (whole table reaches final cell; cell selection preserves others; idempotent), `Copy Format` (sniffs applied borders, fills, banding, padding, Total Row, and First Column via `WordOpenXmlTableSniffer`), `Paste Format` (applies last copied format in one `UndoRecord`; zero `.dotm` templates), dynamic `Table Presets` (apply, save to toolbar, manage), `Set Default` (globally or per host), plus one-shot `Cell Fill` and `Fill + Text` painters (style-inherited/XML + COM cell colour sniff, auto-paste on next cell click in one `UndoRecord`) | Active Word tables | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `WordIntegrationTests` |
+| Table Formats | Large 1-click **`Apply Default`** (dynamic tooltip showing the active default preset), smart **`Set Default`** (automatically sniffs the selected table via `WordOpenXmlTableSniffer` with Borders/Shading/Padding/Text/Font/Total Row/First Column options and All/per-app program scope in one dialog, or picks an existing preset when no table is selected), `Copy Format`, `Paste Format` (applies last copied format in one `UndoRecord`; zero `.dotm` templates), dynamic `Table Presets` (apply, save to toolbar, manage), `Clean Table` (whole table reaches final cell; cell selection preserves others; idempotent), plus one-shot `Cell Fill` and `Fill + Text` painters (style-inherited/XML + COM cell colour sniff, auto-paste on next cell click in one `UndoRecord`) | Active Word tables | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `WordIntegrationTests` |
 | Tools | `Convert` (splits around Word `Fields`, previews converted/skipped, single `UndoRecord`), `Date`, dynamic `Time (<zone>)`, `Format Pane`, `Inspect`, `Build info` | Active Word document | Implemented | `TableCleanupAndCurrencyTests` + `SafeRegressionTests` + `WordIntegrationTests` |
 
-### PowerPoint (`OKO.PowerPoint`)
+## 4. PowerPoint (`OKO.PowerPoint`)
+
+![Real Microsoft PowerPoint OKO tab with revamped Table Formats](images/ppt-oko-ribbon.png)
 
 | Section | Controls / Options | Supported Contexts | Status | Test Coverage |
 |---|---|---|---|---|
@@ -85,10 +94,10 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | Bullets | `Reset 0/0.1`, `Bullet +0.1`, `Bullet -0.1`, `Gap +0.1`, `Gap -0.1`, `Off` (retains indents) | Paragraphs in text boxes / table cells | Implemented | `GeometryAndAlignmentTests` + `PowerPointIntegrationTests` |
 | Paragraph & Alignment | `Spacing 0`, `Top Left` (T→M→B cycle), `Centre` (M→B→T cycle), `Top Right` (T→M→B cycle) | Text boxes, cells, whole tables | Implemented | `GeometryAndAlignmentTests` + `PowerPointIntegrationTests` |
 | Profile Colours | All 11 controls (`Text`/`Fill` inline + 9 swatches) | `OKO` tab + `TabHome` (`Profile Colours` / active profile label) | Implemented | `ProfileAndColorTests` + `PowerPointIntegrationTests` |
-| Table Formats | `Clean Table` (explicit 1..Rows × 1..Cols iteration guarantees last cell is cleaned; single-cell preserves siblings; neighbouring tables untouched; idempotent), `Copy Format`, `Paste Format`, dynamic `Table Presets`, `Set Default` (shared cross-host with Word & Outlook; detects distinct Total Row & First Column), plus one-shot `Cell Fill` and `Fill + Text` painters (auto-paste on next clicked table cell; whole-table border click cancels cleanly) | Selected slide tables | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `PowerPointIntegrationTests` |
+| Table Formats | Large 1-click **`Apply Default`**, smart **`Set Default`** (sniffs selected table and assigns default for All programs or individual hosts in one dialog), `Copy Format`, `Paste Format`, dynamic `Table Presets`, `Clean Table` (explicit 1..Rows × 1..Cols iteration guarantees last cell is cleaned; single-cell preserves siblings; neighbouring tables untouched; idempotent), plus one-shot `Cell Fill` and `Fill + Text` painters (auto-paste on next clicked table cell; whole-table border click cancels cleanly) | Selected slide tables | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `PowerPointIntegrationTests` |
 | Tools | `Date`, dynamic `Time (<zone>)`, `Format Pane`, `Inspect`, `Build info` | Active slide selection | Implemented | `SafeRegressionTests` + `PowerPointIntegrationTests` |
 
-### Classic Outlook (`OKO.Outlook`)
+## 5. Classic Outlook (`OKO.Outlook`)
 
 | Section | Controls / Options | Supported Contexts | Status | Test Coverage |
 |---|---|---|---|---|
@@ -98,7 +107,7 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | Margins & Table Layout | `All 0`, `All 0.01`, `Set`, `Top +0.01`, `Bottom +0.01`, `L/R +0.01`, `Fixed layout` (`AllowAutoFit = false`), `Cell indents 0` | `Mail.Compose` (`Margins & Table`) & `Explorer` (`Table & Padding` menu) | Implemented | `GeometryAndAlignmentTests` + live profile checklist |
 | Bullets & Positioning | `Reset 0/0.1`, `Bullet +0.1`, `Bullet -0.1`, `Gap +0.1`, `Gap -0.1`, `Off`, `Profile default`, plus fixed non-cycling `Top Left`, `Centre`, `Top Right` | `Mail.Compose` (`Bullets & Position`; `Explorer` exposes positioning inside `Table & Padding`) | Implemented | `GeometryAndAlignmentTests` + `SafeRegressionTests` |
 | Profile Colours | All 11 controls (`Text`/`Fill` inline + 9 swatches) | `Mail.Compose` & `Explorer` inline replies | Implemented | `ProfileAndColorTests` |
-| Table & Inspection Tools | `Clean Table`, `Copy Format`, `Paste Format`, dynamic `Table Presets`, `Set Default` (shared cross-host with Word & PowerPoint), one-shot `Cell Fill` and `Fill + Text` painters (strict document-identity isolation and pre-mutation Outbox/submitted revalidation), `Inspect` (`Mail.Compose`) | `Mail.Compose` (`Table Tools`) & `Explorer` (`Table & Padding` + top-level `Table Presets`) | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` |
+| Table & Inspection Tools | Top-level **`Apply Default`** (large on `Mail.Compose`, direct on `Explorer` inline replies), smart **`Set Default`** (sniffs selected editable draft table while strictly blocking Outbox/submitted items, or picks an existing preset), `Copy Format`, `Paste Format`, dynamic `Table Presets`, `Clean Table`, one-shot `Cell Fill` and `Fill + Text` painters (strict document-identity isolation and pre-mutation Outbox/submitted revalidation), `Inspect` (`Mail.Compose`) | `Mail.Compose` (`Table Tools`) & `Explorer` (`Inline Reply Formatting` + `Table & Padding`) | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` |
 | Approval & Safe Reply All | Dedicated `Approval` / `OKO Approval` group in `Mail.Read` and `Explorer` (omitted from `Mail.Compose`): `Approval` (separate unsent draft with blank To/Cc, mandatory non-send Bcc guard, intended recipients in body with current Outlook user removed from proposed Cc and deduplicated, regular + inline CID attachments copied, original untouched) stacked with `Safe Reply All` (creates a Reply All draft keeping all original To/Cc and attaching the `donotsend` Bcc safety guard; never auto-sends) | `Mail.Read` (`TabReadMessage` + `OKO`), `Explorer` (`TabMail` + `OKO`) | Implemented | `OutlookCoreTests` + `SafeRegressionTests` + live profile checklist |
 | Prompts | Dedicated `Prompts` / `OKO Prompts` group: `Respond`, `Review draft`, `Change draft` (detached Unicode `.msg` with editable `.txt`/`.md` task brief, untrusted-source security boundary, and embedded attachments) plus `Load Prompts` dialog (on `OKO` tabs in Explorer, Reading, and Compose plus Compose's `Message` tab; omitted from Explorer Home tab; falls back to built-in defaults when no custom file is loaded) | `Mail.Compose` (`Message` + `OKO`), `Mail.Read` (`Respond` on `TabReadMessage` + `OKO`; `Load Prompts` on `OKO`), `Explorer` (`TabMail` + `OKO`) | Implemented | `OutlookCoreTests` + `SafeRegressionTests` + live profile checklist |
 | Save Email | Compact 3-row stack: `Save Email` (single or multi-select Unicode `.msg`), `Subject` (filename-only subject prompt; cancel leaves original untouched), `Save Folder` (session-only; defaults to OS redirected Downloads; opens standard Windows Common Item Dialog `IFileOpenDialog` supporting OneDrive & Quick Access with `Reset to Downloads`; resets on next Outlook session) | `Mail.Compose`, `Mail.Read`, `Explorer` (both built-in and `OKO` tabs) | Implemented | `OutlookCoreTests` (`ExportNamingService`) + `SafeRegressionTests` + live profile checklist |
@@ -106,11 +115,11 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | Taskbar Badge | `Clear Taskbar Badge` (stateless on-demand `ITaskbarList3::SetOverlayIcon` reset for a stuck unread-mail taskbar overlay badge; zero background hooks, tray overrides, Outlook setting changes, or mailbox access; Outlook restores its badge normally when the next email arrives) | `Explorer` (`OKO` tab) | Implemented | `SafeRegressionTests` |
 | Current Time & About | `Date` (configured local zone), dynamic `Time (<zone>)` (configured local zone or UTC per Zulu), `UTC`, `Zulu (UTC)` (persisted and synchronized across Mail, Calendar, Appointment placements), `Build info` | All Classic Outlook Ribbons | Implemented | `TimeServiceTests` + `SafeRegressionTests` |
 
-## 4. Per-User Desktop Installer (`OKOSetup.exe`)
+## 6. Per-User Desktop Installer (`OKOSetup.exe`)
 
 ![OKO Per-User Desktop Installer](images/oko-setup-installer.png)
 
-## 5. Known Host / Environment Notes
+## 7. Known Host / Environment Notes
 
 - **Test isolation:** Default integration tests use safe package/adapter fixtures. `-DirectOffice` uses unregistered objects and disposable Office documents, including standalone Word for Outlook formatting. `-LiveOffice` requires a separate disposable Windows account/VM with no installed suite, all Office hosts closed, and an offline Outlook profile. A different MAPI profile alone does not isolate HKCU. See [testing modes](TESTING.md).
 - **Excel native Undo after COM cell mutations:** Excel clears its native Undo stack when COM add-ins modify cell values/formulas (`Convert amounts to text…`, `Basis points…` rate conversion, `Embed Names`). OKO explicitly warns prior to mutation and writes recoverable backup records (`OKO_Convert_Backup`, `OKO_Bps_Recovery`, `OKO_Embedded_Backup`) in the active workbook.
@@ -125,7 +134,7 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | D4 | Exact coloured DR/CR, arrows, and bidirectional bps strings preserve zero/text sections |
 | D5 | Backup write failure prevents style writes; reset failure retains recovery; underline changes hash; Title/Heading 1 solid fill (`IncludePatterns`); native fresh-default reset; all 27 model fonts and four cell borders |
 | D6 | Calculated Show Names values; quoted sheet names remain intact during embedding |
-| D7 | Template-free `WordOpenXmlTableSniffer`, `TableZoneAnalyzer` (Total Row & First Column detection), and cross-host `TablePresetStore` atomic JSON persistence (`TableFormatTests`; supersedes legacy `OrganizerCopy` style transfer) |
+| D7 | Template-free `WordOpenXmlTableSniffer`, `TableZoneAnalyzer` (Total Row & First Column detection), prominent `Apply Default` + smart sniff-or-pick `Set Default`, and cross-host `TablePresetStore` atomic JSON persistence (`TableFormatTests` + `SafeRegressionTests`) |
 | D8 | Header-story Convert protects fields; cleanup range stays in the cell's story |
 | D9 | Changing horizontal alignment restarts Word's vertical cycle at Top |
 | D10 | PowerPoint legacy bullet sync addresses the selected character range |
