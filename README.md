@@ -171,7 +171,7 @@ Uninstalling removes only OKO's own files and per-user (`HKCU`) registrations; y
 ## Privacy, License, AI Disclosure & Credits
 
 - **License:** Released under the **[MIT License](LICENSE)**.
-- **AI / Open-Source Transparency:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for full disclosure of LLM/AI assistance during my development of OKO, confirmation of **zero third-party runtime dependencies**, credited Microsoft/ECMA/W3C specifications, and my clean-room IP boundary.
+- **AI, Open-Source & Creator Credits:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for full disclosure of LLM/AI assistance, confirmation of **zero third-party runtime dependencies**, credits to the open-source spreadsheet-engineering developers & researchers (`ExceLint`, TU Delft `XLParser`, `workbook-trace`, `daff`, `git-xl`, and more) behind `OKO XL`'s concepts, Excel community educators (including **Mark Proctor / Excel Off The Grid**) who inspired several `OKO_*` `LAMBDA` patterns, credited Microsoft/ECMA/W3C specifications, and my clean-room IP boundary.
 - **Local-only & Safe by Design:** Zero network calls, zero telemetry, zero automatic email sending (`donotsend` Bcc guard on Approval and Safe Reply All drafts, fail-closed Outbox/submitted-message protection), and zero macro-enabled templates (`.xlam`/`.dotm`/`.ppam`).
 
 ---

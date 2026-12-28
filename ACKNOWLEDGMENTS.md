@@ -1,6 +1,6 @@
 # Acknowledgments, AI Disclosure, and Third-Party Notices
 
-This document records the development transparency, third-party dependencies, credited public technical standards, and clean-room boundaries of **OKO**.
+This document records the development transparency, third-party dependencies, open-source and community inspirations, credited public technical standards, and clean-room boundaries of **OKO**.
 
 ## 1. AI / Large Language Model (LLM) Assistance
 
@@ -23,7 +23,32 @@ All six shipping assemblies (`OKO.Core.dll`, `OKO.ComInterop.dll`, `OKO.Excel.dl
 
 GitHub Actions automation (`.github/workflows/build-and-release.yml`) uses official GitHub-maintained actions (`actions/checkout`, `actions/upload-artifact`) and the GitHub CLI (`gh`) on `windows-latest`.
 
-## 3. Credited Public Specifications, APIs, and Standards
+## 3. Open-Source Projects, Academic Research & Community Educators
+
+While every line of OKO is an original clean-room implementation (no third-party source code is copied or bundled), the design of **`OKO XL`** (spreadsheet model review, formula mapping, dependency visualisation, and workbook comparison) and the **`OKO_*` LAMBDA library** stands directly on the shoulders of open-source developers, spreadsheet-engineering researchers, and Excel community educators. I want to explicitly credit and thank them here:
+
+### Excel Model Review, Auditing & Visualisation (`OKO XL`)
+
+| Project / Researchers | Contribution & Influence on `OKO XL` |
+|---|---|
+| **[ExceLint](https://github.com/ExceLint/ExceLint)** *(Daniel Barowy, Emery Berger & Benjamin Zorn — Williams College, UMass Amherst PLASMA Lab & Microsoft Research)* | Pioneering open-source Excel add-in and research on detecting inconsistent formulas and rectangular reference anomalies in spreadsheets; directly inspired `OKO XL`'s R1C1 row/column consistency checks and anomaly highlighting on the 2D Formula Map. |
+| **TU Delft Spreadsheet Lab & [XLParser](https://github.com/spreadsheetlab/XLParser)** *(Felienne Hermans, Martin Pinzger, Arie van Deursen & contributors)* | Foundational academic research into *spreadsheet code smells* (formula complexity, hardcoded constants, inter-worksheet smells, and dependency visualisation) and open-source C# Excel formula parsing; also the research group behind **PerfectXL**, whose public review workflow pillars (*Risks, Explore, Compare, Hygiene*) helped shape `OKO XL`'s structure. |
+| **[workbook-trace](https://github.com/Driedsandwich/workbook-trace)** *(Driedsandwich)* | Open-source local Excel dependency-graph explorer and upstream/downstream formula tracer that inspired `OKO XL`'s 100%-offline interactive HTML5/SVG dependency map and trace workflows. |
+| **[daff](https://github.com/paulfitz/daff)** *(Paul Fitzpatrick)*, **[git-xl](https://github.com/xltrail/git-xl)** *(xltrail)* & **[sheetmeld](https://github.com/noahsarkcc/sheetmeld)** | Open-source spreadsheet and tabular diff projects demonstrating row/column shift-aware alignment and VBA change tracking without requiring Excel; directly informed `OKO XL`'s offline Open XML Workbook Compare (LCS row/column shift alignment + `vbaProject.bin` SHA-256 checks). |
+| **[Formualizer](https://github.com/PSU3D0/formualizer)**, **[Pycel](https://github.com/dgorissen/pycel)**, **[xlcalculator](https://github.com/bradbase/xlcalculator)** & **[Depends](https://github.com/dbarowy/Depends)** | Open-source spreadsheet parsing and formula dependency-graph engines across the broader spreadsheet-engineering ecosystem whose work proved how cleanly workbook dependency graphs can be extracted directly from Open XML. |
+| **Spreadsheet Formula Map & Audit Conventions** | Classic 1:1 colour-coded sheet formula map notation (`F`, `>`, `v`, `+`, `C`, `T`) established across the financial-modeling auditing community (including the **Operis Analysis Kit (OAK)** convention) and Microsoft's **Spreadsheet Inquire** relationship-diagram concepts. |
+
+### Excel `LAMBDA` Library (`OKO_*` Defined Names) & Financial Modeling Standards
+
+| Educator / Community | Contribution & Influence on OKO |
+|---|---|
+| **Mark Proctor — [Excel Off The Grid](https://exceloffthegrid.com/) ([YouTube `@ExcelOffTheGrid`](https://www.youtube.com/@ExcelOffTheGrid))** | Mark's tutorials, YouTube walkthroughs, and *Quick Calc LAMBDA* / *Function Vault* patterns directly inspired several of my `OKO_*` dynamic-array and reusable `LAMBDA` helpers — including blank-row/column trimming (`OKO_Format_RemoveBlankRowsCols`), blank preservation in dynamic arrays (`OKO_Format_KeepBlank`), rolling window aggregations (`OKO_Rolling_Average`, `OKO_Rolling_Sum`), extended `XLOOKUP` wrapping (`OKO_SuperXLOOKUP`), text cleaning (`OKO_Format_CleanText`), and variance/movement commentary patterns (`OKO_Narrative_Movement`). |
+| **Modern Excel `LAMBDA` & Dynamic Array Educators** | The wider Excel educator and Microsoft MVP community — including **Leila Gharani** ([XelPlus](https://www.xelplus.com/)), **Mynda Treacy** ([MyOnlineTrainingHub](https://www.myonlinetraininghub.com/)), **Craig Hatmaker** ([5G Modeling / Beyond Excel](https://gist.github.com/CHatmaker)), and the **Microsoft Excel Labs / Advanced Formula Environment** team — whose public guides and patterns pioneered readable, workbook-scoped `LAMBDA`/`LET`/`MAP`/`BYROW`/`BYCOL` libraries. |
+| **Public Financial Modeling Standards** | Openly published financial-modeling guidance including the **[FAST Standard](https://www.fast-standard.org/)** and the **ICAEW Twenty Principles for Good Spreadsheet Practice**, which shaped OKO's visual hierarchy (Inputs, Calculations, Cross-Sheet Links, Outputs, Checks) and accounting number-format defaults. |
+
+*(If you notice an open-source project, researcher, or Excel creator whose public work influenced an OKO pattern and deserves a shout-out here, please open a GitHub issue or pull request — I am always glad to add proper credit.)*
+
+## 4. Credited Public Specifications, APIs, and Standards
 
 Rather than copying third-party source code or bundling Primary Interop Assemblies (PIAs) or VSTO runtimes, OKO implements clean-room bindings against publicly documented platform interfaces and standards:
 
@@ -38,7 +63,7 @@ Rather than copying third-party source code or bundling Primary Interop Assembli
 | Colour Contrast Mathematics | W3C WCAG 2.1 relative luminance & contrast ratio formula and ITU-R BT.601 perceptual luma (`0.299 R + 0.587 G + 0.114 B`) | `src/OKO.Core/ColorPalette.cs` |
 | Financial Modeling & Accounting Conventions | Publicly established financial modeling style conventions (accounting number formats, half-away-from-zero rounding, input/calculation/link visual hierarchy) | `src/OKO.Core/Excel/ModelStyleCatalog.cs`, `FinanceStyleCatalog.cs`, `DefinedNameCatalog.cs` |
 
-## 4. Clean-Room & Intellectual Property Boundary
+## 5. Clean-Room & Intellectual Property Boundary
 
 - OKO is an original, clean-room codebase licensed under the [MIT License](LICENSE).
 - No employer branding, proprietary palettes, internal URLs, tenant identifiers, sensitivity labels, or confidential prompt text are included in this repository or its release packages.
