@@ -4,13 +4,13 @@ This document records the development transparency, third-party dependencies, cr
 
 ## 1. AI / Large Language Model (LLM) Assistance
 
-OKO was developed with the assistance of Large Language Models (AI coding assistants) working under direct human specification, direction, architecture review, and verification. LLMs assisted with:
+I built OKO with the assistance of Large Language Models (AI coding assistants) working under my direct specification, direction, architecture review, and verification. LLMs assisted me with:
 
 - Clean-room C# / `.NET Framework 4.8` implementation across the four Office host COM add-ins, shared core library, and standalone installer.
 - Authoring deterministic unit tests, safe adapter fault-injection regressions, and clean-room validation scripts.
 - Drafting and editing user guides, architecture notes, and cutover runbooks.
 
-All requirements, behavioural boundaries, security/Outbox guards, and acceptance decisions remain under human review and responsibility.
+All requirements, behavioural boundaries, security/Outbox guards, and acceptance decisions remain under my review and responsibility.
 
 ## 2. Open-Source Software & Package Dependencies
 

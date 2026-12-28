@@ -1,6 +1,6 @@
-# OKO Control Coverage Record
+# OKO Control Coverage & Visual Feature Guide
 
-This matrix maps every section and control from the functional specifications (`01-Shared-Behaviour` through `06-Excel-Defined-Name-Catalogue`) to its supported host contexts, implementation status, and test coverage. Duplicate Ribbon placements share one command implementation and synchronized session state.
+This visual guide and matrix maps every section and control I built across **Excel** (`OKO` and `OKO XL`), **Word**, **PowerPoint**, and **Classic Outlook** (`01-Shared-Behaviour` through `06-Excel-Defined-Name-Catalogue`) to its supported host contexts, implementation status, and test coverage. Duplicate Ribbon placements share one command implementation and synchronized session state.
 
 ## 1. Shared Behaviour (All Four Hosts)
 
@@ -16,7 +16,9 @@ This matrix maps every section and control from the functional specifications (`
 | Unicode clipboard copy with failure handling | All hosts (`ClipboardHelper`) | Implemented | Integration |
 | `Build info` dialog | All hosts | Implemented | Unit + Integration |
 
-## 2. Excel (`OKO.Excel`)
+## 2. Excel (`OKO.Excel` — `OKO` Tab & `Home` Shortcuts)
+
+![Excel Home OKO Shortcuts and Dedicated OKO Tab](images/toolbar-excel-oko.png)
 
 The compact Home groups place **OKO Formats** after Number (Thousands, Millions, Unscaled, Decimals, Negatives, Percent, Zeros, Alignment, More — with Billions, Trillions, Currency, and ISO Date in More and on the full tab; moving to another cell automatically resets click toggles and refreshes dynamic labels), **Profile Colours** after Styles when a brand profile is active, and **OKO Tools** (Flags, Colour Scale, Clear All, Add Names, Finance Styles, Finance Silent, Prepare and Save, Gridlines, Inspect) at the right end of Home. They use the same callbacks and scope rules as the full tab. The full tab appends by default; existing ribbon customisations are preserved. `Finance Silent (Ctrl+1)` registers **49** custom finance number formats (monochrome and 4-section coloured variants, including `b` and `bn`) without adding Cell Styles or changing workbook palette slots, while `Finance Styles (__*)` adds **26** `__` number-format-only styles. Native Cell Styles orders the suite's 26 `__` financial formats before its 27 `_` model styles, with WCAG 2.1 AA contrast enforcement (≥ 4.5:1 text / ≥ 3.0:1 borders). Installing model styles presents a live-swatch colour-source chooser (overwrite `Page Layout > Colors`, adopt workbook theme colours, or OKO colours on styles only), overwrites Excel's 15 overlapping built-in model styles in place (saving a Custom XML style+theme restore backup), and migrates/removes legacy `A_*` model styles on unprotected workbooks. See [Home shortcuts and style ordering](../README.md#excel-home-shortcuts-and-style-ordering).
 
@@ -30,10 +32,41 @@ The compact Home groups place **OKO Formats** after Number (Thousands, Millions,
 | Profile Colours | All 11 controls (`Text`/`Fill` inline + 9 swatches) | `OKO` tab + `Home` tab (after `Styles`) | Implemented | `ProfileAndColorTests` |
 | Conditional Formats | `Flags` (5-step numeric sign cycle: `+Green/-Red` → `+Green/-Green` → `+Red/-Red` → `+Red/-Green` → `Off`, flagging all `> 0` and `< 0` values while leaving `0` and blanks unflagged), `Colour Scale` (matching 5-step sign-anchored 3-colour fill cycle with WCAG-readable dark-text fills, white `0`/blank cells, and companion text-movement rules), `Clear All` (direct `FormatConditions.Delete()` per selected area) | `OKO` tab + `Home` (`OKO Tools`) | Implemented | `ExcelCoreTests` + `ExcelIntegrationTests` |
 | Tools & Right-Click | `Inspect`, `Prepare and Save`, `Zulu (UTC)`, `Gridlines`, `Breaks`, `Date`, dynamic `Time (<zone>)`, `Workbook palette`, `Copy sheet and cell reference` (supports single, Ctrl+selected multi-area, and grouped-sheet selections repeating the sheet name per area, e.g. `'Sheet1'!A1:B3, 'Sheet1'!D5` or `Sheet1!A1:B3, Sheet1!D5`), `Copy sheet and cell reference & link` (single contiguous range; snapshots sheet/cell reference into `Win+V` clipboard history respecting the single-quotes toggle, then invokes native OneDrive/SharePoint `CopyLinkToRange` or copies a local `file:///...#SubAddress` URL), `Copy formula reference` (always quotes sheet name for valid Excel syntax), `Paste reference & link to comment` (inserts the cached OKO sheet/cell reference + live SharePoint/OneDrive or local `file:///` range URL into the active cell's modern Threaded Comment or appends a reply via `CommentThreaded.AddReply`; prompts safely before appending to an existing legacy Note), `Single quotes around sheet name` toggle (`Advanced` menu, persisted in `settings.json`), `Show OKO XL tab` toggle (`Advanced` menu, optional — defaults to off on fresh install; selectable during install in `OKOSetup.exe` and persisted in `settings.json`), `Build info` | `OKO` tab (3×3 `Tools` grid), `Advanced` menu, `OKO XL` tab (`Ref to Comment`), plus all 9 native RibbonX `<contextMenus>` (`Cell`, `CellLayout`, `Row`, `RowLayout`, `Column`, `ColumnLayout`, `ListRange`, `ListRangeLayout`, `PivotTable`) | Implemented | `ExcelCoreTests` + `ExcelAuditCoreTests` + `SafeRegressionTests` + `ExcelIntegrationTests` |
-| OKO XL (Audit, Visualise, Trace & Compare) | Dedicated appended `OKO XL` tab (`keytip="OX"`, `getVisible="GetOkoXlTabVisible"`) using a **hybrid UI** (native dockable per-window right-hand Excel Custom Task Pane `OKO.ExcelTaskPaneHost` for side-by-side editing in **Risks**, **Tracer**, and **Hygiene**, plus a wide Excel-owned **Visualise & Compare** window for full-width diagrams & diffs): **Check & Audit** (`Scan Workbook`, `Scan Active Sheet`, `Pre-Share Hygiene`, `Circular Refs` — opens docked Side Pane), **Visualise** (`Formula Map` colour-swatched 2D canvas, `Dependency Graph` interactive GDI+ diagram — opens wide window; `Export HTML Graph` 100%-offline CSP-hardened HTML5/SVG viewer, `Export Map Book` new unsaved 1:1 coordinate workbook + Legend), **Trace** (`Trace Precedents`, `Trace Dependents` multi-level cross-sheet trees in docked Side Pane with auto-retrace, Defined Name expansion, `[Circular]` markers, and double-click jump-to-cell that never unhides hidden sheets), **Compare** (`Compare Workbooks` offline Open XML `.xlsx`/`.xlsm` diff with shift alignment, drag-and-drop, Swap, formula/value/structure/name/link diffs, and `vbaProject.bin` SHA-256 check in wide window), and **Comments & Reports** (`Ref to Comment`, `Export Audit Book`, `OKO XL Settings`, `Audit Side Pane` toggle) | Dedicated `OKO XL` tab (inside `OKO.Excel.dll`; zero extra DLLs; strictly read-only on active workbook) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
-| Lambda Library (29) | `Add Names` (29 public names: 5 constants + 24 `LAMBDA` functions with dependency lock & rollback), `Show Names`, `Remove Names`, `Remove "OKO"` (collision-blocked + rollback), `Embed Names` (preview + `OKO_Embedded_Backup`) *(Australian Tax Review has been split into the standalone `okely-tax-review` companion project)* | `OKO` tab; workbook-local (Microsoft 365 Excel) | Implemented | `ExcelCoreTests` + live Excel formula calculation in `ExcelIntegrationTests` |
+| Lambda Library (29) | `Add Names` (29 public names: 5 constants + 24 `LAMBDA` functions with dependency lock & rollback), `Show Names`, `Remove Names`, `Remove "OKO"` (collision-blocked + rollback), `Embed Names` (preview + `OKO_Embedded_Backup`) *(My Australian Tax Review library lives in my standalone `okely-tax-review` companion project)* | `OKO` tab; workbook-local (Microsoft 365 Excel) | Implemented | `ExcelCoreTests` + live Excel formula calculation in `ExcelIntegrationTests` |
 
-## 3. Word (`OKO.Word` — Application-Level COM Add-in, No `.dotm`)
+## 2b. Excel Audit & Visualisation (`OKO XL` Tab — Opt-In)
+
+I designed **`OKO XL`** to stay strictly read-only on your active model and opt-in at install time (enable via `OKOSetup.exe` or anytime under **OKO > Tools > Advanced > Show OKO XL tab**). It splits naturally into two surfaces: a **native dockable Excel Custom Task Pane** (`OKO.ExcelTaskPaneHost`) for grid-companion workflows (**Risks**, **Tracer**, **Hygiene**), and a **wide Visualise & Compare window** for full-canvas diagrams and workbook diffs.
+
+![Excel OKO XL Ribbon, Hybrid Two-Surface Architecture, and Right-Click Cell Context Menu](images/toolbar-excel-oko-xl.png)
+
+### Dockable Audit Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
+![OKO XL Dockable Side Pane: Risks & Sheet Matrix, Multi-Level Precedent Tracer, and Pre-Share Hygiene](images/oko-xl-side-pane-trio.png)
+
+### Interactive 2D Formula Map
+![OKO XL Interactive 2D Formula Map highlighting formula patterns and anomaly in P&L!E6](images/oko-xl-formula-map.png)
+
+### Interactive Dependency Graph & Offline HTML5/SVG Map
+![OKO XL Desktop Dependency Graph with cross-sheet link drill-down](images/oko-xl-dependency-graph.png)
+
+![OKO XL Offline Interactive HTML5/SVG Dependency Map](images/oko-xl-html-graph.png)
+
+### Offline Open XML Workbook Compare (`.xlsx` / `.xlsm`)
+![OKO XL Open XML Workbook Compare with automatic row-insert shift alignment](images/oko-xl-compare.png)
+
+| Group | Controls & Capabilities | Surface | Status | Test Coverage |
+|---|---|---|---|---|
+| **Check & Audit** | `Scan Workbook`, `Scan Active Sheet`, `Pre-Share Hygiene` (very-hidden/hidden sheets, hidden rows/columns, comments/notes, external links, unused/broken defined names, bloated UsedRange, merged cells), `Circular Refs` (Tarjan SCC + BFS shortest-cycle extraction) | Dockable Excel Side Pane (`OKO.ExcelTaskPaneHost`, per workbook window) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+| **Visualise** | `Formula Map` (colour-coded 2D canvas for Unique, Across, Down, Both, Constants, Links, Errors, Anomalies + hover inspect & click-to-jump), `Dependency Graph` (interactive Input/Calculation/Output layered DAG + arrow/node drill-down), `Export HTML Graph` (100%-offline CSP-hardened HTML5/SVG viewer with pan/zoom/drag/search/SVG/PNG), `Export Map Book` (new unsaved 1:1 coordinate Excel workbook + Legend) | Wide Visualise & Compare window / Browser / New unsaved workbook | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+| **Trace** | `Trace Precedents`, `Trace Dependents` (multi-level cross-sheet & Defined Name expansion tree with `[Circular]` markers, configurable depth, auto-retrace, and double-click jump that never unhides hidden sheets) | Dockable Excel Side Pane (`Tracer` tab) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+| **Compare** | `Compare Workbooks` (offline Open XML `.xlsx`/`.xlsm` diff with LCS row/column insert & delete shift alignment, drag-and-drop, Swap, Active shortcut, formula/value/structure/name/link diffs, `vbaProject.bin` SHA-256 macro hash check, and Excel Report export) | Wide Visualise & Compare window (`3. Compare Workbooks`) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+| **Comments & Reports** | `Ref to Comment` (pastes cached OKO sheet/cell reference + clickable SharePoint/OneDrive or local `file:///` link into Threaded Comments), `Export Audit Book` (Quality Matrix, Bundled Risks, Hygiene Checklist, Dependencies), `OKO XL Settings` (allowed constants, nested-IF/length thresholds, numeric tolerance), `Audit Side Pane` toggle | Active cell Threaded Comment / New unsaved workbook / Side Pane | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+
+## 3. Word, PowerPoint & Classic Outlook (`OKO` Ribbons)
+
+![Word, PowerPoint, and Classic Outlook OKO Toolbars](images/toolbar-word-ppt-outlook.png)
+
+### Word (`OKO.Word` — Application-Level COM Add-in, No `.dotm`)
 
 | Section | Controls / Options | Supported Contexts | Status | Test Coverage |
 |---|---|---|---|---|
@@ -44,7 +77,7 @@ The compact Home groups place **OKO Formats** after Number (Thousands, Millions,
 | Table Formats | `Clean Table` (whole table reaches final cell; cell selection preserves others; idempotent), `Copy Format` (sniffs applied borders, fills, banding, padding, Total Row, and First Column via `WordOpenXmlTableSniffer`), `Paste Format` (applies last copied format in one `UndoRecord`; zero `.dotm` templates), dynamic `Table Presets` (apply, save to toolbar, manage), `Set Default` (globally or per host), plus one-shot `Cell Fill` and `Fill + Text` painters (style-inherited/XML + COM cell colour sniff, auto-paste on next cell click in one `UndoRecord`) | Active Word tables | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `WordIntegrationTests` |
 | Tools | `Convert` (splits around Word `Fields`, previews converted/skipped, single `UndoRecord`), `Date`, dynamic `Time (<zone>)`, `Format Pane`, `Inspect`, `Build info` | Active Word document | Implemented | `TableCleanupAndCurrencyTests` + `SafeRegressionTests` + `WordIntegrationTests` |
 
-## 4. PowerPoint (`OKO.PowerPoint`)
+### PowerPoint (`OKO.PowerPoint`)
 
 | Section | Controls / Options | Supported Contexts | Status | Test Coverage |
 |---|---|---|---|---|
@@ -55,7 +88,7 @@ The compact Home groups place **OKO Formats** after Number (Thousands, Millions,
 | Table Formats | `Clean Table` (explicit 1..Rows × 1..Cols iteration guarantees last cell is cleaned; single-cell preserves siblings; neighbouring tables untouched; idempotent), `Copy Format`, `Paste Format`, dynamic `Table Presets`, `Set Default` (shared cross-host with Word & Outlook; detects distinct Total Row & First Column), plus one-shot `Cell Fill` and `Fill + Text` painters (auto-paste on next clicked table cell; whole-table border click cancels cleanly) | Selected slide tables | Implemented | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `PowerPointIntegrationTests` |
 | Tools | `Date`, dynamic `Time (<zone>)`, `Format Pane`, `Inspect`, `Build info` | Active slide selection | Implemented | `SafeRegressionTests` + `PowerPointIntegrationTests` |
 
-## 5. Classic Outlook (`OKO.Outlook`)
+### Classic Outlook (`OKO.Outlook`)
 
 | Section | Controls / Options | Supported Contexts | Status | Test Coverage |
 |---|---|---|---|---|
@@ -73,12 +106,16 @@ The compact Home groups place **OKO Formats** after Number (Thousands, Millions,
 | Taskbar Badge | `Clear Taskbar Badge` (stateless on-demand `ITaskbarList3::SetOverlayIcon` reset for a stuck unread-mail taskbar overlay badge; zero background hooks, tray overrides, Outlook setting changes, or mailbox access; Outlook restores its badge normally when the next email arrives) | `Explorer` (`OKO` tab) | Implemented | `SafeRegressionTests` |
 | Current Time & About | `Date` (configured local zone), dynamic `Time (<zone>)` (configured local zone or UTC per Zulu), `UTC`, `Zulu (UTC)` (persisted and synchronized across Mail, Calendar, Appointment placements), `Build info` | All Classic Outlook Ribbons | Implemented | `TimeServiceTests` + `SafeRegressionTests` |
 
-## 6. Known Host / Environment Notes
+## 4. Per-User Desktop Installer (`OKOSetup.exe`)
+
+![OKO Per-User Desktop Installer](images/oko-setup-installer.png)
+
+## 5. Known Host / Environment Notes
 
 - **Test isolation:** Default integration tests use safe package/adapter fixtures. `-DirectOffice` uses unregistered objects and disposable Office documents, including standalone Word for Outlook formatting. `-LiveOffice` requires a separate disposable Windows account/VM with no installed suite, all Office hosts closed, and an offline Outlook profile. A different MAPI profile alone does not isolate HKCU. See [testing modes](TESTING.md).
 - **Excel native Undo after COM cell mutations:** Excel clears its native Undo stack when COM add-ins modify cell values/formulas (`Convert amounts to text…`, `Basis points…` rate conversion, `Embed Names`). OKO explicitly warns prior to mutation and writes recoverable backup records (`OKO_Convert_Backup`, `OKO_Bps_Recovery`, `OKO_Embedded_Backup`) in the active workbook.
 
-## Approved regression fixes
+## Approved Regression Fixes
 
 | Delta | Automated checks |
 |---|---|

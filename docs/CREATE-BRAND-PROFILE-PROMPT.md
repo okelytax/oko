@@ -34,15 +34,15 @@ Follow these rules strictly:
      - `negative`: Readable red for unfavourable variances / "Bad" status.
      - `ink`: Primary dark body text colour (near-black or dark charcoal).
      - `paper`: Page/light background colour (usually `#FFFFFF`).
-   - `swatchLabels`: Short 1-to-2-word Ribbon labels matching our brand colour names.
+   - `swatchLabels`: Short 1-to-2-word Ribbon labels matching my brand colour names.
    - `tableHeaderHex` & `tableHeaderTextHex`: Must achieve at least WCAG AA 4.5:1 contrast (e.g., `#FFFFFF` text on a dark `primary` table header).
    - `tableGridHex`: Subtle light grey/neutral for thin 0.5 pt inner table borders.
    - `modelColours` (Excel financial model styles): Keep `*Fill` colours very pale/soft pastels so dark text stays effortless to read on screen and in print, while `accent`, `positive`, `modelInput`, `modelLink`, `referenceLink`, `negativeInk`, `modelNeutral`, and `modelMuted` achieve WCAG AA ≥ 4.5:1 contrast on light fills/white (OKO also automatically darkens overly bright style text/borders to preserve accessibility).
 3. Typography, bullets, and Outlook Approval rules:
-   - `preferredFontFamily`: Our primary Windows/Office-safe corporate font for Classic Outlook draft formatting (if our brand uses a web-only font, pick the approved Microsoft Office fallback font such as Aptos, Calibri, Segoe UI, or Arial; Excel styles follow each workbook's own `Normal` font and size).
+   - `preferredFontFamily`: My primary Windows/Office-safe corporate font for Classic Outlook draft formatting (if my brand uses a web-only font, pick the approved Microsoft Office fallback font such as Aptos, Calibri, Segoe UI, or Arial; Excel styles follow each workbook's own `Normal` font and size).
    - `preferredBodyFontSizePt`: Whole number from 6 to 72 for Classic Outlook draft body text (typically 10 or 11).
    - `bulletPreset`: `marginToBulletCm` and `bulletToTextCm` (each between `0` and `5` cm, e.g. `0.0` and `0.35` or `0.50`).
-   - `approvalGreeting`: Short greeting matching our house style (e.g. `"Hi"` or `"Hello"`).
+   - `approvalGreeting`: Short greeting matching my house style (e.g. `"Hi"` or `"Hello"`).
    - `approvalColourHex`: Brand colour for the Outlook Approval header text.
    - `approvalBccPlaceholder`: MUST remain `"donotsend"` (safety guard that prevents accidental sending of review drafts).
 
@@ -106,7 +106,7 @@ Exact `profile.json` schema to output:
 ```
 
 OPTIONAL — Writing Guide Prompt Templates:
-If I attached a writing or tone-of-voice guide, also output three short plain-text files I can optionally save locally for Classic Outlook's Prompt Export commands (keeping each to 4–6 concise bullet points, matching our house spelling, tone, and clarity rules, with no confidential facts):
+If I attached a writing or tone-of-voice guide, also output three short plain-text files I can optionally save locally for Classic Outlook's Prompt Export commands (keeping each to 4–6 concise bullet points, matching my house spelling, tone, and clarity rules, with no confidential facts):
 - `Prompt_Email.txt` (drafting a reply to an incoming email)
 - `Prompt_Review_Draft.txt` (light-touch review suggestions without rewriting in full)
 - `Prompt_Change_Draft.txt` (revising a working draft into a polished replacement)

@@ -73,14 +73,14 @@ Using canonical filenames:
 Attach your organisation's writing/style guide to your workplace AI assistant and paste:
 
 ````text
-Please read our writing style guide and draft three separate Markdown (.md) prompt files for me to load into OKO for Classic Outlook:
+Please read my writing style guide and draft three separate Markdown (.md) prompt files for me to load into OKO for Classic Outlook:
 
 1. respond.md — Instructions for drafting a clear, accurate reply to an incoming email.
 2. review-draft.md — Instructions for giving a light-touch, numbered review of my working draft email without rewriting it in full.
 3. change-draft.md — Instructions for revising my working draft email into a polished replacement while preserving all facts, figures, dates, and links.
 
 Rules:
-- Match our house tone, spelling conventions, and brevity standards from the attached writing guide.
+- Match my house tone, spelling conventions, and brevity standards from the attached writing guide.
 - Do not include company secrets, personal contact details, or email signatures.
 - Do not include untrusted-source boundary markers (OKO appends those automatically).
 - Output each file cleanly so I can save it as a .md or .txt file and load it via Outlook → Load Prompts.

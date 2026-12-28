@@ -445,6 +445,7 @@ namespace OKO.Excel.Audit
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(6, 0, 6, 0),
+                UseMnemonic = false,
                 Font = _monoFont,
                 Text = "Hover over any cell to inspect; click any cell to jump directly in Excel."
             };
@@ -531,6 +532,7 @@ namespace OKO.Excel.Audit
                 Font = _boldFont,
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false,
                 Padding = new Padding(6, 0, 6, 0),
                 AutoEllipsis = true,
                 Text = "Click a sheet node or link arrow to inspect formulas"
@@ -612,20 +614,37 @@ namespace OKO.Excel.Audit
             _lvGraphLinks.EndUpdate();
         }
 
-        // ---- TAB 3: OPEN XML WORKBOOK COMPARE (Responsive anchors down to MinimumSize 860x560!) ----
+        // ---- TAB 3: OPEN XML WORKBOOK COMPARE (TableLayoutPanel: never collapses across TabPage resizes or DPI) ----
         private TabPage BuildCompareTab()
         {
             var tp = new TabPage("3. Compare Workbooks") { Padding = new Padding(6) };
 
-            var top = new Panel { Size = new Size(920, 104), Dock = DockStyle.Top };
+            var top = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 106,
+                ColumnCount = 6,
+                RowCount = 3,
+                Padding = new Padding(0, 2, 0, 4)
+            };
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 146f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130f));
+            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 33f));
+            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 33f));
+            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+
             // Row 1: Baseline file (supports drag-and-drop!)
-            var lblBase = new Label { Text = "Baseline (.xlsx/.xlsm):", Left = 6, Top = 10, Width = 140 };
-            _txtBaseFile = new TextBox { Left = 150, Top = 6, Width = 478, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AllowDrop = true };
+            var lblBase = new Label { Text = "Baseline (.xlsx/.xlsm):", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+            _txtBaseFile = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 6, 3), AllowDrop = true };
             AttachExcelFileDrop(_txtBaseFile);
-            var btnBrowseBase = new Button { Text = "Browse...", Left = 634, Top = 5, Width = 76, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnBrowseBase = new Button { Text = "Browse...", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
             btnBrowseBase.Click += (s, e) => PickWorkbookFile(_txtBaseFile);
 
-            var btnSwap = new Button { Text = "⇄ Swap", Left = 716, Top = 5, Width = 68, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnSwap = new Button { Text = "⇄ Swap", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
             btnSwap.Click += (s, e) =>
             {
                 string tmp = _txtBaseFile.Text;
@@ -634,7 +653,7 @@ namespace OKO.Excel.Audit
             };
             _toolTip.SetToolTip(btnSwap, "Swap the Baseline and Revised workbook paths.");
 
-            var btnRunCompare = new Button { Text = "Compare Files", Left = 790, Top = 5, Width = 122, Height = 56, Font = _boldFont, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnRunCompare = new Button { Text = "Compare Files", Dock = DockStyle.Fill, Margin = new Padding(4, 3, 2, 3), Font = _boldFont };
             btnRunCompare.Click += (s, e) =>
             {
                 if (string.IsNullOrWhiteSpace(_txtBaseFile.Text) || string.IsNullOrWhiteSpace(_txtRevFile.Text))
@@ -646,12 +665,12 @@ namespace OKO.Excel.Audit
             };
 
             // Row 2: Revised file (supports drag-and-drop!)
-            var lblRev = new Label { Text = "Revised (.xlsx/.xlsm):", Left = 6, Top = 40, Width = 140 };
-            _txtRevFile = new TextBox { Left = 150, Top = 36, Width = 478, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AllowDrop = true };
+            var lblRev = new Label { Text = "Revised (.xlsx/.xlsm):", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+            _txtRevFile = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 6, 3), AllowDrop = true };
             AttachExcelFileDrop(_txtRevFile);
-            var btnBrowseRev = new Button { Text = "Browse...", Left = 634, Top = 35, Width = 76, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnBrowseRev = new Button { Text = "Browse...", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
             btnBrowseRev.Click += (s, e) => PickWorkbookFile(_txtRevFile);
-            var btnUseActive = new Button { Text = "Active", Left = 716, Top = 35, Width = 68, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnUseActive = new Button { Text = "Active", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
             btnUseActive.Click += (s, e) =>
             {
                 string p = _commands.TryGetActiveWorkbookSavedPath();
@@ -663,25 +682,43 @@ namespace OKO.Excel.Audit
             // Row 3: Summary + Filter + Export Compare Book
             _lblCompareSummary = new Label
             {
-                Left = 6,
-                Top = 74,
-                Width = 540,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
                 Font = _boldFont,
                 AutoEllipsis = true,
+                UseMnemonic = false,
                 Text = "Offline Open XML diff — drag & drop or browse closed .xlsx/.xlsm files."
             };
-            var lblFilter = new Label { Text = "Show:", Left = 554, Top = 74, Width = 42, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            _cmbCompareFilter = new ComboBox { Left = 598, Top = 70, Width = 186, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var lblFilter = new Label { Text = "Show:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, Margin = new Padding(0, 0, 4, 0) };
+            _cmbCompareFilter = new ComboBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 3, 3), DropDownStyle = ComboBoxStyle.DropDownList };
             _cmbCompareFilter.Items.AddRange(new object[] { "All Differences", "Formula Changes", "Value Changes", "Added / Removed", "Structure, Names & Links" });
             _cmbCompareFilter.SelectedIndex = 0;
             _cmbCompareFilter.SelectedIndexChanged += (s, e) => RefreshCompareDiffsList();
 
-            _btnExportCompareTab = new Button { Text = "Export Report", Left = 790, Top = 69, Width = 122, Height = 26, Enabled = false, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            _btnExportCompareTab = new Button { Text = "Export Report", Dock = DockStyle.Fill, Margin = new Padding(4, 3, 2, 3), Enabled = false };
             _btnExportCompareTab.Click += (s, e) => { if (_lastDiff != null) _commands.ExportCompareReportWorkbook(_lastDiff); };
             _toolTip.SetToolTip(_btnExportCompareTab, "Export comparison summary, structure/name/link diffs, and cell diffs to a new Excel workbook.");
 
-            top.Controls.AddRange(new Control[] { lblBase, _txtBaseFile, btnBrowseBase, btnSwap, btnRunCompare, lblRev, _txtRevFile, btnBrowseRev, btnUseActive, _lblCompareSummary, lblFilter, _cmbCompareFilter, _btnExportCompareTab });
+            top.Controls.Add(lblBase, 0, 0);
+            top.Controls.Add(_txtBaseFile, 1, 0);
+            top.SetColumnSpan(_txtBaseFile, 2);
+            top.Controls.Add(btnBrowseBase, 3, 0);
+            top.Controls.Add(btnSwap, 4, 0);
+            top.Controls.Add(btnRunCompare, 5, 0);
+            top.SetRowSpan(btnRunCompare, 2);
+
+            top.Controls.Add(lblRev, 0, 1);
+            top.Controls.Add(_txtRevFile, 1, 1);
+            top.SetColumnSpan(_txtRevFile, 2);
+            top.Controls.Add(btnBrowseRev, 3, 1);
+            top.Controls.Add(btnUseActive, 4, 1);
+
+            top.Controls.Add(_lblCompareSummary, 0, 2);
+            top.SetColumnSpan(_lblCompareSummary, 2);
+            top.Controls.Add(lblFilter, 2, 2);
+            top.Controls.Add(_cmbCompareFilter, 3, 2);
+            top.SetColumnSpan(_cmbCompareFilter, 2);
+            top.Controls.Add(_btnExportCompareTab, 5, 2);
 
             var split = new SplitContainer();
             ((System.ComponentModel.ISupportInitialize)split).BeginInit();

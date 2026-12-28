@@ -89,12 +89,13 @@ namespace OKO.Setup
             };
             _lblExcelAuditHint = new Label
             {
-                Text = "Optional (off by default): risk checks, formula maps, dependency graph, tracer & compare.",
+                Text = "Optional (off by default): risk checks, maps, graph, tracer & compare.",
                 Left = 193,
                 Top = 211,
                 Width = 425,
                 Height = 18,
                 ForeColor = Color.DimGray,
+                UseMnemonic = false,
                 AutoEllipsis = true
             };
             _chkHosts.ItemCheck += (s, e) =>

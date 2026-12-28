@@ -645,6 +645,7 @@ namespace OKO.Excel.Audit
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 Font = _boldFont,
                 TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false,
                 Padding = new Padding(4, 0, 4, 0),
                 AutoEllipsis = true,
                 Text = "Select any cell in Excel and click 'Trace Active Cell'."

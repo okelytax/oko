@@ -1,21 +1,74 @@
 # OKO
 
-**OKO** is a free, open-source Windows formatting and productivity add-in suite for **Microsoft Excel**, **Microsoft Word**, **Microsoft PowerPoint**, and **Classic Microsoft Outlook**.
+I built **OKO** as a free, open-source Windows formatting and productivity add-in suite for **Microsoft Excel**, **Microsoft Word**, **Microsoft PowerPoint**, and **Classic Microsoft Outlook**.
 
 It runs **100% locally on your Windows PC**, needs **no administrator rights**, makes **no internet or telemetry calls**, and adds one clean **OKO** tab to each desktop Office app (plus an optional dedicated **OKO XL** spreadsheet-checking & visualisation tab in Excel).
 
 ---
 
+## Visual Tour
+
+### Excel — `OKO XL` Audit, Visualisation, Tracing & Compare (Optional Tab)
+
+`OKO XL` is off by default (tick **Enable Excel audit & visualisation** during install or toggle **OKO > Tools > Advanced > Show OKO XL tab** anytime). It is strictly read-only on your open model and pairs a **native dockable Excel Side Pane** for side-by-side editing with a **wide Visualise & Compare window** for diagrams and diffs:
+
+![Excel OKO XL Ribbon, Hybrid Two-Surface Architecture, and Right-Click Cell Context Menu](docs/images/toolbar-excel-oko-xl.png)
+
+#### 1. Native Dockable Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
+Docks beside your worksheet so you can double-click any risk, upstream/downstream formula node, or pre-share hygiene warning (very-hidden sheets, broken `#REF!` names, external links, hidden rows, comments) and jump straight to the cell while editing:
+
+![OKO XL Dockable Side Pane showing Risks & Sheet Matrix, Multi-Level Precedent Tracer, and Pre-Share Hygiene](docs/images/oko-xl-side-pane-trio.png)
+
+#### 2. Interactive 2D Formula Map
+Instantly spot copied row/column consistency (`>`, `v`, `+`), hardcodes (`C`), cross-sheet links (`L`), formula errors (`E`), and broken-pattern anomalies (`!`) across an entire sheet — or export a standalone 1:1 colour-coded Excel Map Book:
+
+![OKO XL Interactive 2D Formula Map highlighting an inconsistent formula anomaly in P&L!E6](docs/images/oko-xl-formula-map.png)
+
+#### 3. Workbook Dependency Graph & 100%-Offline HTML5/SVG Export
+Visualise `Input → Calculation → Output` worksheet flows, external workbooks, isolated/very-hidden sheets, and red risk badges — click any arrow inside Excel to drill down into every linking formula, or export a self-contained offline HTML5/SVG map with drag, zoom, search, and SVG/PNG download:
+
+![OKO XL Offline Interactive HTML5/SVG Dependency Map with sheet summary and risk badges](docs/images/oko-xl-html-graph.png)
+
+<details>
+<summary>View Desktop Interactive Dependency Graph with Formula Drill-Down</summary>
+
+![OKO XL Desktop Dependency Graph with Revenue to P&L formula link drill-down](docs/images/oko-xl-dependency-graph.png)
+
+</details>
+
+#### 4. Offline Open XML Workbook Compare
+Compare any two saved `.xlsx` / `.xlsm` files offline with automatic row/column insert & delete shift alignment, formula/value/name/link diffs, and `vbaProject.bin` SHA-256 macro checks:
+
+![OKO XL Open XML Workbook Compare showing row-insert alignment, defined-name additions, and formula/value diffs](docs/images/oko-xl-compare.png)
+
+---
+
+### Excel — `Home` Shortcuts & Dedicated `OKO` Tab
+
+Fast accounting/finance number formatting (`k`/`m`/`b`/`bn`/`t`, `%`, `()`, DR/CR, arrows, bps), silent `Ctrl+1` number formats or `__*` styles, WCAG-checked model styles, one-shot `Cell Fill` / `Fill + Text` painters, 5-step sign-anchored conditional formats, and a 29-entry `LAMBDA` library:
+
+![Excel Home OKO Shortcuts and Dedicated OKO Tab](docs/images/toolbar-excel-oko.png)
+
+### Word, PowerPoint & Classic Outlook — `OKO` Ribbons
+
+Unified bullet ruler and cell/shape margins, cross-host template-free Table Formats (`Copy Format`, `Paste Format`, saved toolbar `Table Presets`, `Set Default`) and single-cell `Cell Fill` / `Fill + Text` painters, plus Classic Outlook draft formatting, safe `Approval` & `Safe Reply All` (`donotsend` Bcc guard), detached `.msg` AI prompt exports, and on-demand `Clear Taskbar Badge`:
+
+![Word, PowerPoint, and Classic Outlook OKO Toolbars](docs/images/toolbar-word-ppt-outlook.png)
+
+> Want the full control-by-control visual breakdown? See **[Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)**.
+
+---
+
 ## What It Does
 
-- **Excel (`OKO` + `OKO XL` tabs)** — One-click accounting/finance number formats (scaled `k`/`m`/`b`/`bn`/`t`, percentage, currency, parentheses, DR/CR, movement arrows, basis points), **Finance Silent** (registers **49** custom finance number formats including `b`/`bn` into `Ctrl+1 → Custom` with zero Cell Styles or palette changes) or **Finance Styles** (26 `__*` number-only styles), **Insert model styles** (live-swatch colour-source chooser to overwrite `Page Layout → Colors`, adopt the workbook's existing theme colours, or apply OKO colours to styles only; overwrites Excel's 15 overlapping built-in model styles with automatic restore backup, adds 27 `_` styles, and migrates legacy `A_*` styles), reversible **Apply/Restore Brand on Built-in Styles**, one-shot **Cell Paint** (`Cell Fill` and `Fill + Text` auto-painters that sniff effective `DisplayFormat` fill/No-Fill/text colours and apply automatically on the next clicked cell), 5-step sign-anchored native conditional formats, **Paste reference & link to comment** (pastes the last copied OKO sheet/cell reference + clickable SharePoint/OneDrive or local `file:///` range link straight into the active cell's modern Threaded Comment or reply from right-click menus, `OKO XL`, or `OKO > Tools > Advanced`), a 29-entry `LAMBDA` formula library (5 constants + 24 functions), and the optional dedicated **`OKO XL`** tab (off by default — opt in during install in `OKOSetup.exe` or toggle anytime under `OKO > Tools > Advanced > Show OKO XL tab`) combining a **native dockable Excel Side Pane** (for side-by-side **Workbook Risk & Formula Checking**, **Multi-Level Cross-Sheet Precedent/Dependent Tracing**, and **Pre-Share Hygiene Audits** while editing) with a **wide Visualise & Compare window** for **Visual Sheet Formula Maps** (interactive 2D canvas + 1:1 Formula Map Workbook export), **Workbook Dependency Visualisation** (interactive Input/Calculation/Output graph + 100%-offline HTML5/SVG export), and **Offline Open XML Workbook Compare** (automatic row/column insert & delete alignment + `vbaProject.bin` SHA-256 hash diff on saved `.xlsx`/`.xlsm` files). *(Australian Tax Review & case-law regex templates live in the companion `okely-tax-review` project.)*
+- **Excel (`OKO` + `OKO XL` tabs)** — One-click accounting/finance number formats (scaled `k`/`m`/`b`/`bn`/`t`, percentage, currency, parentheses, DR/CR, movement arrows, basis points), **Finance Silent** (registers **49** custom finance number formats including `b`/`bn` into `Ctrl+1 → Custom` with zero Cell Styles or palette changes) or **Finance Styles** (26 `__*` number-only styles), **Insert model styles** (live-swatch colour-source chooser to overwrite `Page Layout → Colors`, adopt the workbook's existing theme colours, or apply OKO colours to styles only; overwrites Excel's 15 overlapping built-in model styles with automatic restore backup, adds 27 `_` styles, and migrates legacy `A_*` styles), reversible **Apply/Restore Brand on Built-in Styles**, one-shot **Cell Paint** (`Cell Fill` and `Fill + Text` auto-painters that sniff effective `DisplayFormat` fill/No-Fill/text colours and apply automatically on the next clicked cell), 5-step sign-anchored native conditional formats, **Paste reference & link to comment** (pastes the last copied OKO sheet/cell reference + clickable SharePoint/OneDrive or local `file:///` range link straight into the active cell's modern Threaded Comment or reply from right-click menus, `OKO XL`, or `OKO > Tools > Advanced`), a 29-entry `LAMBDA` formula library (5 constants + 24 functions), and the optional dedicated **`OKO XL`** tab (off by default — opt in during install in `OKOSetup.exe` or toggle anytime under `OKO > Tools > Advanced > Show OKO XL tab`) combining a **native dockable Excel Side Pane** (for side-by-side **Workbook Risk & Formula Checking**, **Multi-Level Cross-Sheet Precedent/Dependent Tracing**, and **Pre-Share Hygiene Audits** while editing) with a **wide Visualise & Compare window** for **Visual Sheet Formula Maps** (interactive 2D canvas + 1:1 Formula Map Workbook export), **Workbook Dependency Visualisation** (interactive Input/Calculation/Output graph + 100%-offline HTML5/SVG export), and **Offline Open XML Workbook Compare** (automatic row/column insert & delete alignment + `vbaProject.bin` SHA-256 hash diff on saved `.xlsx`/`.xlsm` files). *(My Australian Tax Review & case-law regex templates live in my separate companion `okely-tax-review` project.)*
 - **Word** — Unified **Paragraph & Alignment**, clean bullet spacing (`Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`, `Profile default`), table and text-box cell margins, table cleanup (preserving lists), field-safe currency amount conversion (e.g. `$1,250,000` → `$1.3m`), **Format Pane**, dynamic `Time (<zone>)`, **template-free Table Formats** (`Copy Format`, `Paste Format`, saved toolbar **Table Presets**, and **Set Default** globally or per program), and one-shot single-cell **Cell Fill** / **Fill + Text** painters (sniffing effective style-inherited or direct cell fill/text colours and pasting onto only the next table cell you click).
 - **PowerPoint** — Shape and table cell margins, unified bullet ruler positioning (`Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`), alignment cycling, table cleanup, **Format Pane**, dynamic `Time (<zone>)`, **template-free Table Formats** (`Copy Format`, `Paste Format`, saved toolbar **Table Presets**, and **Set Default**, shared with Word and Outlook; plus confirmed slide-thumbnail bulk formatting for margins, bullets, alignment, colours, and table cleanup), and one-shot single-cell **Cell Fill** / **Fill + Text** painters.
 - **Classic Outlook** — Draft formatting (`Paste & Format`, `Paste Overwrite` / *Paste & Format (Overwrite)* to replace selected text or paste at the cursor, and `Format Selection` with executive or custom default table styling and single-step Undo), shared **template-free Table Formats** (`Copy Format`, `Paste Format`, live **Table Presets** menu, and **Set Default** for All programs or individual apps) plus one-shot single-cell **Cell Fill** / **Fill + Text** painters (Compose `Table Tools` and Explorer inline `Table & Padding`), safe **Approval** draft preparation and one-click **Safe Reply All** in Reading and Explorer windows (both attach a `donotsend` Bcc safety guard and never auto-send), detached `.msg` **Prompt Exports** (`Respond`, `Review draft`, `Change draft`) with in-Outlook `.txt`/`.md` **Load Prompts** and untrusted-source boundaries, **Save Email** with ISO timestamps and standard Windows folder picking (including OneDrive navigation), `UTC` / `Zulu (UTC)` / local **Copy Details**, and an on-demand **Clear Taskbar Badge** button (`OKO` tab — clears a stuck unread-mail overlay badge on the Outlook taskbar button without background hooks, tray overrides, Office setting changes, or marking any email as read).
 
 ---
 
-## Excel Home shortcuts and style ordering
+## Excel Home Shortcuts and Style Ordering
 
 The compact **Home > OKO Formats** group (right after Number) provides a 3×3 grid of Thousands, Millions, Unscaled, Decimals, Negatives, **Percent** (`0.00%` → `0%` → `0.0%`), Zeros, Alignment, and More (with Billions, Trillions, Currency, and ISO Date available in **Home > OKO Formats > More** and directly on the **OKO** tab; moving to another cell automatically resets click toggles and refreshes dynamic button labels). On your first **OKO Formats** click in a fresh workbook (OKO Formats buttons stay enabled rather than greying out), OKO prompts you once to choose between **Number Formats Only (Ctrl+1)** (registers 49 custom finance formats silently, zero Cell Styles, untouched palette), **Finance Styles (`__*`)**, or **Format Selection Only** — with an optional *"Remember my choice for future workbooks"* checkbox (resettable anytime under **OKO > Model Styles > Finance Formats**). When a brand profile is loaded, **Profile Colours** (`Text`, `Fill`, `Swatches`) sits directly after **Styles**, and **Home > OKO Tools** (`Flags`, `Colour Scale`, `Clear All`, `Add Names`, `Finance Styles`, `Finance Silent`, `Prepare and Save`, `Gridlines`, `Inspect`) appears at the right of the Home tab.
 
@@ -25,6 +78,8 @@ The **OKO** tab uses Office's default appended position. It does not overwrite a
 
 See [Microsoft's tab-position specification](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-customui/141f881c-a5a4-473f-9449-55d3d36579ed) and [Excel's alphabetical style collection](https://learn.microsoft.com/en-us/office/vba/api/excel.style).
 
+---
+
 ## Easy Install (No Technical Knowledge Required)
 
 You do **not** need Git, Visual Studio, PowerShell, or administrator rights to install OKO.
@@ -32,12 +87,15 @@ You do **not** need Git, Visual Studio, PowerShell, or administrator rights to i
 ### 1. Download the Installer
 Go to the **[Releases](https://github.com/okelytax/oko/releases)** page on GitHub and download **`OKOSetup.exe`** from the latest release.
 
-> **Using a work laptop?** Because `OKOSetup.exe` is an unsigned open-source installer, Windows SmartScreen or your IT endpoint policy may warn or block it. If SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway** (or ask your IT team to review the source code and `SHA256SUMS.txt` first; never bypass corporate security policies).
+> **Using a work laptop?** Because `OKOSetup.exe` is an unsigned open-source installer, Windows SmartScreen or your IT endpoint policy may warn or block it. If SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway** (or ask your IT team to review my source code and `SHA256SUMS.txt` first; never bypass corporate security policies).
 
 ### 2. Close Microsoft Office
 Close all open windows of **Excel**, **Word**, **PowerPoint**, and **Classic Outlook**.
 
 ### 3. Run the Installer
+
+![OKO Per-User Desktop Installer showing desktop app selection, optional OKO XL audit toggle, and automatic time zone setting](docs/images/oko-setup-installer.png)
+
 1. Double-click **`OKOSetup.exe`**.
 2. Leave the default install folder and host checkboxes as they are (or untick any Office app you do not want).
 3. *(Optional)* Tick **Enable Excel audit & visualisation (OKO XL tab)** if you want Excel risk checks, formula maps, dependency graphs, tracing, hygiene, and workbook comparison enabled right away (**off by default**; you can also toggle it anytime inside Excel under **OKO > Tools > Advanced > Show OKO XL tab**).
@@ -56,7 +114,7 @@ By default, OKO uses a clean **Neutral** colour palette and hides Brand Colour b
 
 Want OKO to match your organisation's brand palette, fonts, bullet spacing, and writing style?
 
-1. Open our ready-to-use **[Work AI / LLM Brand Profile Prompt](docs/CREATE-BRAND-PROFILE-PROMPT.md)**.
+1. Open my ready-to-use **[Work AI / LLM Brand Profile Prompt](docs/CREATE-BRAND-PROFILE-PROMPT.md)**.
 2. Copy the prompt into your **work AI assistant** (ChatGPT Enterprise, Copilot, Claude, or Gemini) and attach your brand guidelines, writing guide, or company website.
 3. Save the generated JSON as **`profile.json`**.
 4. Open **`OKOSetup.exe`**, click **Import Brand Profile (.json)...**, pick your `profile.json`, and restart Office!
@@ -75,7 +133,7 @@ Classic Outlook's **Respond**, **Review draft**, and **Change draft** buttons ex
 2. Click **Load .txt / .md...** next to **Respond**, **Review draft**, or **Change draft** and choose your prompt file.
 3. Click **Reset** at any time to fall back to the built-in default prompt.
 
-Loaded files are copied locally into `%LOCALAPPDATA%\OKO\Prompts\` (surviving updates and never uploaded anywhere). See the full **[Custom Outlook AI Prompts Guide](docs/OUTLOOK-CUSTOM-PROMPTS.md)** for formatting tips and a ready-to-paste Work AI prompt to generate all three files from your writing guide.
+Loaded files are copied locally into `%LOCALAPPDATA%\OKO\Prompts\` (surviving updates and never uploaded anywhere). See my full **[Custom Outlook AI Prompts Guide](docs/OUTLOOK-CUSTOM-PROMPTS.md)** for formatting tips and a ready-to-paste Work AI prompt to generate all three files from your writing guide.
 
 ---
 
@@ -100,14 +158,14 @@ Uninstalling removes only OKO's own files and per-user (`HKCU`) registrations; y
 ## Privacy, License, AI Disclosure & Credits
 
 - **License:** Released under the **[MIT License](LICENSE)**.
-- **AI / Open-Source Transparency:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for full disclosure of LLM/AI assistance during development, confirmation of **zero third-party runtime dependencies**, credited Microsoft/ECMA/W3C specifications, and our clean-room IP boundary.
+- **AI / Open-Source Transparency:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for full disclosure of LLM/AI assistance during my development of OKO, confirmation of **zero third-party runtime dependencies**, credited Microsoft/ECMA/W3C specifications, and my clean-room IP boundary.
 - **Local-only & Safe by Design:** Zero network calls, zero telemetry, zero automatic email sending (`donotsend` Bcc guard on Approval and Safe Reply All drafts, fail-closed Outbox/submitted-message protection), and zero macro-enabled templates (`.xlam`/`.dotm`/`.ppam`).
 
 ---
 
 ## For Developers & IT Administrators
 
-OKO is built as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure Office-independent core library (`OKO.Core`) and a single-file transactional installer (`OKOSetup.exe`).
+I built OKO as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure Office-independent core library (`OKO.Core`) and a single-file transactional installer (`OKOSetup.exe`).
 
 ### Build, Test, and Audit from Source
 
@@ -131,9 +189,11 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 .\dist\OKOSetup.exe --validate                           # Read-only pre-flight (zero file/registry writes)
 .\dist\OKOSetup.exe --install                            # Per-user HKCU install into %LOCALAPPDATA%\OKO\bin
 .\dist\OKOSetup.exe --install --hosts excel,outlook      # Limit install to selected desktop Office hosts
+.\dist\OKOSetup.exe --install --enable-excel-audit       # Opt in to the Excel OKO XL audit tab on install (off by default)
+.\dist\OKOSetup.exe --disable-excel-audit                # Hide the Excel OKO XL audit tab
 .\dist\OKOSetup.exe --install --timezone system          # Follow Windows system time zone (or pass a Windows TZ ID)
 .\dist\OKOSetup.exe --timezone "AUS Eastern Standard Time" --timezone-label "Sydney"
-.\dist\OKOSetup.exe --status                             # Show registered hosts, active Brand Profile, and time zone
+.\dist\OKOSetup.exe --status                             # Show registered hosts, OKO XL state, Brand Profile, and time zone
 .\dist\OKOSetup.exe --import-profile profile.json        # Validate & import a brand profile JSON/INI
 .\dist\OKOSetup.exe --remove-profile                     # Remove local profile.json
 .\dist\OKOSetup.exe --uninstall [--purge-settings]       # Clean removal of OKO files and HKCU keys only
