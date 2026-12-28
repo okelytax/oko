@@ -69,29 +69,6 @@ namespace OKO.Excel.Audit
             _ctpFactory = factory;
         }
 
-        public void RefreshUiTheme(bool useModernUi)
-        {
-            try
-            {
-                if (_workbench != null && !_workbench.IsDisposed)
-                {
-                    _workbench.ApplyUiTheme(useModernUi);
-                }
-                if (_fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed)
-                {
-                    _fallbackSidePaneForm.ApplyUiTheme(useModernUi);
-                }
-                foreach (var entry in _nativeSidePanes.Values)
-                {
-                    if (entry.Control != null && !entry.Control.IsDisposed)
-                    {
-                        entry.Control.ApplyUiTheme(useModernUi);
-                    }
-                }
-            }
-            catch { }
-        }
-
         public void MarkWorkbookDirty()
         {
             _isBundleDirty = true;
@@ -816,7 +793,6 @@ namespace OKO.Excel.Audit
                             if (host != null)
                             {
                                 host.AttachCommands(this);
-                                host.ApplyUiTheme(_ctrl.UseModernUi);
                                 host.SelectTab(targetTab);
                                 try { pane.DockPositionRestrict = (int)MsoCTPDockPositionRestrict.NoHorizontal; } catch { }
                                 try { pane.DockPosition = (int)MsoCTPDockPosition.Right; } catch { }

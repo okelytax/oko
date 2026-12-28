@@ -3,7 +3,6 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using OKO.ComInterop;
-using OKO.ComInterop.Ribbon;
 
 namespace OKO.PowerPoint
 {
@@ -108,8 +107,7 @@ namespace OKO.PowerPoint
 
         public string GetCustomUI(string RibbonID)
         {
-            string rawXml = ComHelper.ReadEmbeddedResource(typeof(PowerPointAddIn).Assembly, "PowerPointRibbon.xml");
-            return RibbonUiModeHelper.ApplyUiMode(rawXml, Controller.UseModernUi);
+            return ComHelper.ReadEmbeddedResource(typeof(PowerPointAddIn).Assembly, "PowerPointRibbon.xml");
         }
 
         // ---- Automation entry points (gated to isolated test sessions only) ----
@@ -124,7 +122,6 @@ namespace OKO.PowerPoint
 
         // ---- Ribbon Callbacks ----
         public void OnRibbonLoad(IRibbonUI ribbon) => Controller.OnRibbonLoad(ribbon);
-        public object GetRibbonImage(IRibbonControl control) => Controller.GetRibbonImage(control?.Id, control?.Tag);
         public void OnMarginAction(IRibbonControl control) => Controller.ExecuteMarginAction(control.Tag);
         public void OnBulletAction(IRibbonControl control) => Controller.ExecuteBulletAction(control.Tag);
         public void OnAlignAction(IRibbonControl control) => Controller.ExecuteAlignOrSpacingAction(control.Tag);

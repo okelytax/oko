@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
-using OKO.ComInterop.Ribbon;
 using OKO.Core;
 
 namespace OKO.PowerPoint
@@ -43,8 +42,6 @@ namespace OKO.PowerPoint
             _settingsStore = new SettingsStore();
             _settings = _settingsStore.Load();
             _profile = _settingsStore.LoadActiveProfile(_settings);
-            UiPrompts.ActiveModernUi = _settings.UseModernUi;
-            UiPrompts.ActiveHostAccent = OfficeHostAccent.PowerPoint;
             _tablePresets = new TablePresetStore(Path.GetDirectoryName(_settingsStore.SettingsFilePath));
             _commands = new PowerPointTableAndBulletCommands(this);
         }
@@ -58,20 +55,6 @@ namespace OKO.PowerPoint
         public bool ColorTextMode => _colorText;
         public bool ColorFillMode => _colorFill;
         public bool HasBrandProfile => _profile.HasBrandProfile;
-        public bool UseModernUi => _settings.UseModernUi;
-
-        public void SetUseModernUi(bool enabled)
-        {
-            _settings.UseModernUi = enabled;
-            _settingsStore.Save(_settings);
-            UiPrompts.ActiveModernUi = enabled;
-            InvalidateRibbon();
-        }
-
-        public object GetRibbonImage(string controlId, string controlTag)
-        {
-            return FluentRibbonIconRenderer.RenderControlPictureDisp(OfficeHostAccent.PowerPoint, controlId, controlTag, _profile);
-        }
 
         public string GetProfileGroupLabel()
         {
@@ -787,12 +770,8 @@ namespace OKO.PowerPoint
                     _commands.InspectSelection();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowBuildInfoDialog(
-                        "OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Microsoft PowerPoint (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"),
-                        _settingsStore,
-                        OfficeHostAccent.PowerPoint,
-                        SetUseModernUi);
+                    UiPrompts.ShowInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Microsoft PowerPoint (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
                     break;
             }
         }
@@ -809,7 +788,7 @@ namespace OKO.PowerPoint
         public string GetApplyDefaultTableSupertip() =>
             $"Apply PowerPoint's active default table format ({_tablePresets.GetDefaultPresetName(TableHostKind.PowerPoint)}) in one click. Use Set Default to sniff a selected table or pick another preset.";
         public string GetTablePresetsMenuXml(string idPrefix) =>
-            WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.PowerPoint, "OnTablePresetAction", idPrefix, includeCopyPaste: false, useModernUi: UseModernUi);
+            WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.PowerPoint, "OnTablePresetAction", idPrefix);
 
         public string InvokeCommandForAutomation(string commandId, string arg)
         {

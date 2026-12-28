@@ -5,7 +5,6 @@ using System.Security;
 using System.Text;
 using OKO.Core;
 using OKO.Core.Outlook;
-using OKO.ComInterop.Ribbon;
 
 namespace OKO.ComInterop
 {
@@ -1069,8 +1068,7 @@ namespace OKO.ComInterop
             TableHostKind host,
             string onActionCallback,
             string idPrefix,
-            bool includeCopyPaste = false,
-            bool useModernUi = false)
+            bool includeCopyPaste = false)
         {
             TablePresetLibrary lib = store != null ? store.LoadLibrary() : new TablePresetLibrary();
             string defaultId = lib.GetDefaultId(host);
@@ -1137,7 +1135,7 @@ namespace OKO.ComInterop
                 EscapeXmlAttr(onActionCallback, 128));
 
             sb.Append("</menu>");
-            return RibbonUiModeHelper.ApplyUiMode(sb.ToString(), useModernUi);
+            return sb.ToString();
         }
 
         private static string EscapeRibbonLabel(string label)

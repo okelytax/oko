@@ -15,7 +15,6 @@ namespace OKO.Core
         public bool ExcelQuoteSheetNameInReference { get; set; } = true;
         public string ExcelFinanceFormatMode { get; set; } = string.Empty;
         public bool ExcelShowOkoXlTab { get; set; } = false;
-        public bool UseModernUi { get; set; } = true;
         public string ExcelAuditAllowedConstants { get; set; } = "0,1,-1,2,10,12,100,365,365.25,366";
         public int ExcelAuditMaxNestedIfDepth { get; set; } = 3;
         public int ExcelAuditMaxFormulaLength { get; set; } = 250;

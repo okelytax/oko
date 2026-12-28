@@ -5,7 +5,6 @@ using System.Linq;
 using System.Text;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
-using OKO.ComInterop.Ribbon;
 using OKO.Core;
 using OKO.Core.Excel;
 using OKO.Core.Excel.Audit;
@@ -66,8 +65,6 @@ namespace OKO.Excel
             _settingsStore = new SettingsStore();
             _settings = _settingsStore.Load();
             _profile = _settingsStore.LoadActiveProfile(_settings);
-            UiPrompts.ActiveModernUi = _settings.UseModernUi;
-            UiPrompts.ActiveHostAccent = OfficeHostAccent.Excel;
 
             _formatCommands = new ExcelFormatCommands(this);
             _styleCommands = new ExcelStyleCommands(this);
@@ -87,7 +84,6 @@ namespace OKO.Excel
         public bool ReplaceAllSheets => _settings.ExcelReplaceAllSheets;
         public bool QuoteSheetNameInReference => _settings.ExcelQuoteSheetNameInReference;
         public bool ShowOkoXlTab => _settings.ExcelShowOkoXlTab;
-        public bool UseModernUi => _settings.UseModernUi;
         public FinanceFormatSetupMode FinanceFormatPreference => FinanceStyleCatalog.ParseSetupMode(_settings.ExcelFinanceFormatMode);
         public bool HasRememberedFinanceFormatPreference => FinanceFormatPreference != FinanceFormatSetupMode.Ask;
         public bool HasValidProfileQuickStyles => _profile.HasValidExcelQuickStyles;
@@ -1438,12 +1434,8 @@ namespace OKO.Excel
                     PasteRefToComment();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowBuildInfoDialog(
-                        "OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Microsoft Excel (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"),
-                        _settingsStore,
-                        OfficeHostAccent.Excel,
-                        enabled => SetUseModernUi(enabled, notifyRestart: false));
+                    UiPrompts.ShowInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Microsoft Excel (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
                     break;
             }
         }
@@ -2263,26 +2255,6 @@ namespace OKO.Excel
             InvalidateRibbon();
         }
 
-        public void SetUseModernUi(bool enabled, bool notifyRestart = true)
-        {
-            _settings.UseModernUi = enabled;
-            _settingsStore.Save(_settings);
-            UiPrompts.ActiveModernUi = enabled;
-            _auditCommands?.RefreshUiTheme(enabled);
-            InvalidateRibbon();
-            if (notifyRestart)
-            {
-                string modeName = enabled ? "Modern UI (Fluent icons & themed dialogs)" : "Classic Office UI";
-                UiPrompts.ShowInfo("OKO - UI Appearance",
-                    $"Switched to {modeName}.\n\nOKO dialogs and OKO XL panes updated immediately. Restart Excel for Ribbon icons to switch.");
-            }
-        }
-
-        public object GetRibbonImage(string controlId, string controlTag)
-        {
-            return FluentRibbonIconRenderer.RenderControlPictureDisp(OfficeHostAccent.Excel, controlId, controlTag, _profile);
-        }
-
         public WorkbookAuditOptions BuildAuditOptions(AuditScanScope scope, string activeSheetName)
         {
             return WorkbookAuditOptions.FromSettings(_settings, scope, activeSheetName);
@@ -2364,9 +2336,6 @@ namespace OKO.Excel
                         return "OK";
                     case "SetShowOkoXlTab":
                         SetShowOkoXlTab(bool.Parse(arg));
-                        return "OK";
-                    case "SetUseModernUi":
-                        SetUseModernUi(bool.Parse(arg), notifyRestart: false);
                         return "OK";
                     case "PasteRefToComment":
                         PasteRefToComment();

@@ -2,7 +2,7 @@
 
 I built **OKO** as a free, open-source Windows formatting and productivity add-in suite for **Microsoft Excel**, **Microsoft Word**, **Microsoft PowerPoint**, and **Classic Microsoft Outlook**.
 
-It runs **100% locally on your Windows PC**, needs **no administrator rights**, makes **no internet or telemetry calls**, ships with a clean **Modern UI** (custom host-accented Fluent Duotone Ribbon icons, live Brand Swatch & Excel Model Role mini-cell previews, and Office Light/Dark theme-matched dialogs — with an instant Classic Office UI fallback toggle), and adds one clean **OKO** tab to each desktop Office app (plus an optional dedicated **OKO XL** spreadsheet-checking & visualisation tab in Excel).
+It runs **100% locally on your Windows PC**, needs **no administrator rights**, makes **no internet or telemetry calls**, and adds one clean **OKO** tab to each desktop Office app (plus an optional dedicated **OKO XL** spreadsheet-checking & visualisation tab in Excel).
 
 ---
 
@@ -107,15 +107,14 @@ Close all open windows of **Excel**, **Word**, **PowerPoint**, and **Classic Out
 
 ### 3. Run the Installer
 
-![OKO Per-User Desktop Installer showing desktop app selection, optional OKO XL audit toggle, Modern UI option, and automatic time zone setting](docs/images/oko-setup-installer.png)
+![OKO Per-User Desktop Installer showing desktop app selection, optional OKO XL audit toggle, and automatic time zone setting](docs/images/oko-setup-installer.png)
 
 1. Double-click **`OKOSetup.exe`**.
 2. Leave the default install folder and host checkboxes as they are (or untick any Office app you do not want).
 3. *(Optional)* Tick **Enable Excel audit & visualisation (OKO XL tab)** if you want Excel risk checks, formula maps, dependency graphs, tracing, hygiene, and workbook comparison enabled right away (**off by default**; you can also toggle it anytime inside Excel under **OKO > Tools > Advanced > Show OKO XL tab**).
-4. Under **UI appearance**, leave **Modern UI (custom Fluent Ribbon icons & themed dialogs)** checked (on by default; auto-adapts to your Office Light/Dark theme), or uncheck it to use **Classic Office UI** (you can also switch anytime from **Build info** in any Office app, or in Excel under **OKO > Tools > Advanced > Modern UI**).
-5. Under **Time zone**, leave **`Follow Windows system time zone (Automatic)`** selected (or pick a pinned Windows time zone and optional short display label for timestamps and Outlook Copy Details).
-6. Click **Install** (if upgrading from a prior installation, `OKOSetup.exe` automatically cleans up prior per-user registrations to prevent duplicate Ribbons and migrates your existing profile, settings, and custom prompts).
-7. Wait for `[OK] Mutation journal committed cleanly.` in the log box, then close the installer.
+4. Under **Time zone**, leave **`Follow Windows system time zone (Automatic)`** selected (or pick a pinned Windows time zone and optional short display label for timestamps and Outlook Copy Details).
+5. Click **Install** (if upgrading from a prior installation, `OKOSetup.exe` automatically cleans up prior per-user registrations to prevent duplicate Ribbons and migrates your existing profile, settings, and custom prompts).
+6. Wait for `[OK] Mutation journal committed cleanly.` in the log box, then close the installer.
 
 ### 4. Reopen Office
 Open Excel, Word, PowerPoint, or Classic Outlook. You will see the new **OKO** tab on the Ribbon!
@@ -205,9 +204,6 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 .\dist\OKOSetup.exe --install --hosts excel,outlook      # Limit install to selected desktop Office hosts
 .\dist\OKOSetup.exe --install --enable-excel-audit       # Opt in to the Excel OKO XL audit tab on install (off by default)
 .\dist\OKOSetup.exe --disable-excel-audit                # Hide the Excel OKO XL audit tab
-.\dist\OKOSetup.exe --modern-ui                          # Enable Modern UI (Fluent Ribbon icons & themed dialogs; default)
-.\dist\OKOSetup.exe --classic-ui                         # Switch to Classic Office UI (native Office icons & standard dialogs)
-.\dist\OKOSetup.exe --ui modern                          # Explicitly set UI mode ('modern' or 'classic')
 .\dist\OKOSetup.exe --install --timezone system          # Follow Windows system time zone (or pass a Windows TZ ID)
 .\dist\OKOSetup.exe --timezone "AUS Eastern Standard Time" --timezone-label "Sydney"
 .\dist\OKOSetup.exe --status                             # Show registered hosts, OKO XL state, Brand Profile, and time zone

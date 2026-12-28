@@ -274,7 +274,7 @@ namespace OKO.ComInterop.Dialogs
                 });
                 form.AcceptButton = btnSave;
                 form.CancelButton = btnCancel;
-                UiPrompts.EndDialogLayout(form, new Size(628, 550), ModernWinFormsTheme.FromTableHost(currentHost));
+                UiPrompts.EndDialogLayout(form, new Size(628, 550));
                 if (owner != null) form.ShowDialog(owner);
                 else form.ShowDialog();
                 return result;
@@ -707,7 +707,7 @@ namespace OKO.ComInterop.Dialogs
                 });
                 form.AcceptButton = btnApply;
                 form.CancelButton = btnCancel;
-                UiPrompts.EndDialogLayout(form, new Size(628, btnApply.Bottom + 14), ModernWinFormsTheme.FromTableHost(currentHost));
+                UiPrompts.EndDialogLayout(form, new Size(628, btnApply.Bottom + 14));
                 if (owner != null) form.ShowDialog(owner);
                 else form.ShowDialog();
                 return result;
@@ -884,7 +884,7 @@ namespace OKO.ComInterop.Dialogs
                 form.Controls.AddRange(new Control[] { list, txtDetails, lblDefaults, btnEdit, btnDefault, btnDelete, btnImport, btnExport, btnClose });
                 form.AcceptButton = btnClose;
                 form.CancelButton = btnClose;
-                UiPrompts.EndDialogLayout(form, new Size(648, 402), ModernWinFormsTheme.FromTableHost(currentHost));
+                UiPrompts.EndDialogLayout(form, new Size(648, 402));
                 form.ShowDialog();
             }
         }

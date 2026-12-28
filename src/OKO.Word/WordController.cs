@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
-using OKO.ComInterop.Ribbon;
 using OKO.Core;
 
 namespace OKO.Word
@@ -38,8 +37,6 @@ namespace OKO.Word
             _settingsStore = new SettingsStore();
             _settings = _settingsStore.Load();
             _profile = _settingsStore.LoadActiveProfile(_settings);
-            UiPrompts.ActiveModernUi = _settings.UseModernUi;
-            UiPrompts.ActiveHostAccent = OfficeHostAccent.Word;
             _tablePresets = new TablePresetStore(Path.GetDirectoryName(_settingsStore.SettingsFilePath));
             _tableAndBullet = new WordTableAndBulletCommands(this);
         }
@@ -52,20 +49,6 @@ namespace OKO.Word
         public string GetTimeButtonLabel() => $"Time ({ActiveTimeZoneLabel})";
         public bool HasValidBulletPreset => _profile.HasValidBulletPreset;
         public bool HasBrandProfile => _profile.HasBrandProfile;
-        public bool UseModernUi => _settings.UseModernUi;
-
-        public void SetUseModernUi(bool enabled)
-        {
-            _settings.UseModernUi = enabled;
-            _settingsStore.Save(_settings);
-            UiPrompts.ActiveModernUi = enabled;
-            InvalidateRibbon();
-        }
-
-        public object GetRibbonImage(string controlId, string controlTag)
-        {
-            return FluentRibbonIconRenderer.RenderControlPictureDisp(OfficeHostAccent.Word, controlId, controlTag, _profile);
-        }
 
         public string GetProfileGroupLabel()
         {
@@ -560,12 +543,8 @@ namespace OKO.Word
                     _tableAndBullet.InspectSelection();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowBuildInfoDialog(
-                        "OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Microsoft Word (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"),
-                        _settingsStore,
-                        OfficeHostAccent.Word,
-                        SetUseModernUi);
+                    UiPrompts.ShowInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Microsoft Word (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
                     break;
             }
         }
@@ -867,7 +846,7 @@ namespace OKO.Word
         public string GetApplyDefaultTableSupertip() =>
             $"Apply Word's active default table format ({_tablePresets.GetDefaultPresetName(TableHostKind.Word)}) in one click. Use Set Default to sniff a selected table or pick another preset.";
         public string GetTablePresetsMenuXml(string idPrefix) =>
-            WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.Word, "OnTablePresetAction", idPrefix, includeCopyPaste: false, useModernUi: UseModernUi);
+            WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.Word, "OnTablePresetAction", idPrefix);
 
         // ---- Automation bridge for desktop integration tests ----
 

@@ -34,7 +34,6 @@
     <Compile Include="CellColorPainterTests.cs" />
     <Compile Include="ApprovedFixTests.cs" />
     <Compile Include="ExcelAuditCoreTests.cs" />
-    <Compile Include="ModernUiTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>
