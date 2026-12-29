@@ -55,7 +55,7 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 
 ![OKO XL Offline Interactive HTML5/SVG Dependency Map](images/oko-xl-html-graph.png)
 
-### Offline Open XML Workbook Compare (`.xlsx` / `.xlsm`)
+### Workbook Compare (`.xlsx` / `.xlsm` vs Active Excel, or Two Files)
 ![OKO XL Open XML Workbook Compare with automatic row-insert shift alignment](images/oko-xl-compare.png)
 
 | Group | Controls & Capabilities | Surface | Status | Test Coverage |
@@ -63,7 +63,7 @@ I designed **`OKO XL`** to stay strictly read-only on your active model and opt-
 | **Check & Audit** | `Scan Workbook`, `Scan Active Sheet`, `Pre-Share Hygiene` (very-hidden/hidden sheets, hidden rows/columns, comments/notes, external links, unused/broken defined names, bloated UsedRange, merged cells), `Circular Refs` (Tarjan SCC + BFS shortest-cycle extraction) | Dockable Excel Side Pane (`OKO.ExcelTaskPaneHost`, per workbook window) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Visualise** | `Formula Map` (colour-coded 2D canvas for Unique, Across, Down, Both, Constants, Links, Errors, Anomalies + hover inspect & click-to-jump), `Dependency Graph` (interactive Input/Calculation/Output layered DAG + arrow/node drill-down), `Export HTML Graph` (100%-offline CSP-hardened HTML5/SVG viewer with pan/zoom/drag/search/SVG/PNG), `Export Map Book` (new unsaved 1:1 coordinate Excel workbook + Legend) | Wide Visualise & Compare window / Browser / New unsaved workbook | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Trace** | `Trace Precedents`, `Trace Dependents` (multi-level cross-sheet & Defined Name expansion tree with `[Circular]` markers, configurable depth, auto-retrace, and double-click jump that never unhides hidden sheets) | Dockable Excel Side Pane (`Tracer` tab) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
-| **Compare** | `Compare Workbooks` (offline Open XML `.xlsx`/`.xlsm` diff with LCS row/column insert & delete shift alignment, drag-and-drop, Swap, Active shortcut, formula/value/structure/name/link diffs, `vbaProject.bin` SHA-256 macro hash check, and Excel Report export) | Wide Visualise & Compare window (`3. Compare Workbooks`) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+| **Compare** | `Compare Workbooks` (compare a browsed or dragged `.xlsx`/`.xlsm` file directly against the currently open live Excel workbook — including unsaved edits, `Book1`, and OneDrive/SharePoint cloud files — or compare any two closed files offline, with LCS row/column insert & delete shift alignment, `⇄ Swap`, `Active` shortcut, formula/value/structure/name/link diffs, `vbaProject.bin` SHA-256 macro hash check on saved files, and Excel Report export) | Wide Visualise & Compare window (`3. Compare Workbooks`) | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Comments & Reports** | `Ref to Comment` (pastes cached OKO sheet/cell reference + clickable SharePoint/OneDrive or local `file:///` link into Threaded Comments), `Export Audit Book` (Quality Matrix, Bundled Risks, Hygiene Checklist, Dependencies), `OKO XL Settings` (allowed constants, nested-IF/length thresholds, numeric tolerance), `Audit Side Pane` toggle | Active cell Threaded Comment / New unsaved workbook / Side Pane | Implemented | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 
 ## 3. Word (`OKO.Word` — Application-Level COM Add-in, No `.dotm`)

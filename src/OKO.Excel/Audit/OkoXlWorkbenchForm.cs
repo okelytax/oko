@@ -226,11 +226,22 @@ namespace OKO.Excel.Audit
             PopulateDependencyGraphTab(bundle);
         }
 
-        public void SetDefaultCompareRevisedPath(string path)
+        public void SyncDefaultCompareActiveWorkbook(string activeDisplay)
         {
-            if (!string.IsNullOrWhiteSpace(path) && string.IsNullOrWhiteSpace(_txtRevFile.Text))
+            if (IsDisposed || _txtBaseFile == null || _txtRevFile == null) return;
+            if (ExcelAuditCommands.IsActiveWorkbookCompareInput(_txtBaseFile.Text))
             {
-                _txtRevFile.Text = path;
+                if (!string.IsNullOrEmpty(activeDisplay)) _txtBaseFile.Text = activeDisplay;
+                return;
+            }
+            if (ExcelAuditCommands.IsActiveWorkbookCompareInput(_txtRevFile.Text))
+            {
+                if (!string.IsNullOrEmpty(activeDisplay)) _txtRevFile.Text = activeDisplay;
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(_txtRevFile.Text) && !string.IsNullOrEmpty(activeDisplay))
+            {
+                _txtRevFile.Text = activeDisplay;
             }
         }
 
@@ -276,6 +287,9 @@ namespace OKO.Excel.Audit
         private void UpdateCompareSummaryBanner()
         {
             if (_lastDiff == null || _lblCompareSummary == null) return;
+            string modeNote = (_lastDiff.BaselineIsLiveSession || _lastDiff.RevisedIsLiveSession)
+                ? "Live Excel vs File  |  "
+                : string.Empty;
             string truncNote = _lastDiff.CellDiffsTruncated
                 ? $"  |  (First {_lastDiff.CellDiffs.Count:N0} of {_lastDiff.UncappedCellDiffCount:N0})"
                 : string.Empty;
@@ -284,15 +298,19 @@ namespace OKO.Excel.Audit
                 : $"  |  Filtered to '{_compareSheetFilter}' (double-click sheet again to clear)";
             if (_lastDiff.TotalDifferences == 0)
             {
-                _lblCompareSummary.Text = $"Workbooks are identical within tolerance (0 differences)   |   VBA: {_lastDiff.VbaStatus}{sheetNote}";
+                _lblCompareSummary.Text = $"{modeNote}Workbooks are identical within tolerance (0 differences)   |   VBA: {_lastDiff.VbaStatus}{sheetNote}";
                 _lblCompareSummary.ForeColor = Color.FromArgb(0x16, 0x65, 0x34);
             }
             else
             {
                 _lblCompareSummary.Text =
-                    $"Diffs: {_lastDiff.TotalDifferences:N0}  |  VBA: {_lastDiff.VbaStatus}  |  Structure: {_lastDiff.StructuralDiffs.Count}  |  Names: {_lastDiff.DefinedNameDiffs.Count}  |  Links: {_lastDiff.ExternalLinkDiffs.Count}{truncNote}{sheetNote}";
+                    $"{modeNote}Diffs: {_lastDiff.TotalDifferences:N0}  |  VBA: {_lastDiff.VbaStatus}  |  Structure: {_lastDiff.StructuralDiffs.Count}  |  Names: {_lastDiff.DefinedNameDiffs.Count}  |  Links: {_lastDiff.ExternalLinkDiffs.Count}{truncNote}{sheetNote}";
                 _lblCompareSummary.ForeColor = Color.FromArgb(0x99, 0x1B, 0x1B);
             }
+            string tip = _lastDiff.Warnings != null && _lastDiff.Warnings.Count > 0
+                ? _lblCompareSummary.Text + Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, _lastDiff.Warnings)
+                : _lblCompareSummary.Text;
+            _toolTip.SetToolTip(_lblCompareSummary, tip);
         }
 
         private void JumpToBundleCell(string sheetName, string rangeAddress)
@@ -306,23 +324,61 @@ namespace OKO.Excel.Audit
 
         private void BuildLayout()
         {
-            // Top bar (explicit design width BEFORE adding Right-anchored controls so anchors map cleanly at every width!)
-            var topBar = new Panel { Size = new Size(1080, 46), Dock = DockStyle.Top, BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9), Padding = new Padding(10, 8, 10, 8) };
-            var lblScope = new Label { Text = "Scope:", Left = 10, Top = 14, Width = 44, AutoSize = false };
-            _cmbScope = new ComboBox { Left = 56, Top = 10, Width = 126, DropDownStyle = ComboBoxStyle.DropDownList };
+            // DPI-safe AutoSize TableLayoutPanel top bar (warnings column collapses to 0px when hidden — zero overlap at any width or DPI!)
+            var topBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 8,
+                RowCount = 1,
+                BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
+                Padding = new Padding(8, 6, 8, 6)
+            };
+            for (int c = 0; c < 7; c++) topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            topBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var lblScope = new Label { Text = "Scope:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(2, 0, 4, 0) };
+            int scopeWidth = Math.Max(126, TextRenderer.MeasureText("Whole Workbook", _baseFont).Width + SystemInformation.VerticalScrollBarWidth + 16);
+            _cmbScope = new ComboBox { Width = scopeWidth, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left, Margin = new Padding(0, 1, 6, 1) };
             _cmbScope.Items.AddRange(new object[] { "Whole Workbook", "Active Sheet" });
             _cmbScope.SelectedIndex = 0;
             _toolTip.SetToolTip(_cmbScope, "Choose whether Rescan inspects the whole workbook or only the active worksheet.");
 
-            _btnRescan = new Button { Text = "Rescan", Left = 188, Top = 9, Width = 72, Height = 27 };
+            _btnRescan = new Button
+            {
+                Text = "Rescan",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 6, 0),
+                Anchor = AnchorStyles.Left
+            };
             _btnRescan.Click += (s, e) => _commands.RescanIntoHybridUi(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
             _toolTip.SetToolTip(_btnRescan, "Re-read the active workbook and refresh both the Visualise window and Audit Side Pane (F5).");
 
-            var btnSidePane = new Button { Text = "Audit Side Pane", Left = 266, Top = 9, Width = 112, Height = 27 };
+            var btnSidePane = new Button
+            {
+                Text = "Audit Side Pane",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 6, 0),
+                Anchor = AnchorStyles.Left
+            };
             btnSidePane.Click += (s, e) => _commands.ShowSidePane(OkoXlSideTabKind.Risks);
             _toolTip.SetToolTip(btnSidePane, "Open the dockable Audit Side Pane (Risks, Tracer & Pre-Share Hygiene) beside your Excel sheet.");
 
-            var btnExportMenu = new Button { Text = "Export ▼", Left = 384, Top = 9, Width = 84, Height = 27 };
+            var btnExportMenu = new Button
+            {
+                Text = "Export ▼",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 6, 0),
+                Anchor = AnchorStyles.Left
+            };
             _exportCtx = new ContextMenuStrip();
             _mnuExportAudit = _exportCtx.Items.Add("Export Audit Report Workbook (.xlsx)", null, (s, e) => _commands.ExportAuditReportWorkbook());
             _mnuExportMap = _exportCtx.Items.Add("Export 1:1 Formula Map Workbook (.xlsx)", null, (s, e) => _commands.ExportFormulaMapWorkbook());
@@ -340,21 +396,28 @@ namespace OKO.Excel.Audit
             btnExportMenu.Click += (s, e) => _exportCtx.Show(btnExportMenu, new Point(0, btnExportMenu.Height));
             _toolTip.SetToolTip(btnExportMenu, "Export findings, 1:1 formula maps, offline HTML graph, or comparison diffs into a new unsaved file.");
 
-            var btnSettings = new Button { Text = "Settings...", Left = 474, Top = 9, Width = 78, Height = 27 };
+            var btnSettings = new Button
+            {
+                Text = "Settings...",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 6, 0),
+                Anchor = AnchorStyles.Left
+            };
             btnSettings.Click += (s, e) => _commands.ShowSettingsDialog(this);
             _toolTip.SetToolTip(btnSettings, "Configure allowed formula constants, nested-IF/length limits, and compare tolerance.");
 
             _lblWarningsBadge = new Label
             {
                 Text = string.Empty,
-                Left = 560,
-                Top = 14,
-                Width = 114,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
                 ForeColor = Color.FromArgb(0xB4, 0x53, 0x09),
                 Font = _boldFont,
                 Visible = false,
                 Cursor = Cursors.Help,
-                AutoEllipsis = true
+                Margin = new Padding(4, 0, 6, 0)
             };
             _lblWarningsBadge.Click += (s, e) =>
             {
@@ -367,17 +430,22 @@ namespace OKO.Excel.Audit
             _lblStatusBadge = new Label
             {
                 Text = "Ready — click Rescan (F5) to inspect the active workbook.",
-                Left = 678,
-                Top = 14,
-                Width = 390,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleRight,
                 Font = _boldFont,
                 ForeColor = Color.FromArgb(0x1E, 0x3A, 0x5F),
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                Margin = new Padding(6, 0, 2, 0)
             };
 
-            topBar.Controls.AddRange(new Control[] { lblScope, _cmbScope, _btnRescan, btnSidePane, btnExportMenu, btnSettings, _lblWarningsBadge, _lblStatusBadge });
+            topBar.Controls.Add(lblScope, 0, 0);
+            topBar.Controls.Add(_cmbScope, 1, 0);
+            topBar.Controls.Add(_btnRescan, 2, 0);
+            topBar.Controls.Add(btnSidePane, 3, 0);
+            topBar.Controls.Add(btnExportMenu, 4, 0);
+            topBar.Controls.Add(btnSettings, 5, 0);
+            topBar.Controls.Add(_lblWarningsBadge, 6, 0);
+            topBar.Controls.Add(_lblStatusBadge, 7, 0);
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
             _tabs.TabPages.Add(BuildFormulaMapTab());
@@ -393,40 +461,91 @@ namespace OKO.Excel.Audit
         {
             var tp = new TabPage("1. Formula Map") { Padding = new Padding(6) };
 
-            var bar = new Panel { Size = new Size(1060, 68), Dock = DockStyle.Top };
-            var lblSh = new Label { Text = "Worksheet:", Left = 4, Top = 10, Width = 70 };
-            _cmbMapSheet = new ComboBox { Left = 76, Top = 6, Width = 176, DropDownStyle = ComboBoxStyle.DropDownList };
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
+                Padding = new Padding(0, 2, 0, 4)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var controlsRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 6,
+                RowCount = 1,
+                Margin = new Padding(0, 0, 0, 4),
+                Padding = Padding.Empty
+            };
+            for (int c = 0; c < 5; c++) controlsRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            controlsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            controlsRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var lblSh = new Label { Text = "Worksheet:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(2, 0, 4, 0) };
+            int sheetWidth = Math.Max(176, TextRenderer.MeasureText("Worksheet_Name_01", _baseFont).Width + SystemInformation.VerticalScrollBarWidth + 16);
+            _cmbMapSheet = new ComboBox { Width = sheetWidth, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left, Margin = new Padding(0, 2, 10, 2) };
             _cmbMapSheet.SelectedIndexChanged += (s, e) => RefreshSelectedFormulaMap();
 
-            var lblZoom = new Label { Text = "Zoom:", Left = 260, Top = 10, Width = 42 };
-            _trkMapZoom = new TrackBar { Left = 304, Top = 4, Width = 112, Minimum = 8, Maximum = 26, Value = 16, TickStyle = TickStyle.None, AutoSize = false, Height = 26 };
+            var lblZoom = new Label { Text = "Zoom:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 4, 0) };
+            _trkMapZoom = new TrackBar
+            {
+                Width = 112,
+                Height = Math.Max(28, _baseFont.Height + 12),
+                Minimum = 8,
+                Maximum = 26,
+                Value = 16,
+                TickStyle = TickStyle.None,
+                AutoSize = false,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 1, 10, 1)
+            };
             _trkMapZoom.ValueChanged += (s, e) => _mapCanvas.SetCellSize(_trkMapZoom.Value);
             _toolTip.SetToolTip(_trkMapZoom, "Zoom cell size (8 px overview to 26 px detailed codes).");
 
-            var btnExportMap = new Button { Text = "Export 1:1 Map Book", Left = 424, Top = 5, Width = 148, Height = 26 };
+            var btnExportMap = new Button
+            {
+                Text = "Export 1:1 Map Book",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 10, 0),
+                Anchor = AnchorStyles.Left
+            };
             btnExportMap.Click += (s, e) => _commands.ExportFormulaMapWorkbook();
             _toolTip.SetToolTip(btnExportMap, "Export a brand-new unsaved workbook with 1:1 coordinate formula maps and colour Legend.");
 
             _lblMapStats = new Label
             {
-                Left = 580,
-                Top = 10,
-                Width = 474,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
                 Text = "Select a sheet to view its formula pattern map.",
                 ForeColor = Color.FromArgb(0x33, 0x41, 0x55),
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                Margin = new Padding(2, 0, 2, 0)
             };
+
+            controlsRow.Controls.Add(lblSh, 0, 0);
+            controlsRow.Controls.Add(_cmbMapSheet, 1, 0);
+            controlsRow.Controls.Add(lblZoom, 2, 0);
+            controlsRow.Controls.Add(_trkMapZoom, 3, 0);
+            controlsRow.Controls.Add(btnExportMap, 4, 0);
+            controlsRow.Controls.Add(_lblMapStats, 5, 0);
 
             var legendStrip = new FormulaMapLegendStrip
             {
-                Left = 4,
-                Top = 37,
-                Width = 1050,
-                Height = 26,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                Dock = DockStyle.Fill,
+                Margin = new Padding(2, 0, 2, 0)
             };
-            bar.Controls.AddRange(new Control[] { lblSh, _cmbMapSheet, lblZoom, _trkMapZoom, btnExportMap, _lblMapStats, legendStrip });
+
+            bar.Controls.Add(controlsRow, 0, 0);
+            bar.Controls.Add(legendStrip, 0, 1);
 
             _mapCanvas = new FormulaMapCanvas { Dock = DockStyle.Fill };
             _mapCanvas.CellHovered += (sh, addr, cell, kind) =>
@@ -441,7 +560,7 @@ namespace OKO.Excel.Audit
             _lblMapHover = new Label
             {
                 Dock = DockStyle.Bottom,
-                Height = 26,
+                Height = Math.Max(26, _monoFont.Height + 10),
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(6, 0, 6, 0),
@@ -481,26 +600,56 @@ namespace OKO.Excel.Audit
         {
             var tp = new TabPage("2. Dependency Graph") { Padding = new Padding(6) };
 
-            var bar = new Panel { Size = new Size(1060, 38), Dock = DockStyle.Top };
-            var btnHtml = new Button { Text = "Open Offline HTML/SVG...", Left = 4, Top = 5, Width = 176, Height = 26 };
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3,
+                RowCount = 1,
+                Padding = new Padding(0, 2, 0, 6)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var btnHtml = new Button
+            {
+                Text = "Open Offline HTML/SVG...",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 6, 0),
+                Anchor = AnchorStyles.Left
+            };
             btnHtml.Click += (s, e) => _commands.ExportAndOpenHtmlDependencyGraph();
             _toolTip.SetToolTip(btnHtml, "Open a 100%-offline interactive HTML/SVG map in your browser with node dragging and SVG/PNG download.");
 
-            var btnReset = new Button { Text = "Fit to Screen", Left = 186, Top = 5, Width = 92, Height = 26 };
+            var btnReset = new Button
+            {
+                Text = "Fit to Screen",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 0, 10, 0),
+                Anchor = AnchorStyles.Left
+            };
             btnReset.Click += (s, e) => _graphCanvas.FitToViewport();
             _toolTip.SetToolTip(btnReset, "Re-centre and fit all sheet nodes into the canvas.");
 
             var lblHint = new Label
             {
-                Left = 286,
-                Top = 10,
-                Width = 768,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
                 Text = "Green=Input · Blue=Calc · Navy=Output · Amber=External · Red=Cycle  |  Drag pan · Scroll zoom · Click node/arrow · Double-click sheet to jump",
                 ForeColor = Color.FromArgb(0x47, 0x55, 0x69),
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                Margin = Padding.Empty
             };
-            bar.Controls.AddRange(new Control[] { btnHtml, btnReset, lblHint });
+            bar.Controls.Add(btnHtml, 0, 0);
+            bar.Controls.Add(btnReset, 1, 0);
+            bar.Controls.Add(lblHint, 2, 0);
 
             var split = new SplitContainer();
             ((System.ComponentModel.ISupportInitialize)split).BeginInit();
@@ -528,7 +677,7 @@ namespace OKO.Excel.Audit
             _lblGraphSelection = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 28,
+                Height = Math.Max(28, _boldFont.Height + 12),
                 Font = _boldFont,
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 TextAlign = ContentAlignment.MiddleLeft,
@@ -614,7 +763,7 @@ namespace OKO.Excel.Audit
             _lvGraphLinks.EndUpdate();
         }
 
-        // ---- TAB 3: OPEN XML WORKBOOK COMPARE (TableLayoutPanel: never collapses across TabPage resizes or DPI) ----
+        // ---- TAB 3: WORKBOOK COMPARE (AutoSize TableLayoutPanel: zero DPI clipping; supports File vs Active Open Excel OR two files!) ----
         private TabPage BuildCompareTab()
         {
             var tp = new TabPage("3. Compare Workbooks") { Padding = new Padding(6) };
@@ -622,62 +771,111 @@ namespace OKO.Excel.Audit
             var top = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
-                Height = 106,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 6,
                 RowCount = 3,
-                Padding = new Padding(0, 2, 0, 4)
+                Padding = new Padding(0, 2, 0, 6)
             };
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 146f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96f));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96f));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130f));
-            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 33f));
-            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 33f));
-            top.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            // Row 1: Baseline file (supports drag-and-drop!)
-            var lblBase = new Label { Text = "Baseline (.xlsx/.xlsm):", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-            _txtBaseFile = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 6, 3), AllowDrop = true };
+            // Row 1: Baseline file (supports drag-and-drop or Swap with Active Excel!)
+            var lblBase = new Label { Text = "Baseline (.xlsx/.xlsm):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(2, 4, 6, 4) };
+            _txtBaseFile = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, 4, 6, 4), AllowDrop = true };
             AttachExcelFileDrop(_txtBaseFile);
-            var btnBrowseBase = new Button { Text = "Browse...", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
+            var btnBrowseBase = new Button
+            {
+                Text = "Browse...",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8, 2, 8, 2),
+                Margin = new Padding(2, 2, 2, 2)
+            };
             btnBrowseBase.Click += (s, e) => PickWorkbookFile(_txtBaseFile);
 
-            var btnSwap = new Button { Text = "⇄ Swap", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
+            var btnSwap = new Button
+            {
+                Text = "⇄ Swap",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8, 2, 8, 2),
+                Margin = new Padding(2, 2, 2, 2)
+            };
             btnSwap.Click += (s, e) =>
             {
                 string tmp = _txtBaseFile.Text;
                 _txtBaseFile.Text = _txtRevFile.Text;
                 _txtRevFile.Text = tmp;
             };
-            _toolTip.SetToolTip(btnSwap, "Swap the Baseline and Revised workbook paths.");
+            _toolTip.SetToolTip(btnSwap, "Swap Baseline and Revised (also swaps Active Excel between Baseline and Revised).");
 
-            var btnRunCompare = new Button { Text = "Compare Files", Dock = DockStyle.Fill, Margin = new Padding(4, 3, 2, 3), Font = _boldFont };
+            var btnRunCompare = new Button
+            {
+                Text = "Compare",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12, 4, 12, 4),
+                Margin = new Padding(4, 2, 2, 2),
+                Font = _boldFont
+            };
             btnRunCompare.Click += (s, e) =>
             {
-                if (string.IsNullOrWhiteSpace(_txtBaseFile.Text) || string.IsNullOrWhiteSpace(_txtRevFile.Text))
+                string bText = (_txtBaseFile.Text ?? string.Empty).Trim();
+                string rText = (_txtRevFile.Text ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(bText) || string.IsNullOrWhiteSpace(rText))
                 {
-                    UiPrompts.ShowWarning("OKO XL - Compare", "Select both a Baseline file and a Revised .xlsx/.xlsm file first.");
+                    UiPrompts.ShowWarning("OKO XL - Compare", "Select a .xlsx/.xlsm file to compare against the active Excel workbook, or select two saved files.");
                     return;
                 }
-                _commands.CompareOpenXmlFilesIntoWorkbench(_txtBaseFile.Text.Trim(), _txtRevFile.Text.Trim());
+                if (ExcelAuditCommands.IsActiveWorkbookCompareInput(bText) && ExcelAuditCommands.IsActiveWorkbookCompareInput(rText))
+                {
+                    UiPrompts.ShowWarning("OKO XL - Compare", "Select a saved .xlsx or .xlsm file on one side to compare against the active Excel workbook.");
+                    return;
+                }
+                _commands.CompareOpenXmlFilesIntoWorkbench(bText, rText);
             };
 
-            // Row 2: Revised file (supports drag-and-drop!)
-            var lblRev = new Label { Text = "Revised (.xlsx/.xlsm):", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
-            _txtRevFile = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 6, 3), AllowDrop = true };
+            // Row 2: Revised file or Active Open Excel Workbook (live!)
+            var lblRev = new Label { Text = "Revised (.xlsx/.xlsm):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(2, 4, 6, 4) };
+            _txtRevFile = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, 4, 6, 4), AllowDrop = true };
             AttachExcelFileDrop(_txtRevFile);
-            var btnBrowseRev = new Button { Text = "Browse...", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
+            var btnBrowseRev = new Button
+            {
+                Text = "Browse...",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8, 2, 8, 2),
+                Margin = new Padding(2, 2, 2, 2)
+            };
             btnBrowseRev.Click += (s, e) => PickWorkbookFile(_txtRevFile);
-            var btnUseActive = new Button { Text = "Active", Dock = DockStyle.Fill, Margin = new Padding(3, 3, 3, 3) };
+            var btnUseActive = new Button
+            {
+                Text = "Active",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8, 2, 8, 2),
+                Margin = new Padding(2, 2, 2, 2)
+            };
             btnUseActive.Click += (s, e) =>
             {
-                string p = _commands.TryGetActiveWorkbookSavedPath();
-                if (!string.IsNullOrEmpty(p)) _txtRevFile.Text = p;
-                else UiPrompts.ShowWarning("OKO XL - Compare", "Active workbook is not saved locally as an .xlsx or .xlsm file.");
+                string activeDisp = _commands.FormatActiveWorkbookCompareDisplay();
+                if (!string.IsNullOrEmpty(activeDisp)) _txtRevFile.Text = activeDisp;
+                else UiPrompts.ShowWarning("OKO XL - Compare", "No workbook is currently open in Excel.");
             };
-            _toolTip.SetToolTip(btnUseActive, "Use the currently active saved Excel workbook as the Revised file.");
+            _toolTip.SetToolTip(btnUseActive, "Compare against the currently open Excel workbook live (includes unsaved edits, Book1, and OneDrive/SharePoint files).");
 
             // Row 3: Summary + Filter + Export Compare Book
             _lblCompareSummary = new Label
@@ -687,15 +885,32 @@ namespace OKO.Excel.Audit
                 Font = _boldFont,
                 AutoEllipsis = true,
                 UseMnemonic = false,
-                Text = "Offline Open XML diff — drag & drop or browse closed .xlsx/.xlsm files."
+                Margin = new Padding(2, 4, 6, 2),
+                Text = "Browse or drag & drop a .xlsx/.xlsm file to compare against the active Excel workbook, or compare any two files."
             };
-            var lblFilter = new Label { Text = "Show:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, Margin = new Padding(0, 0, 4, 0) };
-            _cmbCompareFilter = new ComboBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 3, 3), DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblFilter = new Label { Text = "Show:", AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(4, 4, 4, 2) };
+            int filterWidth = Math.Max(175, TextRenderer.MeasureText("Structure, Names & Links", _baseFont).Width + SystemInformation.VerticalScrollBarWidth + 16);
+            _cmbCompareFilter = new ComboBox
+            {
+                Dock = DockStyle.Fill,
+                MinimumSize = new Size(filterWidth, 0),
+                Margin = new Padding(2, 4, 2, 2),
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
             _cmbCompareFilter.Items.AddRange(new object[] { "All Differences", "Formula Changes", "Value Changes", "Added / Removed", "Structure, Names & Links" });
             _cmbCompareFilter.SelectedIndex = 0;
             _cmbCompareFilter.SelectedIndexChanged += (s, e) => RefreshCompareDiffsList();
 
-            _btnExportCompareTab = new Button { Text = "Export Report", Dock = DockStyle.Fill, Margin = new Padding(4, 3, 2, 3), Enabled = false };
+            _btnExportCompareTab = new Button
+            {
+                Text = "Export Report",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(8, 2, 8, 2),
+                Margin = new Padding(4, 2, 2, 2),
+                Enabled = false
+            };
             _btnExportCompareTab.Click += (s, e) => { if (_lastDiff != null) _commands.ExportCompareReportWorkbook(_lastDiff); };
             _toolTip.SetToolTip(_btnExportCompareTab, "Export comparison summary, structure/name/link diffs, and cell diffs to a new Excel workbook.");
 
@@ -782,7 +997,11 @@ namespace OKO.Excel.Audit
                 bool revIsTarget = !string.IsNullOrEmpty(d.RevisedAddress) && !d.RevisedAddress.StartsWith("(", StringComparison.Ordinal);
                 string addr = revIsTarget ? d.RevisedAddress : d.BaselineAddress;
                 string targetPath = revIsTarget ? _lastDiff?.RevisedPath : _lastDiff?.BaselinePath;
-                string targetName = string.IsNullOrEmpty(targetPath) ? null : Path.GetFileName(targetPath);
+                string targetName = revIsTarget ? _lastDiff?.RevisedWorkbookName : _lastDiff?.BaselineWorkbookName;
+                if (string.IsNullOrEmpty(targetName))
+                {
+                    targetName = ExcelAuditCommands.SafeExtractWorkbookName(targetPath);
+                }
                 _commands.JumpToCell(d.SheetName, addr, targetPath, targetName);
             }
         }
@@ -873,7 +1092,9 @@ namespace OKO.Excel.Audit
             {
                 ofd.Title = "Select Excel Workbook (.xlsx or .xlsm)";
                 ofd.Filter = "Excel Workbooks (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|All Files (*.*)|*.*";
-                if (!string.IsNullOrWhiteSpace(target.Text) && File.Exists(target.Text))
+                if (!ExcelAuditCommands.IsActiveWorkbookCompareInput(target.Text) &&
+                    !string.IsNullOrWhiteSpace(target.Text) &&
+                    File.Exists(target.Text))
                 {
                     ofd.InitialDirectory = Path.GetDirectoryName(target.Text);
                 }
@@ -945,7 +1166,8 @@ namespace OKO.Excel.Audit
 
     /// <summary>
     /// Colour-swatched chip legend for the 2D Formula Map showing each pastel cell colour next to its
-    /// single-character code and plain-English label (cached GDI+ handles, cleanly disposed).
+    /// single-character code and plain-English label. Scales chip sizes with DPI font height and wraps
+    /// cleanly onto a second row on narrow windows so legend items never clip or overlap.
     /// </summary>
     internal sealed class FormulaMapLegendStrip : Control
     {
@@ -966,8 +1188,10 @@ namespace OKO.Excel.Audit
         private readonly SolidBrush _textBrush = new SolidBrush(Color.FromArgb(0x33, 0x41, 0x55));
         private readonly SolidBrush _codeBrush = new SolidBrush(Color.FromArgb(0x0F, 0x17, 0x2A));
         private readonly Pen _chipBorder = new Pen(Color.FromArgb(0x94, 0xA3, 0xB8));
-        private readonly Font _codeFont = new Font("Consolas", 8f, FontStyle.Bold);
         private readonly Font _labelFont = new Font("Segoe UI", 8.25f);
+        private readonly Font _codeFont;
+        private readonly int _chipSize;
+        private readonly int _rowHeight;
         private readonly StringFormat _centerFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         private bool _disposed;
 
@@ -975,10 +1199,46 @@ namespace OKO.Excel.Audit
         {
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            _chipSize = Math.Max(18, _labelFont.Height + 3);
+            _rowHeight = _chipSize + 6;
+            _codeFont = new Font("Consolas", Math.Max(9f, _chipSize * 0.60f), FontStyle.Bold, GraphicsUnit.Pixel);
+            Height = _rowHeight;
             foreach (var item in LegendItems)
             {
                 _brushes[item.Item1] = new SolidBrush(ExcelAuditReportExporter.GetFormulaMapColor(item.Item1));
             }
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            int availW = proposedSize.Width > 0 ? proposedSize.Width : (Width > 0 ? Width : 800);
+            int rows = ComputeRowCount(availW);
+            return new Size(availW, rows * _rowHeight);
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            int neededH = ComputeRowCount(Math.Max(200, Width)) * _rowHeight;
+            if (Height != neededH) Height = neededH;
+        }
+
+        private int ComputeRowCount(int maxWidth)
+        {
+            int x = 2;
+            int rows = 1;
+            foreach (var item in LegendItems)
+            {
+                int textW = TextRenderer.MeasureText(item.Item2, _labelFont).Width;
+                int itemWidth = _chipSize + 4 + textW + 10;
+                if (x > 2 && x + itemWidth > maxWidth)
+                {
+                    rows++;
+                    x = 2;
+                }
+                x += itemWidth;
+            }
+            return rows;
         }
 
         protected override void Dispose(bool disposing)
@@ -1005,18 +1265,22 @@ namespace OKO.Excel.Audit
             g.Clear(Parent?.BackColor ?? SystemColors.Control);
 
             int x = 2;
-            int chipSize = 18;
-            int yChip = Math.Max(1, (Height - chipSize) / 2);
+            int rowY = 0;
 
             foreach (var item in LegendItems)
             {
                 string code = FormulaMapSheet.GetCode(item.Item1);
                 string label = item.Item2;
                 SizeF textSz = g.MeasureString(label, _labelFont);
-                int itemWidth = chipSize + 4 + (int)Math.Ceiling(textSz.Width) + 12;
-                if (x + chipSize > Width) break;
+                int itemWidth = _chipSize + 4 + (int)Math.Ceiling(textSz.Width) + 12;
+                if (x > 2 && x + itemWidth > Width)
+                {
+                    x = 2;
+                    rowY += _rowHeight;
+                }
 
-                var rect = new Rectangle(x, yChip, chipSize, chipSize);
+                int yChip = rowY + Math.Max(1, (_rowHeight - _chipSize) / 2);
+                var rect = new Rectangle(x, yChip, _chipSize, _chipSize);
                 if (_brushes.TryGetValue(item.Item1, out SolidBrush br))
                 {
                     g.FillRectangle(br, rect);
@@ -1024,23 +1288,20 @@ namespace OKO.Excel.Audit
                 g.DrawRectangle(_chipBorder, rect);
                 g.DrawString(code, _codeFont, _codeBrush, rect, _centerFmt);
 
-                float ty = Math.Max(0f, (Height - textSz.Height) / 2f);
-                g.DrawString(label, _labelFont, _textBrush, x + chipSize + 4, ty);
+                float ty = rowY + Math.Max(0f, (_rowHeight - textSz.Height) / 2f);
+                g.DrawString(label, _labelFont, _textBrush, x + _chipSize + 4, ty);
                 x += itemWidth;
             }
         }
     }
 
     /// <summary>
-    /// Virtual-scrolled 2D Formula Map viewport with pinned sticky column/row headers,
-    /// cached GDI+ brushes/pens/fonts (zero per-cell brush churn), mouse-wheel scrolling,
-    /// hover cell inspection, and click-to-jump into live Excel without hitting Win32's 32,767px ceiling.
+    /// Virtual-scrolled 2D Formula Map viewport with DPI-scaled sticky column/row headers,
+    /// pixel-exact cell code typography (zero overflow at 125%–200% DPI), cached GDI+ brushes/pens/fonts,
+    /// mouse-wheel scrolling, hover cell inspection, and click-to-jump into live Excel.
     /// </summary>
     internal sealed class FormulaMapCanvas : UserControl
     {
-        private const int HeaderColWidth = 52;
-        private const int HeaderRowHeight = 22;
-
         private readonly VScrollBar _vScroll;
         private readonly HScrollBar _hScroll;
         private readonly Dictionary<FormulaMapCellKind, SolidBrush> _cellBrushes = new Dictionary<FormulaMapCellKind, SolidBrush>();
@@ -1051,7 +1312,9 @@ namespace OKO.Excel.Audit
         private readonly Pen _headerBorderPen = new Pen(Color.FromArgb(0xCB, 0xD5, 0xE1));
         private readonly Pen _hoverPen = new Pen(Color.FromArgb(0x1E, 0x3A, 0x5F), 2f);
         private readonly Font _headerFont = new Font("Segoe UI", 8f);
-        private readonly StringFormat _centerFormat = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        private readonly int _headerColWidth;
+        private readonly int _headerRowHeight;
+        private readonly StringFormat _centerFormat = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
 
         private Font _codeFont;
         private FormulaMapSheet _map;
@@ -1073,12 +1336,16 @@ namespace OKO.Excel.Audit
             BackColor = Color.White;
             Cursor = Cursors.Hand;
 
+            _headerRowHeight = Math.Max(22, _headerFont.Height + 8);
+            _headerColWidth = Math.Max(52, TextRenderer.MeasureText("999999", _headerFont).Width + 12);
+
             foreach (FormulaMapCellKind k in Enum.GetValues(typeof(FormulaMapCellKind)))
             {
                 if (k == FormulaMapCellKind.Empty) continue;
                 _cellBrushes[k] = new SolidBrush(ExcelAuditReportExporter.GetFormulaMapColor(k));
             }
-            _codeFont = new Font("Consolas", Math.Max(6.5f, _cellSize * 0.56f), FontStyle.Bold);
+            // GraphicsUnit.Pixel keeps code glyphs strictly inside _cellSize x _cellSize at 100%-200% DPI!
+            _codeFont = new Font("Consolas", Math.Max(8f, _cellSize * 0.68f), FontStyle.Bold, GraphicsUnit.Pixel);
 
             _vScroll = new VScrollBar { Dock = DockStyle.Right, Visible = false };
             _hScroll = new HScrollBar { Dock = DockStyle.Bottom, Visible = false };
@@ -1129,7 +1396,7 @@ namespace OKO.Excel.Audit
             if (clamped == _cellSize) return;
             _cellSize = clamped;
             var oldFont = _codeFont;
-            _codeFont = new Font("Consolas", Math.Max(6.5f, _cellSize * 0.56f), FontStyle.Bold);
+            _codeFont = new Font("Consolas", Math.Max(8f, _cellSize * 0.68f), FontStyle.Bold, GraphicsUnit.Pixel);
             oldFont?.Dispose();
             UpdateScrollBars(resetPosition: false);
             Invalidate();
@@ -1141,8 +1408,8 @@ namespace OKO.Excel.Audit
             UpdateScrollBars(resetPosition: false);
         }
 
-        private int ViewportWidth => Math.Max(1, ClientSize.Width - HeaderColWidth - (_vScroll.Visible ? _vScroll.Width : 0));
-        private int ViewportHeight => Math.Max(1, ClientSize.Height - HeaderRowHeight - (_hScroll.Visible ? _hScroll.Height : 0));
+        private int ViewportWidth => Math.Max(1, ClientSize.Width - _headerColWidth - (_vScroll.Visible ? _vScroll.Width : 0));
+        private int ViewportHeight => Math.Max(1, ClientSize.Height - _headerRowHeight - (_hScroll.Visible ? _hScroll.Height : 0));
 
         private void UpdateScrollBars(bool resetPosition)
         {
@@ -1153,8 +1420,8 @@ namespace OKO.Excel.Audit
                 return;
             }
 
-            int visibleCols = Math.Max(1, (ClientSize.Width - HeaderColWidth - SystemInformation.VerticalScrollBarWidth) / _cellSize);
-            int visibleRows = Math.Max(1, (ClientSize.Height - HeaderRowHeight - SystemInformation.HorizontalScrollBarHeight) / _cellSize);
+            int visibleCols = Math.Max(1, (ClientSize.Width - _headerColWidth - SystemInformation.VerticalScrollBarWidth) / _cellSize);
+            int visibleRows = Math.Max(1, (ClientSize.Height - _headerRowHeight - SystemInformation.HorizontalScrollBarHeight) / _cellSize);
 
             _vScroll.Visible = _totalRows > visibleRows;
             _hScroll.Visible = _totalCols > visibleCols;
@@ -1200,42 +1467,35 @@ namespace OKO.Excel.Audit
                 return;
             }
 
+            int vpW = ViewportWidth;
+            int vpH = ViewportHeight;
             int firstRow = (_vScroll.Visible ? _vScroll.Value : 0) + 1;
             int firstCol = (_hScroll.Visible ? _hScroll.Value : 0) + 1;
-            int visRows = Math.Min(_totalRows - firstRow + 1, (ViewportHeight / _cellSize) + 2);
-            int visCols = Math.Min(_totalCols - firstCol + 1, (ViewportWidth / _cellSize) + 2);
+            int visRows = Math.Min(_totalRows - firstRow + 1, (vpH / _cellSize) + 2);
+            int visCols = Math.Min(_totalCols - firstCol + 1, (vpW / _cellSize) + 2);
 
-            int gridRight = HeaderColWidth + visCols * _cellSize;
-            int gridBottom = HeaderRowHeight + visRows * _cellSize;
+            int gridRight = Math.Min(_headerColWidth + vpW, _headerColWidth + visCols * _cellSize);
+            int gridBottom = Math.Min(_headerRowHeight + vpH, _headerRowHeight + visRows * _cellSize);
 
-            // Sticky top-left corner + headers
-            g.FillRectangle(_headerBgBrush, 0, 0, ClientSize.Width, HeaderRowHeight);
-            g.FillRectangle(_headerBgBrush, 0, 0, HeaderColWidth, ClientSize.Height);
+            // Sticky header bands
+            g.FillRectangle(_headerBgBrush, 0, 0, ClientSize.Width, _headerRowHeight);
+            g.FillRectangle(_headerBgBrush, 0, 0, _headerColWidth, ClientSize.Height);
 
-            // Column headers
+            // 1. Clipped cell grid viewport (prevents cell fills/codes from ever bleeding over headers or scrollbars)
+            var state = g.Save();
+            g.SetClip(new Rectangle(_headerColWidth, _headerRowHeight, vpW, vpH));
+
             for (int ci = 0; ci < visCols; ci++)
             {
-                int col = firstCol + ci;
-                int x = HeaderColWidth + ci * _cellSize;
-                g.DrawLine(_gridPen, x, HeaderRowHeight, x, gridBottom);
-                if (_cellSize >= 12 || col % 5 == 1)
-                {
-                    g.DrawString(ExcelFormulaReferenceParser.ColumnIndexToLetters(col), _headerFont, _headerTextBrush,
-                        new RectangleF(x, 0, _cellSize, HeaderRowHeight), _centerFormat);
-                }
+                int x = _headerColWidth + ci * _cellSize;
+                g.DrawLine(_gridPen, x, _headerRowHeight, x, gridBottom);
             }
 
-            // Row headers + visible cells
             for (int ri = 0; ri < visRows; ri++)
             {
                 int row = firstRow + ri;
-                int y = HeaderRowHeight + ri * _cellSize;
-                g.DrawLine(_gridPen, HeaderColWidth, y, gridRight, y);
-                if (_cellSize >= 11 || row % 5 == 1)
-                {
-                    g.DrawString(row.ToString(CultureInfo.InvariantCulture), _headerFont, _headerTextBrush,
-                        new RectangleF(0, y, HeaderColWidth - 4, _cellSize), _centerFormat);
-                }
+                int y = _headerRowHeight + ri * _cellSize;
+                g.DrawLine(_gridPen, _headerColWidth, y, gridRight, y);
 
                 for (int ci = 0; ci < visCols; ci++)
                 {
@@ -1243,7 +1503,7 @@ namespace OKO.Excel.Audit
                     if (_map.CellKinds.TryGetValue(SheetSnapshot.CellKey(row, col), out FormulaMapCellKind kind) &&
                         kind != FormulaMapCellKind.Empty)
                     {
-                        int x = HeaderColWidth + ci * _cellSize;
+                        int x = _headerColWidth + ci * _cellSize;
                         var rect = new Rectangle(x + 1, y + 1, _cellSize - 1, _cellSize - 1);
                         if (_cellBrushes.TryGetValue(kind, out SolidBrush b))
                         {
@@ -1261,13 +1521,53 @@ namespace OKO.Excel.Audit
             if (_hoverRow >= firstRow && _hoverRow < firstRow + visRows &&
                 _hoverCol >= firstCol && _hoverCol < firstCol + visCols)
             {
-                int hx = HeaderColWidth + (_hoverCol - firstCol) * _cellSize;
-                int hy = HeaderRowHeight + (_hoverRow - firstRow) * _cellSize;
+                int hx = _headerColWidth + (_hoverCol - firstCol) * _cellSize;
+                int hy = _headerRowHeight + (_hoverRow - firstRow) * _cellSize;
                 g.DrawRectangle(_hoverPen, hx + 1, hy + 1, Math.Max(2, _cellSize - 2), Math.Max(2, _cellSize - 2));
             }
+            g.Restore(state);
 
-            g.DrawLine(_headerBorderPen, HeaderColWidth, 0, HeaderColWidth, ClientSize.Height);
-            g.DrawLine(_headerBorderPen, 0, HeaderRowHeight, ClientSize.Width, HeaderRowHeight);
+            // 2. Column headers (clipped cleanly to header strip; centered strictly on each column!)
+            int colStepLabel = _cellSize >= 14 ? 1 : (_cellSize >= 10 ? 2 : 5);
+            state = g.Save();
+            g.SetClip(new Rectangle(_headerColWidth, 0, vpW, _headerRowHeight));
+            for (int ci = 0; ci < visCols; ci++)
+            {
+                int col = firstCol + ci;
+                int x = _headerColWidth + ci * _cellSize;
+                if (colStepLabel == 1 || (col - 1) % colStepLabel == 0)
+                {
+                    float labelW = Math.Max(_cellSize, 26f);
+                    float labelX = x + (_cellSize - labelW) / 2f;
+                    g.DrawString(ExcelFormulaReferenceParser.ColumnIndexToLetters(col), _headerFont, _headerTextBrush,
+                        new RectangleF(labelX, 0, labelW, _headerRowHeight), _centerFormat);
+                }
+            }
+            g.Restore(state);
+
+            // 3. Row headers (clipped cleanly to left strip; centered vertically on each row!)
+            int minRowLabelPx = _headerFont.Height + 2;
+            int rowStepLabel = Math.Max(1, (int)Math.Ceiling((double)minRowLabelPx / _cellSize));
+            state = g.Save();
+            g.SetClip(new Rectangle(0, _headerRowHeight, _headerColWidth, vpH));
+            for (int ri = 0; ri < visRows; ri++)
+            {
+                int row = firstRow + ri;
+                int y = _headerRowHeight + ri * _cellSize;
+                if (rowStepLabel == 1 || (row - 1) % rowStepLabel == 0)
+                {
+                    float labelH = Math.Max(_cellSize, minRowLabelPx);
+                    float labelY = y + (_cellSize - labelH) / 2f;
+                    g.DrawString(row.ToString(CultureInfo.InvariantCulture), _headerFont, _headerTextBrush,
+                        new RectangleF(0, labelY, _headerColWidth - 4, labelH), _centerFormat);
+                }
+            }
+            g.Restore(state);
+
+            // Top-left corner + crisp header dividers
+            g.FillRectangle(_headerBgBrush, 0, 0, _headerColWidth, _headerRowHeight);
+            g.DrawLine(_headerBorderPen, _headerColWidth, 0, _headerColWidth, ClientSize.Height);
+            g.DrawLine(_headerBorderPen, 0, _headerRowHeight, ClientSize.Width, _headerRowHeight);
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -1324,38 +1624,40 @@ namespace OKO.Excel.Audit
         private bool HitTestCell(int x, int y, out int row, out int col)
         {
             row = col = 0;
-            if (_map == null || x < HeaderColWidth || y < HeaderRowHeight ||
-                x >= HeaderColWidth + ViewportWidth || y >= HeaderRowHeight + ViewportHeight)
+            if (_map == null || x < _headerColWidth || y < _headerRowHeight ||
+                x >= _headerColWidth + ViewportWidth || y >= _headerRowHeight + ViewportHeight)
             {
                 return false;
             }
             int firstRow = (_vScroll.Visible ? _vScroll.Value : 0) + 1;
             int firstCol = (_hScroll.Visible ? _hScroll.Value : 0) + 1;
-            col = firstCol + (x - HeaderColWidth) / _cellSize;
-            row = firstRow + (y - HeaderRowHeight) / _cellSize;
+            col = firstCol + (x - _headerColWidth) / _cellSize;
+            row = firstRow + (y - _headerRowHeight) / _cellSize;
             return row >= 1 && row <= _totalRows && col >= 1 && col <= _totalCols;
         }
     }
 
     /// <summary>
-    /// Interactive GDI+ Workbook Dependency Graph with cached GDI+ handles (zero AdjustableArrowCap leak!),
-    /// working cursor-centered mouse-wheel zoom, drag-vs-click separation, non-overlapping curved
-    /// bidirectional &amp; skip-layer arrows, foreground count pills, and auto-fit viewport framing.
+    /// Interactive GDI+ Workbook Dependency Graph with pixel-exact canvas typography (never double-scales or
+    /// overlaps inside 192x66 nodes at 125%–200% DPI), cached GDI+ handles (zero AdjustableArrowCap leak!),
+    /// cursor-centered zoom, non-overlapping curved arrows, foreground count pills, and auto-fit framing.
     /// </summary>
     internal sealed class DependencyGraphCanvas : Control
     {
         private const float NodeW = 192f;
         private const float NodeH = 66f;
 
-        private readonly Font _titleFont = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        private readonly Font _roleFont = new Font("Segoe UI", 8f, FontStyle.Bold);
-        private readonly Font _statsFont = new Font("Segoe UI", 8f);
-        private readonly Font _pillFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+        // GraphicsUnit.Pixel ensures text sizes stay strictly proportional to NodeW x NodeH across 100%-250% DPI!
+        private readonly Font _titleFont = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _roleFont = new Font("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _statsFont = new Font("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _pillFont = new Font("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
         private readonly AdjustableArrowCap _arrowCap = new AdjustableArrowCap(4.5f, 5.5f, true);
         private readonly SolidBrush _titleBrush = new SolidBrush(Color.FromArgb(0x0F, 0x17, 0x2A));
         private readonly SolidBrush _statsBrush = new SolidBrush(Color.FromArgb(0x47, 0x55, 0x69));
         private readonly SolidBrush _badgeRedBrush = new SolidBrush(Color.FromArgb(0xDC, 0x26, 0x26));
-        private readonly StringFormat _centerFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        private readonly StringFormat _centerFmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        private readonly StringFormat _ellipsisFmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
         private WorkbookDependencyGraph _graph;
         private Dictionary<string, DependencyGraphNode> _nodeMap = new Dictionary<string, DependencyGraphNode>(StringComparer.OrdinalIgnoreCase);
@@ -1363,6 +1665,7 @@ namespace OKO.Excel.Audit
         private float _scale = 1.0f;
         private float _panX = 24f;
         private float _panY = 24f;
+        private bool _isAutoFit = true;
         private bool _isPanning;
         private bool _wasDragged;
         private Point _panStart;
@@ -1399,6 +1702,7 @@ namespace OKO.Excel.Audit
                 _statsBrush.Dispose();
                 _badgeRedBrush.Dispose();
                 _centerFmt.Dispose();
+                _ellipsisFmt.Dispose();
             }
         }
 
@@ -1422,6 +1726,7 @@ namespace OKO.Excel.Audit
 
         public void FitToViewport()
         {
+            _isAutoFit = true;
             if (_graph == null || _graph.Nodes.Count == 0 || ClientSize.Width <= 40 || ClientSize.Height <= 40)
             {
                 _scale = 1.0f;
@@ -1432,7 +1737,7 @@ namespace OKO.Excel.Audit
             }
 
             float minX = _graph.Nodes.Min(n => n.LayoutX) - 48f;
-            float minY = _graph.Nodes.Min(n => n.LayoutY) - 48f;
+            float minY = _graph.Nodes.Min(n => n.LayoutY) - 64f;
             float maxX = _graph.Nodes.Max(n => n.LayoutX + NodeW) + 48f;
             float maxY = _graph.Nodes.Max(n => n.LayoutY + NodeH) + 48f;
             float bw = Math.Max(200f, maxX - minX);
@@ -1444,6 +1749,12 @@ namespace OKO.Excel.Audit
             _panX = (ClientSize.Width - bw * _scale) / 2f - minX * _scale;
             _panY = (ClientSize.Height - bh * _scale) / 2f - minY * _scale;
             Invalidate();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_isAutoFit) FitToViewport();
         }
 
         private struct EdgeCurve
@@ -1481,7 +1792,7 @@ namespace OKO.Excel.Audit
             }
             else
             {
-                float yOff = hasReverse ? -14f : (skipLayer ? -46f : 0f);
+                float yOff = hasReverse ? -14f : (skipLayer ? -68f : 0f);
                 p0 = new PointF(s.LayoutX + NodeW, s.LayoutY + NodeH / 2f + (hasReverse ? -10f : 0f));
                 p3 = new PointF(t.LayoutX, t.LayoutY + NodeH / 2f + (hasReverse ? -10f : 0f));
                 float dx = Math.Max(38f, Math.Abs(p3.X - p0.X) * 0.42f);
@@ -1560,24 +1871,29 @@ namespace OKO.Excel.Audit
                     g.FillRectangle(fillBr, rect);
                     g.DrawRectangle(borderPen, rect.X, rect.Y, rect.Width, rect.Height);
 
-                    int maxTitle = n.HighRiskCount > 0 ? 18 : 22;
-                    string title = n.Label.Length > maxTitle ? n.Label.Substring(0, maxTitle - 1) + "…" : n.Label;
-                    g.DrawString(title, _titleFont, _titleBrush, rect.X + 8, rect.Y + 7);
-                    string roleText = n.Role + (n.Visibility != SheetVisibilityKind.Visible ? $" ({n.Visibility})" : string.Empty);
-                    g.DrawString(roleText, _roleFont, roleBr, rect.X + 8, rect.Y + 27);
-                    string stats = n.Role == SheetDependencyRole.External
-                        ? $"Linked by {n.OutgoingEdges} sheet(s)"
-                        : $"{n.FormulaCount} formulas · {n.IncomingEdges} in / {n.OutgoingEdges} out";
-                    g.DrawString(stats, _statsFont, _statsBrush, rect.X + 8, rect.Y + 44);
-
+                    float badgeReserve = 0f;
                     if (n.HighRiskCount > 0)
                     {
                         string badgeTxt = n.HighRiskCount.ToString(CultureInfo.InvariantCulture);
                         float bw = Math.Max(22f, badgeTxt.Length * 7f + 8f);
-                        var badgeRect = new RectangleF(rect.Right - bw - 6, rect.Y + 6, bw, 17);
+                        badgeReserve = bw + 6f;
+                        var badgeRect = new RectangleF(rect.Right - bw - 6f, rect.Y + 6f, bw, 17f);
                         g.FillRectangle(_badgeRedBrush, badgeRect);
                         g.DrawString(badgeTxt, _pillFont, Brushes.White, badgeRect, _centerFmt);
                     }
+
+                    var titleRect = new RectangleF(rect.X + 8f, rect.Y + 7f, Math.Max(40f, rect.Width - 16f - badgeReserve), 18f);
+                    g.DrawString(n.Label, _titleFont, _titleBrush, titleRect, _ellipsisFmt);
+
+                    string roleText = n.Role + (n.Visibility != SheetVisibilityKind.Visible ? $" ({n.Visibility})" : string.Empty);
+                    var roleRect = new RectangleF(rect.X + 8f, rect.Y + 27f, rect.Width - 16f, 16f);
+                    g.DrawString(roleText, _roleFont, roleBr, roleRect, _ellipsisFmt);
+
+                    string stats = n.Role == SheetDependencyRole.External
+                        ? $"Linked by {n.OutgoingEdges} sheet(s)"
+                        : $"{n.FormulaCount} formulas · {n.IncomingEdges} in / {n.OutgoingEdges} out";
+                    var statsRect = new RectangleF(rect.X + 8f, rect.Y + 45f, rect.Width - 16f, 16f);
+                    g.DrawString(stats, _statsFont, _statsBrush, statsRect, _ellipsisFmt);
                 }
             }
 
@@ -1623,7 +1939,11 @@ namespace OKO.Excel.Audit
             {
                 int dx = e.X - _mouseDownPoint.X;
                 int dy = e.Y - _mouseDownPoint.Y;
-                if (dx * dx + dy * dy > 16) _wasDragged = true;
+                if (dx * dx + dy * dy > 16)
+                {
+                    _wasDragged = true;
+                    _isAutoFit = false;
+                }
                 _panX = e.X - _panStart.X;
                 _panY = e.Y - _panStart.Y;
                 Invalidate();
@@ -1639,6 +1959,7 @@ namespace OKO.Excel.Audit
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
+            _isAutoFit = false;
             float prevScale = _scale;
             float factor = e.Delta > 0 ? 1.12f : 0.89f;
             _scale = Math.Max(0.25f, Math.Min(2.5f, _scale * factor));
@@ -1758,24 +2079,108 @@ namespace OKO.Excel.Audit
                 form.MinimizeBox = false;
                 form.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
 
-                var lblConst = new Label { Text = "Allowed constants inside formulas (comma-separated):", Left = 16, Top = 14, Width = 480, Font = boldFont };
-                var txtConst = new TextBox { Left = 16, Top = 36, Width = 484, Text = settings.ExcelAuditAllowedConstants ?? WorkbookAuditOptions.DefaultAllowedConstantsCsv };
-                var lblConstHint = new Label { Text = "Numbers ignored by Hardcoded Constant checks (negatives like -1 or -100 match automatically).", Left = 16, Top = 62, Width = 484, ForeColor = Color.FromArgb(0x47, 0x55, 0x69) };
+                var layout = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 2,
+                    RowCount = 8,
+                    Padding = new Padding(14)
+                };
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                for (int r = 0; r < 8; r++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var lblIf = new Label { Text = "Flag nested IF deeper than:", Left = 16, Top = 96, Width = 220 };
-                var numIf = new NumericUpDown { Left = 240, Top = 93, Width = 80, Minimum = 1, Maximum = 20, Value = Math.Max(1, Math.Min(20, settings.ExcelAuditMaxNestedIfDepth)) };
+                var lblConst = new Label
+                {
+                    Text = "Allowed constants inside formulas (comma-separated):",
+                    AutoSize = true,
+                    Font = boldFont,
+                    Margin = new Padding(0, 0, 0, 4)
+                };
+                var txtConst = new TextBox
+                {
+                    Dock = DockStyle.Fill,
+                    MinimumSize = new Size(460, 0),
+                    Text = settings.ExcelAuditAllowedConstants ?? WorkbookAuditOptions.DefaultAllowedConstantsCsv,
+                    Margin = new Padding(0, 0, 0, 3)
+                };
+                var lblConstHint = new Label
+                {
+                    Text = "Numbers ignored by Hardcoded Constant checks (negatives like -1 or -100 match automatically).",
+                    AutoSize = true,
+                    MaximumSize = new Size(480, 0),
+                    ForeColor = Color.FromArgb(0x47, 0x55, 0x69),
+                    Margin = new Padding(0, 0, 0, 12)
+                };
 
-                var lblLen = new Label { Text = "Flag formulas longer than (chars):", Left = 16, Top = 130, Width = 220 };
-                var numLen = new NumericUpDown { Left = 240, Top = 127, Width = 80, Minimum = 50, Maximum = 8192, Value = Math.Max(50, Math.Min(8192, settings.ExcelAuditMaxFormulaLength)) };
+                var lblIf = new Label { Text = "Flag nested IF deeper than:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 4, 12, 8) };
+                var numIf = new NumericUpDown
+                {
+                    Width = 90,
+                    Minimum = 1,
+                    Maximum = 20,
+                    Value = Math.Max(1, Math.Min(20, settings.ExcelAuditMaxNestedIfDepth)),
+                    Anchor = AnchorStyles.Right,
+                    Margin = new Padding(0, 2, 0, 8)
+                };
 
-                var lblTol = new Label { Text = "Compare numeric tolerance:", Left = 16, Top = 164, Width = 220 };
+                var lblLen = new Label { Text = "Flag formulas longer than (chars):", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 4, 12, 8) };
+                var numLen = new NumericUpDown
+                {
+                    Width = 90,
+                    Minimum = 50,
+                    Maximum = 8192,
+                    Value = Math.Max(50, Math.Min(8192, settings.ExcelAuditMaxFormulaLength)),
+                    Anchor = AnchorStyles.Right,
+                    Margin = new Padding(0, 2, 0, 8)
+                };
+
+                var lblTol = new Label { Text = "Compare numeric tolerance:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 4, 12, 4) };
                 double safeInitTol = (!double.IsNaN(settings.ExcelCompareNumericTolerance) && !double.IsInfinity(settings.ExcelCompareNumericTolerance) && settings.ExcelCompareNumericTolerance >= 0.0)
                     ? settings.ExcelCompareNumericTolerance
                     : 1e-9;
-                var txtTol = new TextBox { Left = 240, Top = 161, Width = 120, Text = safeInitTol.ToString("G", CultureInfo.InvariantCulture) };
-                var lblTolHint = new Label { Text = "Numeric differences <= tolerance count as unchanged (1E-09 ignores floating-point noise).", Left = 16, Top = 188, Width = 484, ForeColor = Color.FromArgb(0x47, 0x55, 0x69) };
+                var txtTol = new TextBox
+                {
+                    Width = 120,
+                    Text = safeInitTol.ToString("G", CultureInfo.InvariantCulture),
+                    Anchor = AnchorStyles.Right,
+                    Margin = new Padding(0, 2, 0, 4)
+                };
+                var lblTolHint = new Label
+                {
+                    Text = "Numeric differences <= tolerance count as unchanged (1E-09 ignores floating-point noise).",
+                    AutoSize = true,
+                    MaximumSize = new Size(480, 0),
+                    ForeColor = Color.FromArgb(0x47, 0x55, 0x69),
+                    Margin = new Padding(0, 0, 0, 14)
+                };
 
-                var btnReset = new Button { Text = "Reset Defaults", Left = 16, Top = 226, Width = 115, Height = 30 };
+                var btnBar = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 4,
+                    RowCount = 1,
+                    Margin = Padding.Empty,
+                    Padding = Padding.Empty
+                };
+                btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                btnBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var btnReset = new Button
+                {
+                    Text = "Reset Defaults",
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = new Padding(8, 3, 8, 3),
+                    Margin = Padding.Empty
+                };
                 btnReset.Click += (s, e) =>
                 {
                     txtConst.Text = WorkbookAuditOptions.DefaultAllowedConstantsCsv;
@@ -1784,8 +2189,27 @@ namespace OKO.Excel.Audit
                     txtTol.Text = "1E-09";
                 };
 
-                var btnOk = new Button { Text = "Save", Left = 326, Top = 226, Width = 82, Height = 30 };
-                var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 416, Top = 226, Width = 84, Height = 30 };
+                var btnOk = new Button
+                {
+                    Text = "Save",
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = new Padding(14, 3, 14, 3),
+                    Margin = new Padding(0, 0, 8, 0)
+                };
+                var btnCancel = new Button
+                {
+                    Text = "Cancel",
+                    DialogResult = DialogResult.Cancel,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Padding = new Padding(12, 3, 12, 3),
+                    Margin = Padding.Empty
+                };
+
+                btnBar.Controls.Add(btnReset, 0, 0);
+                btnBar.Controls.Add(btnOk, 2, 0);
+                btnBar.Controls.Add(btnCancel, 3, 0);
 
                 double parsedTol = safeInitTol;
                 btnOk.Click += (s, e) =>
@@ -1804,10 +2228,29 @@ namespace OKO.Excel.Audit
                     form.Close();
                 };
 
+                layout.Controls.Add(lblConst, 0, 0);
+                layout.SetColumnSpan(lblConst, 2);
+                layout.Controls.Add(txtConst, 0, 1);
+                layout.SetColumnSpan(txtConst, 2);
+                layout.Controls.Add(lblConstHint, 0, 2);
+                layout.SetColumnSpan(lblConstHint, 2);
+                layout.Controls.Add(lblIf, 0, 3);
+                layout.Controls.Add(numIf, 1, 3);
+                layout.Controls.Add(lblLen, 0, 4);
+                layout.Controls.Add(numLen, 1, 4);
+                layout.Controls.Add(lblTol, 0, 5);
+                layout.Controls.Add(txtTol, 1, 5);
+                layout.Controls.Add(lblTolHint, 0, 6);
+                layout.SetColumnSpan(lblTolHint, 2);
+                layout.Controls.Add(btnBar, 0, 7);
+                layout.SetColumnSpan(btnBar, 2);
+
                 form.AcceptButton = btnOk;
                 form.CancelButton = btnCancel;
-                form.Controls.AddRange(new Control[] { lblConst, txtConst, lblConstHint, lblIf, numIf, lblLen, numLen, lblTol, txtTol, lblTolHint, btnReset, btnOk, btnCancel });
-                UiPrompts.EndDialogLayout(form, new Size(520, 276));
+                form.Controls.Add(layout);
+                form.AutoSize = true;
+                form.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                UiPrompts.EndDialogLayout(form, layout.PreferredSize);
 
                 if (form.ShowDialog(owner) != DialogResult.OK) return false;
 

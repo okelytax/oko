@@ -217,15 +217,15 @@ namespace OKO.Core.Excel.Audit
                         if (string.IsNullOrEmpty(resolved)) continue;
                         relMap[id] = resolved;
 
-                        if (type.IndexOf("externalLink", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (IsRelationshipType(type, "/externalLink"))
                         {
                             externalLinkRelPaths.Add(resolved);
                         }
-                        else if (type.IndexOf("sharedStrings", StringComparison.OrdinalIgnoreCase) >= 0)
+                        else if (IsRelationshipType(type, "/sharedStrings"))
                         {
                             sharedStringsPath = resolved;
                         }
-                        else if (type.IndexOf("vbaProject", StringComparison.OrdinalIgnoreCase) >= 0)
+                        else if (IsRelationshipType(type, "/vbaProject"))
                         {
                             vbaPath = resolved;
                         }
@@ -400,7 +400,9 @@ namespace OKO.Core.Excel.Audit
                     {
                         string type = (string)rel.Attribute("Type") ?? string.Empty;
                         string target = (string)rel.Attribute("Target") ?? string.Empty;
-                        if (type.IndexOf("officeDocument", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(target))
+                        // Match exact "/officeDocument" suffix so Transitional/Strict extended-properties
+                        // (".../officeDocument/2006/relationships/extended-properties" -> docProps/app.xml) is never selected!
+                        if (IsRelationshipType(type, "/officeDocument") && !string.IsNullOrEmpty(target))
                         {
                             string resolved = ResolveOpcPartPath(string.Empty, target);
                             if (!string.IsNullOrEmpty(resolved) && entryMap.ContainsKey(resolved)) return resolved;
@@ -939,19 +941,19 @@ namespace OKO.Core.Excel.Audit
                     string resolved = ResolveOpcPartPath(wsDir, target);
                     if (string.IsNullOrEmpty(resolved)) continue;
 
-                    if (type.IndexOf("/table", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (IsRelationshipType(type, "/table"))
                     {
                         tables++;
                     }
-                    else if (type.IndexOf("pivotTable", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (IsRelationshipType(type, "/pivotTable"))
                     {
                         pivots++;
                     }
-                    else if (type.IndexOf("threadedComment", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (IsRelationshipType(type, "/threadedComment"))
                     {
                         comments += CountXmlElementsStreaming(entryMap, resolved, "threadedComment", budget);
                     }
-                    else if (type.IndexOf("/comments", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (IsRelationshipType(type, "/comments"))
                     {
                         comments += CountXmlElementsStreaming(entryMap, resolved, "comment", budget);
                     }
@@ -1163,6 +1165,12 @@ namespace OKO.Core.Excel.Audit
                 }
                 return m.Value;
             });
+        }
+
+        private static bool IsRelationshipType(string typeUri, string requiredSuffix)
+        {
+            return !string.IsNullOrEmpty(typeUri) &&
+                   typeUri.Trim().EndsWith(requiredSuffix, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsTruthyXmlBool(string attr)

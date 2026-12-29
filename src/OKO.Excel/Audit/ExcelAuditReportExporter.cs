@@ -387,11 +387,17 @@ namespace OKO.Excel.Audit
                     wsSum = worksheets[1];
                     wsSum.Name = "Compare Summary";
 
+                    string compareMode = (diff.BaselineIsLiveSession || diff.RevisedIsLiveSession)
+                        ? "Open XML File vs Active Live Excel Diff"
+                        : "Open XML Offline Diff";
+                    string baseDisp = diff.BaselineIsLiveSession ? $"{diff.BaselinePath} (Active Live Excel)" : diff.BaselinePath;
+                    string revDisp = diff.RevisedIsLiveSession ? $"{diff.RevisedPath} (Active Live Excel)" : diff.RevisedPath;
+
                     var sumRows = new List<object[]>
                     {
-                        new object[] { "OKO XL Workbook Compare", "Open XML Offline Diff" },
-                        new object[] { "Baseline", diff.BaselinePath },
-                        new object[] { "Revised", diff.RevisedPath },
+                        new object[] { "OKO XL Workbook Compare", compareMode },
+                        new object[] { "Baseline", baseDisp },
+                        new object[] { "Revised", revDisp },
                         new object[] { "VBA Project Status", diff.VbaStatus, "Total Differences", diff.TotalDifferences, diff.CellDiffsTruncated ? $"(Cell list capped at {diff.CellDiffs.Count:N0} of {diff.UncappedCellDiffCount:N0})" : "" },
                         new object[] { },
                         new object[] { "Worksheet", "Status", "Ins Rows", "Del Rows", "Ins Cols", "Del Cols", "Formula Diffs", "Value Diffs", "Added", "Removed", "Shift Notes" }
@@ -403,6 +409,12 @@ namespace OKO.Excel.Audit
                             s.SheetName, s.Status, s.InsertedRows, s.DeletedRows, s.InsertedCols, s.DeletedCols,
                             s.FormulaChanges, s.ValueChanges, s.AddedCells, s.RemovedCells, string.Join("; ", s.ShiftNotes)
                         });
+                    }
+                    if (diff.Warnings != null && diff.Warnings.Count > 0)
+                    {
+                        sumRows.Add(new object[] { });
+                        sumRows.Add(new object[] { "Compare Notes" });
+                        foreach (string w in diff.Warnings) sumRows.Add(new object[] { w });
                     }
                     WriteRowsBulk(wsSum, sumRows);
                     StyleHeaderRow(wsSum, 1, 2, Color.FromArgb(0x1E, 0x3A, 0x5F), Color.White);

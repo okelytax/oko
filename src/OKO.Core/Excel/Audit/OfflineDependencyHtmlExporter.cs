@@ -160,7 +160,7 @@ namespace OKO.Core.Excel.Audit
       c1x = sx - dx; c1y = sy + arc;
       c2x = tx + dx; c2y = ty + arc;
     } else {
-      const yOff = hasReverse ? -14 : (skipLayer ? -46 : 0);
+      const yOff = hasReverse ? -14 : (skipLayer ? -68 : 0);
       sx = s.x + NODE_W; sy = s.y + NODE_H / 2 + (hasReverse ? -10 : 0);
       tx = t.x; ty = t.y + NODE_H / 2 + (hasReverse ? -10 : 0);
       const dx = Math.max(40, Math.abs(tx - sx) * 0.42);
@@ -237,11 +237,13 @@ namespace OKO.Core.Excel.Audit
       const maxTitleChars = node.highRisk > 0 ? 18 : 22;
       const title = node.label.length > maxTitleChars ? node.label.slice(0, maxTitleChars - 1) + '…' : node.label;
       gNode.appendChild(el('text', { x: 10, y: 22, 'font-size': '12.5', 'font-weight': '700', fill: '#0F172A' }, title));
-      const meta = node.role + (node.visibility !== 'Visible' ? ' (' + node.visibility + ')' : '');
+      const metaRaw = node.role + (node.visibility !== 'Visible' ? ' (' + node.visibility + ')' : '');
+      const meta = metaRaw.length > 26 ? metaRaw.slice(0, 25) + '…' : metaRaw;
       gNode.appendChild(el('text', { x: 10, y: 40, 'font-size': '11', fill: style.badge, 'font-weight': '600' }, meta));
-      const stats = node.role === 'External'
+      const statsRaw = node.role === 'External'
         ? ('Referenced ' + node.outDeg + ' sheet(s)')
         : (node.formulas + ' formulas · ' + node.inDeg + ' in / ' + node.outDeg + ' out');
+      const stats = statsRaw.length > 30 ? statsRaw.slice(0, 29) + '…' : statsRaw;
       gNode.appendChild(el('text', { x: 10, y: 56, 'font-size': '10.5', fill: '#475569' }, stats));
       if (node.highRisk > 0) {
         const badgeText = String(node.highRisk);

@@ -76,6 +76,7 @@ namespace OKO.Excel.Audit
             _monoFont = new Font("Consolas", 8.5f);
 
             SuspendLayout();
+            AutoScaleDimensions = new SizeF(7f, 15f);
             AutoScaleMode = AutoScaleMode.Font;
             Font = _baseFont;
             BackColor = SystemColors.Window;
@@ -272,25 +273,62 @@ namespace OKO.Excel.Audit
 
         private void BuildLayout()
         {
-            // Compact 2-row header designed for 320–550px docked width (explicit Size before Right-anchored controls!)
-            var header = new Panel
+            // Responsive 2-row header (wrapping toolbar + auto-collapsing warnings column) — zero overlap at any pane width or DPI!
+            var header = new TableLayoutPanel
             {
-                Size = new Size(420, 62),
                 Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
-                Padding = new Padding(6, 5, 6, 4)
+                Padding = new Padding(6, 5, 6, 5)
+            };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var toolRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
             };
 
-            _cmbScope = new ComboBox { Left = 6, Top = 7, Width = 104, DropDownStyle = ComboBoxStyle.DropDownList };
+            int scopeWidth = Math.Max(104, TextRenderer.MeasureText("Active Sheet", _baseFont).Width + SystemInformation.VerticalScrollBarWidth + 16);
+            _cmbScope = new ComboBox
+            {
+                Width = scopeWidth,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Margin = new Padding(0, 2, 4, 2)
+            };
             _cmbScope.Items.AddRange(new object[] { "Whole Book", "Active Sheet" });
             _cmbScope.SelectedIndex = 0;
             _toolTip.SetToolTip(_cmbScope, "Choose whether Rescan inspects the whole workbook or only the active worksheet.");
 
-            _btnRescan = new Button { Text = "Rescan", Left = 114, Top = 6, Width = 66, Height = 25 };
+            _btnRescan = new Button
+            {
+                Text = "Rescan",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 1, 4, 2)
+            };
             _btnRescan.Click += (s, e) => _commands?.RescanIntoHybridUi(_cmbScope.SelectedIndex == 1 ? AuditScanScope.ActiveSheet : AuditScanScope.WholeWorkbook);
             _toolTip.SetToolTip(_btnRescan, "Re-read active workbook and refresh audit tabs (Shortcut: F5).");
 
-            var btnVisualise = new Button { Text = "Visualise ▼", Left = 184, Top = 6, Width = 90, Height = 25 };
+            var btnVisualise = new Button
+            {
+                Text = "Visualise ▼",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 1, 4, 2)
+            };
             _visualiseMenu = new ContextMenuStrip();
             _visualiseMenu.Items.Add("Formula Map (Wide Window)", null, (s, e) => _commands?.Execute("FormulaMap"));
             _visualiseMenu.Items.Add("Dependency Graph (Wide Window)", null, (s, e) => _commands?.Execute("DependencyGraph"));
@@ -302,37 +340,57 @@ namespace OKO.Excel.Audit
             btnVisualise.Click += (s, e) => _visualiseMenu.Show(btnVisualise, new Point(0, btnVisualise.Height));
             _toolTip.SetToolTip(btnVisualise, "Open wide Formula Map, Dependency Graph, Compare Workbooks, or export reports.");
 
-            var btnSettings = new Button { Text = "Settings", Left = 348, Top = 6, Width = 64, Height = 25, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnSettings = new Button
+            {
+                Text = "Settings",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 1, 0, 2)
+            };
             btnSettings.Click += (s, e) => _commands?.ShowSettingsDialog();
             _toolTip.SetToolTip(btnSettings, "Configure allowed formula constants, thresholds, and compare tolerance.");
+
+            toolRow.Controls.AddRange(new Control[] { _cmbScope, _btnRescan, btnVisualise, btnSettings });
+
+            var statusRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0, 3, 0, 0),
+                Padding = Padding.Empty
+            };
+            statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statusRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _lblStatusBadge = new Label
             {
                 Text = "Ready — click Rescan (F5) to inspect workbook.",
-                Left = 6,
-                Top = 37,
-                Width = 310,
-                Height = 20,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
                 Font = _boldFont,
                 ForeColor = Color.FromArgb(0x1E, 0x3A, 0x5F),
-                AutoEllipsis = true
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                Margin = new Padding(0, 1, 4, 1)
             };
 
             _lblWarningsBadge = new Label
             {
                 Text = string.Empty,
-                Left = 320,
-                Top = 37,
-                Width = 92,
-                Height = 20,
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                TextAlign = ContentAlignment.TopRight,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(0xB4, 0x53, 0x09),
                 Font = _boldFont,
                 Visible = false,
                 Cursor = Cursors.Help,
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                Margin = new Padding(4, 1, 0, 1)
             };
             _lblWarningsBadge.Click += (s, e) =>
             {
@@ -342,7 +400,11 @@ namespace OKO.Excel.Audit
                 }
             };
 
-            header.Controls.AddRange(new Control[] { _cmbScope, _btnRescan, btnVisualise, btnSettings, _lblStatusBadge, _lblWarningsBadge });
+            statusRow.Controls.Add(_lblStatusBadge, 0, 0);
+            statusRow.Controls.Add(_lblWarningsBadge, 1, 0);
+
+            header.Controls.Add(toolRow, 0, 0);
+            header.Controls.Add(statusRow, 0, 1);
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
             _tabs.TabPages.Add(BuildRisksTab());
@@ -362,7 +424,7 @@ namespace OKO.Excel.Audit
             split.Size = new Size(404, 560);
             split.Orientation = Orientation.Horizontal;
             split.Panel1MinSize = 64;
-            split.Panel2MinSize = 160;
+            split.Panel2MinSize = 180;
             split.SplitterDistance = 112;
             split.Dock = DockStyle.Fill;
             ((System.ComponentModel.ISupportInitialize)split).EndInit();
@@ -385,36 +447,74 @@ namespace OKO.Excel.Audit
             };
             split.Panel1.Controls.Add(_lvSheetMatrix);
 
-            // Bottom: Compact 2-row filter + 3-col findings + detail + actions
-            var filterPanel = new Panel { Size = new Size(404, 60), Dock = DockStyle.Top };
-            _cmbRiskSeverity = new ComboBox { Left = 2, Top = 4, Width = 122, DropDownStyle = ComboBoxStyle.DropDownList };
+            // Bottom: DPI-safe 2-row filter TableLayoutPanel (zero vertical or horizontal overlap!)
+            var filterPanel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
+                Padding = new Padding(0, 3, 0, 4)
+            };
+            filterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            filterPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            filterPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var filterRow1 = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                Margin = new Padding(0, 0, 0, 4),
+                Padding = Padding.Empty
+            };
+            filterRow1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44f));
+            filterRow1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56f));
+            filterRow1.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _cmbRiskSeverity = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, 4, 0) };
             _cmbRiskSeverity.Items.AddRange(new object[] { "All Severities", "High Risk", "Weakness", "Observation" });
             _cmbRiskSeverity.SelectedIndex = 0;
             _cmbRiskSeverity.SelectedIndexChanged += (s, e) => RefreshFindingsList();
 
-            _cmbRiskSheet = new ComboBox
-            {
-                Left = 128,
-                Top = 4,
-                Width = 272,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                DropDownStyle = ComboBoxStyle.DropDownList
-            };
+            _cmbRiskSheet = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty };
             _cmbRiskSheet.Items.Add("All Sheets");
             _cmbRiskSheet.SelectedIndex = 0;
             _cmbRiskSheet.SelectedIndexChanged += (s, e) => RefreshFindingsList();
 
-            _txtRiskSearch = new TextBox
+            filterRow1.Controls.Add(_cmbRiskSeverity, 0, 0);
+            filterRow1.Controls.Add(_cmbRiskSheet, 1, 0);
+
+            var filterRow2 = new TableLayoutPanel
             {
-                Left = 2,
-                Top = 32,
-                Width = 248,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3,
+                RowCount = 1,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
             };
+            filterRow2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            filterRow2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            filterRow2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            filterRow2.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            _txtRiskSearch = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 4, 1) };
             _txtRiskSearch.TextChanged += (s, e) => RefreshFindingsList();
             _toolTip.SetToolTip(_txtRiskSearch, "Filter findings by rule, formula, range, or explanation (Esc clears).");
 
-            var btnClear = new Button { Text = "Clear", Left = 254, Top = 31, Width = 50, Height = 23, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnClear = new Button
+            {
+                Text = "Clear",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 0, 5, 0),
+                Margin = new Padding(0, 1, 4, 1)
+            };
             btnClear.Click += (s, e) =>
             {
                 _cmbRiskSeverity.SelectedIndex = 0;
@@ -424,17 +524,19 @@ namespace OKO.Excel.Audit
 
             _lblRiskFilterCount = new Label
             {
-                Left = 308,
-                Top = 35,
-                Width = 92,
-                Height = 18,
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                AutoSize = true,
+                Anchor = AnchorStyles.Right,
                 TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(0x47, 0x55, 0x69),
-                AutoEllipsis = true
+                Margin = new Padding(2, 0, 0, 0)
             };
 
-            filterPanel.Controls.AddRange(new Control[] { _cmbRiskSeverity, _cmbRiskSheet, _txtRiskSearch, btnClear, _lblRiskFilterCount });
+            filterRow2.Controls.Add(_txtRiskSearch, 0, 0);
+            filterRow2.Controls.Add(btnClear, 1, 0);
+            filterRow2.Controls.Add(_lblRiskFilterCount, 2, 0);
+
+            filterPanel.Controls.Add(filterRow1, 0, 0);
+            filterPanel.Controls.Add(filterRow2, 0, 1);
 
             _lvFindings = CreateCompactListView();
             _lvFindings.Columns.Add("Sev", 54);
@@ -448,24 +550,54 @@ namespace OKO.Excel.Audit
                 else if (e.Control && e.KeyCode == Keys.C) { CopySelectedFinding(); e.Handled = true; }
             };
 
-            var detailContainer = new Panel { Dock = DockStyle.Bottom, Height = 132 };
-            var actionBar = new Panel { Size = new Size(404, 28), Dock = DockStyle.Top, BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9) };
-            var btnJump = new Button { Text = "Jump to Cell", Left = 2, Top = 2, Width = 96, Height = 24, Font = _boldFont };
+            var detailContainer = new Panel { Dock = DockStyle.Bottom, Height = Math.Max(138, _baseFont.Height * 8 + 18) };
+            var actionBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3,
+                RowCount = 1,
+                BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
+                Padding = new Padding(2, 3, 4, 3)
+            };
+            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            actionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            actionBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var btnJump = new Button
+            {
+                Text = "Jump to Cell",
+                Font = _boldFont,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 0, 4, 0)
+            };
             btnJump.Click += (s, e) => JumpToSelectedFinding();
-            var btnCopy = new Button { Text = "Copy", Left = 102, Top = 2, Width = 54, Height = 24 };
+            var btnCopy = new Button
+            {
+                Text = "Copy",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 0, 6, 0)
+            };
             btnCopy.Click += (s, e) => CopySelectedFinding();
             var lblHint = new Label
             {
-                Text = "Enter or double-click jumps in Excel",
-                Left = 162,
-                Top = 6,
-                Width = 238,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Text = "Enter / 2x-click jumps",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
                 TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(0x64, 0x74, 0x8B),
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                Margin = Padding.Empty
             };
-            actionBar.Controls.AddRange(new Control[] { btnJump, btnCopy, lblHint });
+            actionBar.Controls.Add(btnJump, 0, 0);
+            actionBar.Controls.Add(btnCopy, 1, 0);
+            actionBar.Controls.Add(lblHint, 2, 0);
 
             _txtFindingDetail = new TextBox
             {
@@ -611,37 +743,108 @@ namespace OKO.Excel.Audit
         {
             var tp = new TabPage("Tracer") { Padding = new Padding(4) };
 
-            var bar = new Panel { Size = new Size(404, 62), Dock = DockStyle.Top };
-            _radTracePrec = new RadioButton { Text = "Precedents", Left = 4, Top = 6, Width = 92, Checked = true };
-            _radTraceDep = new RadioButton { Text = "Dependents", Left = 100, Top = 6, Width = 96 };
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
+                Padding = new Padding(2, 3, 2, 4)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var modeRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 4),
+                Padding = Padding.Empty
+            };
+
+            _radTracePrec = new RadioButton { Text = "Precedents", AutoSize = true, Checked = true, Margin = new Padding(0, 3, 8, 2) };
+            _radTraceDep = new RadioButton { Text = "Dependents", AutoSize = true, Margin = new Padding(0, 3, 12, 2) };
             _radTracePrec.CheckedChanged += (s, e) => { if (!_updatingTraceControls && _radTracePrec.Checked) RetraceLastRootIfLoaded(); };
             _radTraceDep.CheckedChanged += (s, e) => { if (!_updatingTraceControls && _radTraceDep.Checked) RetraceLastRootIfLoaded(); };
 
-            var lblDepth = new Label { Text = "Depth:", Left = 286, Top = 8, Width = 44, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            _numTraceDepth = new NumericUpDown { Left = 334, Top = 5, Width = 52, Minimum = 1, Maximum = 10, Value = 5, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var depthGroup = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var lblDepth = new Label { Text = "Depth:", AutoSize = true, Margin = new Padding(0, 4, 4, 0) };
+            int depthWidth = Math.Max(52, TextRenderer.MeasureText("10", _baseFont).Width + 32);
+            _numTraceDepth = new NumericUpDown { Width = depthWidth, Minimum = 1, Maximum = 10, Value = 5, Margin = new Padding(0, 1, 0, 0) };
             _numTraceDepth.ValueChanged += (s, e) => { if (!_updatingTraceControls) RetraceLastRootIfLoaded(); };
+            depthGroup.Controls.AddRange(new Control[] { lblDepth, _numTraceDepth });
 
-            var btnTraceNow = new Button { Text = "Trace Active Cell", Left = 4, Top = 33, Width = 128, Height = 25, Font = _boldFont };
+            modeRow.Controls.AddRange(new Control[] { _radTracePrec, _radTraceDep, depthGroup });
+
+            var actionRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+
+            var btnTraceNow = new Button
+            {
+                Text = "Trace Active Cell",
+                Font = _boldFont,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(6, 1, 6, 1),
+                Margin = new Padding(0, 0, 4, 2)
+            };
             btnTraceNow.Click += (s, e) => _commands?.TraceActiveCellIntoSidePane(
                 _radTracePrec.Checked ? TraceDirection.Precedents : TraceDirection.Dependents,
                 (int)_numTraceDepth.Value);
 
-            var btnExpand = new Button { Text = "Expand", Left = 138, Top = 33, Width = 64, Height = 25 };
+            var btnExpand = new Button
+            {
+                Text = "Expand",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 0, 4, 2)
+            };
             btnExpand.Click += (s, e) => _tvTrace.ExpandAll();
 
-            var btnCollapse = new Button { Text = "Collapse", Left = 206, Top = 33, Width = 68, Height = 25 };
+            var btnCollapse = new Button
+            {
+                Text = "Collapse",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(5, 1, 5, 1),
+                Margin = new Padding(0, 0, 0, 2)
+            };
             btnCollapse.Click += (s, e) =>
             {
                 _tvTrace.CollapseAll();
                 if (_tvTrace.Nodes.Count > 0) _tvTrace.Nodes[0].Expand();
             };
 
-            bar.Controls.AddRange(new Control[] { _radTracePrec, _radTraceDep, lblDepth, _numTraceDepth, btnTraceNow, btnExpand, btnCollapse });
+            actionRow.Controls.AddRange(new Control[] { btnTraceNow, btnExpand, btnCollapse });
+            bar.Controls.Add(modeRow, 0, 0);
+            bar.Controls.Add(actionRow, 0, 1);
 
             _lblTraceRoot = new Label
             {
                 Dock = DockStyle.Top,
-                Height = 24,
+                Height = Math.Max(26, _boldFont.Height + 10),
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 Font = _boldFont,
                 TextAlign = ContentAlignment.MiddleLeft,
@@ -675,7 +878,7 @@ namespace OKO.Excel.Audit
             _txtTraceFormula = new TextBox
             {
                 Dock = DockStyle.Bottom,
-                Height = 62,
+                Height = Math.Max(64, _monoFont.Height * 4 + 12),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
@@ -728,22 +931,41 @@ namespace OKO.Excel.Audit
         {
             var tp = new TabPage("Hygiene") { Padding = new Padding(4) };
 
-            var bar = new Panel { Size = new Size(404, 32), Dock = DockStyle.Top, BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9) };
+            var bar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
+                Padding = new Padding(4, 3, 4, 3)
+            };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
             _lblHygieneSummary = new Label
             {
-                Left = 4,
-                Top = 6,
-                Width = 310,
-                Height = 20,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
                 Font = _boldFont,
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
-                Text = "Pre-share hygiene checklist"
+                Text = "Pre-share hygiene checklist",
+                Margin = new Padding(0, 1, 6, 1)
             };
-            var btnJump = new Button { Text = "Jump", Left = 322, Top = 3, Width = 76, Height = 24, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            var btnJump = new Button
+            {
+                Text = "Jump",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(8, 1, 8, 1),
+                Margin = Padding.Empty
+            };
             btnJump.Click += (s, e) => JumpToSelectedHygieneItem();
-            bar.Controls.AddRange(new Control[] { _lblHygieneSummary, btnJump });
+            bar.Controls.Add(_lblHygieneSummary, 0, 0);
+            bar.Controls.Add(btnJump, 1, 0);
 
             _lvHygiene = CreateCompactListView();
             _lvHygiene.Columns.Add("Status", 64);
@@ -770,7 +992,7 @@ namespace OKO.Excel.Audit
             _txtHygieneDetail = new TextBox
             {
                 Dock = DockStyle.Bottom,
-                Height = 80,
+                Height = Math.Max(82, _monoFont.Height * 5 + 12),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,

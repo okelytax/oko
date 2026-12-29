@@ -28,6 +28,7 @@ namespace OKO.Excel.Audit
         private const string SidePaneProgId = "OKO.ExcelTaskPaneHost";
         private const string SidePaneTitle = "OKO XL — Audit / Trace";
         private const int DefaultSidePaneWidth = 430;
+        public const string ActiveWorkbookCompareToken = "[Active Excel Workbook]";
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -265,12 +266,61 @@ namespace OKO.Excel.Audit
             return PrecedentDependentTracer.Trace(_lastBundle.Snapshot, sheetName, row, col, direction, maxDepth);
         }
 
+        public static bool IsActiveWorkbookCompareInput(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return false;
+            string s = input.Trim();
+            return string.Equals(s, ActiveWorkbookCompareToken, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(s, "ACTIVE", StringComparison.OrdinalIgnoreCase) ||
+                   s.StartsWith(ActiveWorkbookCompareToken + " ", StringComparison.OrdinalIgnoreCase) ||
+                   s.StartsWith(ActiveWorkbookCompareToken + ":", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public string TryGetActiveWorkbookName()
+        {
+            try
+            {
+                dynamic wb = _ctrl.App?.ActiveWorkbook;
+                if (wb == null) return string.Empty;
+                return (Convert.ToString(wb.Name) ?? string.Empty).Trim();
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        public string FormatActiveWorkbookCompareDisplay()
+        {
+            string name = TryGetActiveWorkbookName();
+            return string.IsNullOrEmpty(name) ? string.Empty : $"{ActiveWorkbookCompareToken} — {name}";
+        }
+
         public WorkbookDiffReport CompareOpenXmlFiles(string baselinePath, string revisedPath)
         {
-            WorkbookSnapshot bSnap = OpenXmlWorkbookReader.ReadFromFile(baselinePath);
-            WorkbookSnapshot rSnap = OpenXmlWorkbookReader.ReadFromFile(revisedPath);
-            double tol = _ctrl.BuildAuditOptions(AuditScanScope.WholeWorkbook, string.Empty).CompareNumericTolerance;
-            _lastDiff = WorkbookDiffEngine.Compare(bSnap, rSnap, tol);
+            string baseInput = (baselinePath ?? string.Empty).Trim();
+            string revInput = (revisedPath ?? string.Empty).Trim();
+            bool baseActive = IsActiveWorkbookCompareInput(baseInput);
+            bool revActive = IsActiveWorkbookCompareInput(revInput);
+
+            if (baseActive && revActive)
+            {
+                throw new InvalidOperationException("Select a saved .xlsx or .xlsm file on one side to compare against the active Excel workbook.");
+            }
+            if (string.IsNullOrEmpty(baseInput) || string.IsNullOrEmpty(revInput))
+            {
+                throw new InvalidOperationException("Select both a Baseline workbook and a Revised workbook first.");
+            }
+
+            WorkbookAuditOptions opts = _ctrl.BuildAuditOptions(AuditScanScope.WholeWorkbook, string.Empty);
+            WorkbookSnapshot bSnap = baseActive
+                ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts)
+                : OpenXmlWorkbookReader.ReadFromFile(baseInput, opts.MaxCellsPerSheet);
+            WorkbookSnapshot rSnap = revActive
+                ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts)
+                : OpenXmlWorkbookReader.ReadFromFile(revInput, opts.MaxCellsPerSheet);
+
+            _lastDiff = WorkbookDiffEngine.Compare(bSnap, rSnap, opts.CompareNumericTolerance);
             return _lastDiff;
         }
 
@@ -347,11 +397,12 @@ namespace OKO.Excel.Audit
                 {
                     WorkbookDiffReport diff = CompareOpenXmlFiles(baselinePath, revisedPath);
                     EnsureVisualWindow();
+                    _workbench.SyncDefaultCompareActiveWorkbook(FormatActiveWorkbookCompareDisplay());
                     _workbench.LoadCompareReport(diff);
                 }
                 catch (Exception ex)
                 {
-                    UiPrompts.ShowError("OKO XL - Compare", "Could not compare workbooks: " + ex.Message);
+                    UiPrompts.ShowError("OKO XL - Compare", "Could not compare workbooks: " + FormatComAwareError(ex));
                 }
             });
         }
@@ -569,7 +620,7 @@ namespace OKO.Excel.Audit
 
                     if (targetWb == null)
                     {
-                        string displayWb = !string.IsNullOrEmpty(wantName) ? wantName : Path.GetFileName(wantPath);
+                        string displayWb = !string.IsNullOrEmpty(wantName) ? wantName : SafeExtractWorkbookName(wantPath);
                         UiPrompts.ShowInfo("OKO XL - Workbook Not Open",
                             $"Workbook '{displayWb}' is not currently open in Excel. Open it to jump directly to {sheetName}!{cleanAddr}.");
                         return;
@@ -714,7 +765,7 @@ namespace OKO.Excel.Audit
         {
             if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
             EnsureVisualWindow();
-            _workbench.SetDefaultCompareRevisedPath(TryGetActiveWorkbookSavedPath());
+            _workbench.SyncDefaultCompareActiveWorkbook(FormatActiveWorkbookCompareDisplay());
             ShowVisualWindow(OkoXlVisualTabKind.Compare);
         }
 
@@ -1027,6 +1078,16 @@ namespace OKO.Excel.Audit
                 if (hadWb && _workbench != null && !_workbench.IsDisposed) _workbench.UseWaitCursor = false;
                 if (hadFb && _fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed) _fallbackSidePaneForm.UseWaitCursor = false;
             }
+        }
+
+        internal static string SafeExtractWorkbookName(string pathOrUrl)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrUrl)) return string.Empty;
+            string s = pathOrUrl.Trim();
+            int qIdx = s.IndexOf('?');
+            if (qIdx >= 0) s = s.Substring(0, qIdx);
+            int sep = s.LastIndexOfAny(new[] { '\\', '/' });
+            return sep >= 0 && sep + 1 < s.Length ? s.Substring(sep + 1) : s;
         }
 
         private static string FormatComAwareError(Exception ex)

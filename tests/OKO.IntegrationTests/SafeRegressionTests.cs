@@ -4072,13 +4072,34 @@ namespace OKO.IntegrationTests
                 if (!htmlContent.Contains("default-src 'none'") || htmlContent.Contains("https://") || !htmlContent.Contains("Inputs") || !htmlContent.Contains("Calc"))
                     throw new InvalidOperationException("HTML graph content check failed.");
 
-                // D. Open XML Compare on two real saved .xlsx files on disk
+                // D. Open XML Compare on two real saved .xlsx files on disk AND against the active cloud-URL Excel workbook (both directions!)
                 string baseXlsx = Path.Combine(tempDir, "base.xlsx");
                 string revXlsx = Path.Combine(tempDir, "rev.xlsx");
                 WriteMinimalTestXlsx(baseXlsx, "<row r=\"1\"><c r=\"A1\"><v>10</v></c></row>");
                 WriteMinimalTestXlsx(revXlsx, "<row r=\"1\"><c r=\"A1\"><v>25</v></c></row>");
                 string cmpResult = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "CompareOpenXml", baseXlsx + "|" + revXlsx);
                 if (cmpResult != "DIFFS:1|VBA:None") throw new InvalidOperationException("CompareOpenXml returned: " + cmpResult);
+
+                // Compare uploaded .xlsx file against currently open SharePoint-hosted live Excel workbook (File vs ACTIVE, then swapped ACTIVE vs File, plus ACTIVE|ACTIVE guard)
+                string cmpFileVsActive = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "CompareOpenXml", baseXlsx + "|ACTIVE");
+                if (!cmpFileVsActive.StartsWith("DIFFS:", StringComparison.Ordinal) || cmpFileVsActive == "DIFFS:0|VBA:None")
+                    throw new InvalidOperationException("CompareOpenXml (file vs ACTIVE) returned unexpected result: " + cmpFileVsActive);
+                var liveDiff1 = (OKO.Core.Excel.Audit.WorkbookDiffReport)auditCommands.GetType().GetProperty("LastDiff").GetValue(auditCommands);
+                Require(liveDiff1 != null && !liveDiff1.BaselineIsLiveSession && liveDiff1.RevisedIsLiveSession);
+                Require(liveDiff1.RevisedWorkbookName == "AuditModel.xlsx" && sourceMutations == 0);
+
+                string cmpActiveVsFile = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "CompareOpenXml", "ACTIVE|" + revXlsx);
+                if (!cmpActiveVsFile.StartsWith("DIFFS:", StringComparison.Ordinal) || cmpActiveVsFile == "DIFFS:0|VBA:None")
+                    throw new InvalidOperationException("CompareOpenXml (ACTIVE vs file) returned unexpected result: " + cmpActiveVsFile);
+                var liveDiff2 = (OKO.Core.Excel.Audit.WorkbookDiffReport)auditCommands.GetType().GetProperty("LastDiff").GetValue(auditCommands);
+                Require(liveDiff2 != null && liveDiff2.BaselineIsLiveSession && !liveDiff2.RevisedIsLiveSession);
+                Require(liveDiff2.BaselineWorkbookName == "AuditModel.xlsx" && sourceMutations == 0);
+
+                string cmpBothActive = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "CompareOpenXml", "ACTIVE|ACTIVE");
+                Require(cmpBothActive.StartsWith("ERROR:", StringComparison.Ordinal) && cmpBothActive.Contains("saved .xlsx"));
+
+                // SafeExtractWorkbookName handles SharePoint URLs with query strings without throwing Path.GetFileName ArgumentException!
+                Require((string)Call(auditCommands.GetType(), "SafeExtractWorkbookName", "https://contoso.sharepoint.com/sites/fin/AuditModel.xlsx?web=1") == "AuditModel.xlsx");
 
                 // E. Paste reference & link to comment (blank cell -> AddCommentThreaded, existing thread -> AddReply, existing legacy Note -> confirm prompt)
                 ClipboardHelper.AutomationReadTextHook = () => prevClipText;
@@ -4156,16 +4177,23 @@ namespace OKO.IntegrationTests
                 Require(comVis != null && comVis.Value);
                 Require(guidAttr != null && string.Equals(guidAttr.Value, "E220D4B2-8C3E-4D9F-8B22-000100000011", StringComparison.OrdinalIgnoreCase));
                 Require(progAttr != null && string.Equals(progAttr.Value, "OKO.ExcelTaskPaneHost", StringComparison.Ordinal));
-                using (var hostInst = (IDisposable)Activator.CreateInstance(sidePaneType))
+                using (var hostInst = (System.Windows.Forms.Control)Activator.CreateInstance(sidePaneType))
                 {
                     Require(hostInst != null);
+                    // Programmatic zero-overlap layout verification at both default (420px) and narrow minimum (300px) docked widths!
+                    hostInst.CreateControl();
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(hostInst, new System.Drawing.Size(420, 680));
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(hostInst, new System.Drawing.Size(300, 540));
                 }
-                // Also construct & dispose the wide Visualise & Compare window and fallback side window to verify SplitContainer/DPI layouts!
+                // Also construct & dispose the wide Visualise & Compare window and fallback side window to verify zero overlaps across default & minimum widths!
                 object auditCmds = ctrlReloaded.GetType().GetField("_auditCommands", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ctrlReloaded);
                 Type visualWinType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlWorkbenchForm", true);
-                using (var visWin = (IDisposable)Activator.CreateInstance(visualWinType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { auditCmds }, null))
+                using (var visWin = (System.Windows.Forms.Form)Activator.CreateInstance(visualWinType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { auditCmds }, null))
                 {
                     Require(visWin != null);
+                    visWin.CreateControl();
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(visWin, new System.Drawing.Size(1104, 701));
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(visWin, new System.Drawing.Size(860, 560));
                 }
                 Type fallbackWinType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlSidePaneFallbackForm", true);
                 using (var fbWin = (IDisposable)Activator.CreateInstance(fallbackWinType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { auditCmds }, null))
@@ -4192,6 +4220,83 @@ namespace OKO.IntegrationTests
                 ClipboardHelper.AutomationReadTextHook = null;
                 UiPrompts.AutomationHook = null;
                 try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static void VerifyNoVisibleSiblingOverlapsAcrossTabs(System.Windows.Forms.Control root, System.Drawing.Size size)
+        {
+            root.Size = size;
+            root.PerformLayout();
+            var tabControls = new List<System.Windows.Forms.TabControl>();
+            FindControlsOfType(root, tabControls);
+            if (tabControls.Count == 0)
+            {
+                AssertNoOverlapsRecursive(root, root.GetType().Name + "@" + size.Width + "x" + size.Height);
+                return;
+            }
+            foreach (var tc in tabControls)
+            {
+                for (int i = 0; i < tc.TabPages.Count; i++)
+                {
+                    tc.SelectedIndex = i;
+                    tc.TabPages[i].PerformLayout();
+                    root.PerformLayout();
+                    AssertNoOverlapsRecursive(root, $"{root.GetType().Name}[{tc.TabPages[i].Text}]@{size.Width}x{size.Height}");
+                }
+            }
+        }
+
+        private static void FindControlsOfType<T>(System.Windows.Forms.Control parent, List<T> found) where T : System.Windows.Forms.Control
+        {
+            foreach (System.Windows.Forms.Control c in parent.Controls)
+            {
+                if (c is T match) found.Add(match);
+                FindControlsOfType(c, found);
+            }
+        }
+
+        private static void AssertNoOverlapsRecursive(System.Windows.Forms.Control container, string context)
+        {
+            if (container is System.Windows.Forms.TabControl tc)
+            {
+                if (tc.SelectedTab != null) AssertNoOverlapsRecursive(tc.SelectedTab, context);
+                return;
+            }
+            if (container is System.Windows.Forms.SplitContainer sc)
+            {
+                AssertNoOverlapsRecursive(sc.Panel1, context);
+                AssertNoOverlapsRecursive(sc.Panel2, context);
+                return;
+            }
+
+            var visibleKids = new List<System.Windows.Forms.Control>();
+            foreach (System.Windows.Forms.Control c in container.Controls)
+            {
+                if (c.Visible && c.Width > 0 && c.Height > 0) visibleKids.Add(c);
+            }
+
+            for (int i = 0; i < visibleKids.Count; i++)
+            {
+                for (int j = i + 1; j < visibleKids.Count; j++)
+                {
+                    var a = visibleKids[i];
+                    var b = visibleKids[j];
+                    var inter = System.Drawing.Rectangle.Intersect(a.Bounds, b.Bounds);
+                    if (inter.Width > 1 && inter.Height > 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"UI overlap detected in {context} inside {container.GetType().Name}: " +
+                            $"{a.GetType().Name}('{a.Text}', {a.Bounds}) overlaps {b.GetType().Name}('{b.Text}', {b.Bounds}) by {inter.Width}x{inter.Height}px.");
+                    }
+                }
+            }
+
+            foreach (var kid in visibleKids)
+            {
+                if (kid.HasChildren && !(kid is System.Windows.Forms.NumericUpDown))
+                {
+                    AssertNoOverlapsRecursive(kid, context);
+                }
             }
         }
 

@@ -305,7 +305,7 @@
         </group>
 
         <group id="grpXlCompare" label="Compare">
-          <button id="btnXlCompare" label="Compare Workbooks" keytip="CW" size="large" imageMso="ViewSideBySide" onAction="OnOkoXlAction" tag="CompareWorkbooks" screentip="Compare saved .xlsx / .xlsm files" supertip="Compare any two saved .xlsx/.xlsm files offline with automatic row/column insert &amp; delete alignment, formula/value/name/link diffs, and VBA macro hash checks." />
+          <button id="btnXlCompare" label="Compare Workbooks" keytip="CW" size="large" imageMso="ViewSideBySide" onAction="OnOkoXlAction" tag="CompareWorkbooks" screentip="Compare workbooks" supertip="Compare a saved .xlsx/.xlsm file against the currently open Excel workbook (including unsaved edits and OneDrive/SharePoint files), or compare any two closed files offline with automatic row/column insert &amp; delete alignment." />
         </group>
 
         <group id="grpXlReports" label="Comments &amp;&amp; Reports">

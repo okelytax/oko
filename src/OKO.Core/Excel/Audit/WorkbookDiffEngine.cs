@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
 
@@ -46,10 +47,31 @@ namespace OKO.Core.Excel.Audit
             {
                 BaselinePath = string.IsNullOrEmpty(baseline.FullPath) ? baseline.WorkbookName : baseline.FullPath,
                 RevisedPath = string.IsNullOrEmpty(revised.FullPath) ? revised.WorkbookName : revised.FullPath,
+                BaselineWorkbookName = baseline.WorkbookName ?? string.Empty,
+                RevisedWorkbookName = revised.WorkbookName ?? string.Empty,
+                BaselineIsLiveSession = baseline.IsLiveSession,
+                RevisedIsLiveSession = revised.IsLiveSession,
                 VbaStatus = ClassifyVbaDiff(baseline, revised)
             };
 
-            if (report.VbaStatus != "None" && report.VbaStatus != "Unchanged")
+            if (baseline.Warnings != null)
+            {
+                foreach (string w in baseline.Warnings)
+                {
+                    if (!string.IsNullOrWhiteSpace(w)) report.Warnings.Add("[Baseline] " + w);
+                }
+            }
+            if (revised.Warnings != null)
+            {
+                foreach (string w in revised.Warnings)
+                {
+                    if (!string.IsNullOrWhiteSpace(w)) report.Warnings.Add("[Revised] " + w);
+                }
+            }
+
+            if (report.VbaStatus != "None" &&
+                report.VbaStatus != "Unchanged" &&
+                !report.VbaStatus.StartsWith("Present (Live", StringComparison.Ordinal))
             {
                 report.StructuralDiffs.Add($"[VBA Project] {report.VbaStatus}");
             }
@@ -144,11 +166,21 @@ namespace OKO.Core.Excel.Audit
             if (!b.HasVbaProject && r.HasVbaProject) return "Added";
             if (b.HasVbaProject && !r.HasVbaProject) return "Removed";
 
-            // NEVER report "Unchanged" if either hash is an "OVERSIZED" or missing sentinel!
-            if (string.IsNullOrWhiteSpace(b.VbaProjectSha256) ||
-                string.IsNullOrWhiteSpace(r.VbaProjectSha256) ||
-                b.VbaProjectSha256.StartsWith("OVERSIZED", StringComparison.OrdinalIgnoreCase) ||
-                r.VbaProjectSha256.StartsWith("OVERSIZED", StringComparison.OrdinalIgnoreCase))
+            // NEVER report "Unchanged" if either hash is an "OVERSIZED" sentinel!
+            if ((!string.IsNullOrWhiteSpace(b.VbaProjectSha256) && b.VbaProjectSha256.StartsWith("OVERSIZED", StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(r.VbaProjectSha256) && r.VbaProjectSha256.StartsWith("OVERSIZED", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "Unverified (Oversized)";
+            }
+
+            // Live Excel COM snapshots intentionally avoid reading vbaProject.bin (zero VBA trust required)
+            if ((b.IsLiveSession && string.IsNullOrWhiteSpace(b.VbaProjectSha256)) ||
+                (r.IsLiveSession && string.IsNullOrWhiteSpace(r.VbaProjectSha256)))
+            {
+                return "Present (Live — not hashed)";
+            }
+
+            if (string.IsNullOrWhiteSpace(b.VbaProjectSha256) || string.IsNullOrWhiteSpace(r.VbaProjectSha256))
             {
                 return "Unverified (Oversized)";
             }
@@ -163,13 +195,13 @@ namespace OKO.Core.Excel.Audit
             var bMap = new Dictionary<string, DefinedNameSnapshot>(StringComparer.OrdinalIgnoreCase);
             foreach (var n in b.DefinedNames.Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name)))
             {
-                string k = (n.ScopeSheet ?? "") + "!" + n.Name;
+                string k = BuildDefinedNameKey(n);
                 if (!bMap.ContainsKey(k)) bMap[k] = n;
             }
             var rMap = new Dictionary<string, DefinedNameSnapshot>(StringComparer.OrdinalIgnoreCase);
             foreach (var n in r.DefinedNames.Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name)))
             {
-                string k = (n.ScopeSheet ?? "") + "!" + n.Name;
+                string k = BuildDefinedNameKey(n);
                 if (!rMap.ContainsKey(k)) rMap[k] = n;
             }
 
@@ -181,7 +213,9 @@ namespace OKO.Core.Excel.Audit
                 }
                 else
                 {
-                    bool refChanged = !string.Equals(kv.Value.RefersTo, rName.RefersTo, StringComparison.OrdinalIgnoreCase);
+                    string bRefNorm = NormalizeDefinedNameRefersTo(kv.Value.RefersTo);
+                    string rRefNorm = NormalizeDefinedNameRefersTo(rName.RefersTo);
+                    bool refChanged = !string.Equals(bRefNorm, rRefNorm, StringComparison.Ordinal);
                     bool visChanged = kv.Value.Visible != rName.Visible;
                     if (refChanged || visChanged)
                     {
@@ -199,6 +233,25 @@ namespace OKO.Core.Excel.Audit
             }
         }
 
+        private static string BuildDefinedNameKey(DefinedNameSnapshot dn)
+        {
+            // Open XML prefixes built-in Excel names with "_xlnm." (e.g. _xlnm.Print_Area), whereas live Excel COM omits "_xlnm.".
+            string cleanName = (dn.Name ?? string.Empty).Trim();
+            if (cleanName.StartsWith("_xlnm.", StringComparison.OrdinalIgnoreCase))
+            {
+                cleanName = cleanName.Substring(6);
+            }
+            return (dn.ScopeSheet ?? string.Empty) + "!" + cleanName;
+        }
+
+        private static string NormalizeDefinedNameRefersTo(string refersTo)
+        {
+            if (string.IsNullOrWhiteSpace(refersTo)) return string.Empty;
+            string s = refersTo.Trim();
+            if (!s.StartsWith("=", StringComparison.Ordinal)) s = "=" + s;
+            return ExcelFormulaReferenceParser.NormalizeFormulaForDiff(s);
+        }
+
         private static string FormatNameLabel(DefinedNameSnapshot dn)
         {
             return string.IsNullOrEmpty(dn.ScopeSheet) ? dn.Name : $"{dn.ScopeSheet}!{dn.Name}";
@@ -206,10 +259,62 @@ namespace OKO.Core.Excel.Audit
 
         private static void CompareExternalLinks(WorkbookSnapshot b, WorkbookSnapshot r, List<string> diffs)
         {
-            var bSet = new HashSet<string>(b.ExternalLinkSources ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
-            var rSet = new HashSet<string>(r.ExternalLinkSources ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
-            foreach (string x in bSet.Where(x => !rSet.Contains(x))) diffs.Add("[Removed External Link] " + x);
-            foreach (string x in rSet.Where(x => !bSet.Contains(x))) diffs.Add("[Added External Link] " + x);
+            var bMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string x in b.ExternalLinkSources ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(x)) continue;
+                string key = NormalizeExternalLinkKey(x, b.FullPath);
+                if (!bMap.ContainsKey(key)) bMap[key] = x;
+            }
+            var rMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string x in r.ExternalLinkSources ?? new List<string>())
+            {
+                if (string.IsNullOrWhiteSpace(x)) continue;
+                string key = NormalizeExternalLinkKey(x, r.FullPath);
+                if (!rMap.ContainsKey(key)) rMap[key] = x;
+            }
+            foreach (var kv in bMap)
+            {
+                if (!rMap.ContainsKey(kv.Key)) diffs.Add("[Removed External Link] " + kv.Value);
+            }
+            foreach (var kv in rMap)
+            {
+                if (!bMap.ContainsKey(kv.Key)) diffs.Add("[Added External Link] " + kv.Value);
+            }
+        }
+
+        private static string NormalizeExternalLinkKey(string rawLink, string workbookFullPath)
+        {
+            string s = (rawLink ?? string.Empty).Trim();
+            if (s.StartsWith("[DDE]", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("[OLE]", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return s;
+            }
+            if (s.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s.Substring(8);
+            }
+            else if (s.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                s = @"\\" + s.Substring(7);
+            }
+            s = s.Replace('/', '\\');
+            bool isRooted = (s.Length >= 2 && s[1] == ':') || s.StartsWith(@"\\", StringComparison.Ordinal);
+            if (!isRooted && !string.IsNullOrWhiteSpace(workbookFullPath) &&
+                !workbookFullPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !workbookFullPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(workbookFullPath);
+                    if (!string.IsNullOrEmpty(dir)) s = Path.GetFullPath(Path.Combine(dir, s));
+                }
+                catch { }
+            }
+            return s;
         }
 
         private static SheetAlignmentData AlignSheet(SheetSnapshot bSheet, SheetSnapshot rSheet, double numericTolerance)

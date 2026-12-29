@@ -49,6 +49,7 @@ namespace OKO.Excel.Audit
                 WorkbookName = SafeString(() => wb.Name) ?? "Workbook",
                 FullPath = SafeString(() => wb.FullName) ?? string.Empty,
                 ActiveSheetName = SafeString(() => app.ActiveSheet?.Name) ?? string.Empty,
+                IsLiveSession = true,
                 CapturedUtc = DateTime.UtcNow
             };
 
@@ -99,7 +100,12 @@ namespace OKO.Excel.Audit
                             scopeSheet = fullName.Substring(0, bang).Trim('\'').Replace("''", "'");
                             localName = fullName.Substring(bang + 1);
                         }
-                        string refersTo = SafeString(() => nm.RefersTo) ?? string.Empty;
+                        string refersTo = (SafeString(() => nm.RefersTo) ?? string.Empty).Trim();
+                        if (!string.IsNullOrEmpty(refersTo) && !refersTo.StartsWith("=", StringComparison.Ordinal))
+                        {
+                            refersTo = "=" + refersTo;
+                        }
+                        refersTo = ExcelFormulaReferenceParser.StripXlfnOutsideStrings(refersTo, stripXlpm: true);
                         bool visible = true;
                         try { visible = Convert.ToBoolean(nm.Visible); } catch { }
                         snap.DefinedNames.Add(new DefinedNameSnapshot

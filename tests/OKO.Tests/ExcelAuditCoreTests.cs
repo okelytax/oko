@@ -601,6 +601,115 @@ namespace OKO.Tests
             Assert.Contains("encrypted", oleErr);
         }
 
+        [Test]
+        public static void OpenXmlReaderResolvesOfficeDocumentWhenExtendedPropertiesAppearsFirstAndLiveCompareMaintainsParity()
+        {
+            string syntheticDir = Path.Combine(Path.GetTempPath(), "OkoTestModels");
+            string syntheticRefPath = Path.Combine(syntheticDir, "Ref.xlsx");
+            string syntheticRefUri = new Uri(syntheticRefPath).AbsoluteUri;
+            string syntheticModelPath = Path.Combine(syntheticDir, "Model.xlsm");
+
+            // 1. Real Excel 365 writes extended-properties ("docProps/app.xml") BEFORE officeDocument ("xl/workbook.xml") in _rels/.rels.
+            // Both URIs contain "officeDocument", so DiscoverWorkbookPath MUST match the exact "/officeDocument" suffix!
+            byte[] excel365Bytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    WriteZipText(zip, "_rels/.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" Target=\"docProps/app.xml\"/>" +
+                        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>" +
+                        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>" +
+                        "</Relationships>");
+                    WriteZipText(zip, "docProps/app.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Properties/>");
+                    WriteZipText(zip, "xl/workbook.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
+                        "<sheets><sheet name=\"Model\" sheetId=\"1\" r:id=\"rId1\"/></sheets>" +
+                        "<definedNames>" +
+                        "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">Model!$A$1:$C$5</definedName>" +
+                        "<definedName name=\"TaxRate\">=Model!$B$1</definedName>" +
+                        "</definedNames>" +
+                        "</workbook>");
+                    WriteZipText(zip, "xl/_rels/workbook.xml.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
+                        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink\" Target=\"externalLinks/externalLink1.xml\"/>" +
+                        "</Relationships>");
+                    WriteZipText(zip, "xl/externalLinks/externalLink1.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><externalLink xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>");
+                    WriteZipText(zip, "xl/externalLinks/_rels/externalLink1.xml.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath\" Target=\"" + syntheticRefUri + "\" TargetMode=\"External\"/>" +
+                        "</Relationships>");
+                    WriteZipText(zip, "xl/worksheets/sheet1.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
+                        "<sheetData>" +
+                        "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Rate</t></is></c><c r=\"B1\"><v>0.3</v></c></row>" +
+                        "<row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>Tax</t></is></c><c r=\"B2\"><f>_xlfn.XLOOKUP(\"Rate\",A1:A1,B1:B1)*100</f><v>30</v></c></row>" +
+                        "</sheetData></worksheet>");
+                    WriteZipText(zip, "xl/vbaProject.bin", "MACRO-V1");
+                }
+                excel365Bytes = ms.ToArray();
+            }
+
+            WorkbookSnapshot fileSnap;
+            using (var ms = new MemoryStream(excel365Bytes))
+            {
+                fileSnap = OpenXmlWorkbookReader.ReadFromStream(ms, "Model.xlsm");
+            }
+            fileSnap.FullPath = syntheticModelPath;
+
+            Assert.AreEqual(1, fileSnap.Sheets.Count);
+            Assert.AreEqual("Model", fileSnap.Sheets[0].Name);
+            Assert.IsTrue(fileSnap.Sheets[0].TryGetCell(2, 2, out var fCell));
+            Assert.AreEqual("=XLOOKUP(\"Rate\",A1:A1,B1:B1)*100", fCell.Formula);
+
+            // 2. Identical live Excel COM snapshot (no _xlnm. prefix on Print_Area, Windows backslash ExternalLink, unhashed live VBA):
+            // must produce 0 differences and transparent live VBA status (never "Unverified (Oversized)")!
+            var liveSnap = new WorkbookSnapshot
+            {
+                WorkbookName = "Model.xlsm",
+                FullPath = syntheticModelPath,
+                IsLiveSession = true,
+                HasVbaProject = true,
+                VbaProjectSha256 = string.Empty
+            };
+            liveSnap.DefinedNames.Add(new DefinedNameSnapshot { Name = "Print_Area", ScopeSheet = "Model", RefersTo = "=Model!$A$1:$C$5", Visible = true });
+            liveSnap.DefinedNames.Add(new DefinedNameSnapshot { Name = "TaxRate", ScopeSheet = string.Empty, RefersTo = "=Model!$B$1", Visible = true });
+            liveSnap.ExternalLinkSources.Add(syntheticRefPath);
+            var liveSheet = new SheetSnapshot { Name = "Model", Index = 1 };
+            SetText(liveSheet, 1, 1, "Rate");
+            SetNum(liveSheet, 1, 2, 0.3);
+            SetText(liveSheet, 2, 1, "Tax");
+            SetFormula(liveSheet, 2, 2, "=XLOOKUP(\"Rate\",A1:A1,B1:B1)*100", 30.0);
+            liveSnap.Sheets.Add(liveSheet);
+
+            var identicalDiff = WorkbookDiffEngine.Compare(fileSnap, liveSnap, 1e-9);
+            Assert.AreEqual(0, identicalDiff.TotalDifferences);
+            Assert.IsFalse(identicalDiff.BaselineIsLiveSession);
+            Assert.IsTrue(identicalDiff.RevisedIsLiveSession);
+            Assert.AreEqual("Present (Live — not hashed)", identicalDiff.VbaStatus);
+
+            // 3. Simulate unsaved live edit in Excel (Rate 0.3 -> 0.35, Tax 30 -> 35) and compare in BOTH directions!
+            SetNum(liveSheet, 1, 2, 0.35);
+            SetFormula(liveSheet, 2, 2, "=XLOOKUP(\"Rate\",A1:A1,B1:B1)*100", 35.0);
+            var liveRevDiff = WorkbookDiffEngine.Compare(fileSnap, liveSnap, 1e-9);
+            Assert.AreEqual(2, liveRevDiff.TotalDifferences);
+            Assert.IsTrue(liveRevDiff.CellDiffs.Any(d => d.RevisedAddress == "B1" && d.Kind == CellDiffKind.ValueChanged));
+            Assert.IsTrue(liveRevDiff.CellDiffs.Any(d => d.RevisedAddress == "B2" && d.Kind == CellDiffKind.ValueChanged));
+
+            var liveBaseDiff = WorkbookDiffEngine.Compare(liveSnap, fileSnap, 1e-9);
+            Assert.AreEqual(2, liveBaseDiff.TotalDifferences);
+            Assert.IsTrue(liveBaseDiff.BaselineIsLiveSession);
+            Assert.IsFalse(liveBaseDiff.RevisedIsLiveSession);
+        }
+
         private static void SetNum(SheetSnapshot s, int r, int c, double val)
         {
             s.SetCell(new CellSnapshot

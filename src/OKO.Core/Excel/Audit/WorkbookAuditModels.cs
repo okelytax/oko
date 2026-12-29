@@ -206,6 +206,7 @@ namespace OKO.Core.Excel.Audit
         public string WorkbookName { get; set; } = string.Empty;
         public string FullPath { get; set; } = string.Empty;
         public string ActiveSheetName { get; set; } = string.Empty;
+        public bool IsLiveSession { get; set; }
         public bool HasVbaProject { get; set; }
         public string VbaProjectSha256 { get; set; } = string.Empty;
         public List<SheetSnapshot> Sheets { get; set; } = new List<SheetSnapshot>();
@@ -429,7 +430,11 @@ namespace OKO.Core.Excel.Audit
     {
         public string BaselinePath { get; set; } = string.Empty;
         public string RevisedPath { get; set; } = string.Empty;
-        public string VbaStatus { get; set; } = "None"; // None, Unchanged, Added, Removed, Modified, Unverified (Oversized)
+        public string BaselineWorkbookName { get; set; } = string.Empty;
+        public string RevisedWorkbookName { get; set; } = string.Empty;
+        public bool BaselineIsLiveSession { get; set; }
+        public bool RevisedIsLiveSession { get; set; }
+        public string VbaStatus { get; set; } = "None"; // None, Unchanged, Added, Removed, Modified, Present (Live — not hashed), Unverified (Oversized)
         public bool HasSheetOrderChanged { get; set; }
         public bool CellDiffsTruncated { get; set; }
         public int UncappedCellDiffCount { get; set; }
@@ -438,6 +443,7 @@ namespace OKO.Core.Excel.Audit
         public List<string> StructuralDiffs { get; set; } = new List<string>();
         public List<string> DefinedNameDiffs { get; set; } = new List<string>();
         public List<string> ExternalLinkDiffs { get; set; } = new List<string>();
+        public List<string> Warnings { get; set; } = new List<string>();
         public int TotalDifferences =>
             Math.Max(UncappedCellDiffCount, CellDiffs.Count) +
             StructuralDiffs.Count +
