@@ -6,7 +6,7 @@ It runs **100% locally on your Windows PC**, needs **no administrator rights**, 
 
 ---
 
-## Visual Tour (Real Screenshots)
+## Visual Tour
 
 ### Excel — `OKO XL` Audit, Visualisation, Tracing & Compare (Optional Tab)
 
