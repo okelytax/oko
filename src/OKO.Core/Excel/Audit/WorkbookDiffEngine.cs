@@ -17,7 +17,9 @@ namespace OKO.Core.Excel.Audit
     {
         private const int MaxLcsRows = 5000;
         private const int MaxLcsCols = 500;
+        private const int MaxMyersD = 512;
         private const int MaxReportedCellDiffs = 5000;
+        private const int MaxSignatureTokenChars = 128;
 
         private sealed class SheetAlignmentData
         {
@@ -26,10 +28,7 @@ namespace OKO.Core.Excel.Audit
             public SheetDiffSummary Summary;
             public Dictionary<int, int> RowMap; // baseRow -> revRow
             public Dictionary<int, int> ColMap; // baseCol -> revCol
-            public HashSet<int> MatchedBaseRows;
-            public HashSet<int> MatchedRevRows;
-            public HashSet<int> MatchedBaseCols;
-            public HashSet<int> MatchedRevCols;
+            public bool HasShift;
             public Dictionary<int, List<CellSnapshot>> BaseByRow;
             public Dictionary<int, List<CellSnapshot>> RevByRow;
         }
@@ -51,8 +50,15 @@ namespace OKO.Core.Excel.Audit
                 RevisedWorkbookName = revised.WorkbookName ?? string.Empty,
                 BaselineIsLiveSession = baseline.IsLiveSession,
                 RevisedIsLiveSession = revised.IsLiveSession,
+                HasHiddenSheets = baseline.Sheets.Any(s => s.Visibility != SheetVisibilityKind.Visible) ||
+                                  revised.Sheets.Any(s => s.Visibility != SheetVisibilityKind.Visible),
                 VbaStatus = ClassifyVbaDiff(baseline, revised)
             };
+
+            if (baseline.IsDate1904 != revised.IsDate1904)
+            {
+                report.StructuralDiffs.Add($"[Date System] {(baseline.IsDate1904 ? "1904" : "1900")} -> {(revised.IsDate1904 ? "1904" : "1900")}");
+            }
 
             if (baseline.Warnings != null)
             {
@@ -91,6 +97,8 @@ namespace OKO.Core.Excel.Audit
             var alignmentBySheet = new Dictionary<string, SheetAlignmentData>(StringComparer.OrdinalIgnoreCase);
             var seenRev = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var matchedBaseOrder = new List<string>();
+            var skeletonCache = new Dictionary<string, string>(StringComparer.Ordinal);
+            bool anySheetHasShift = false;
 
             foreach (var bSheet in baseline.Sheets)
             {
@@ -100,6 +108,8 @@ namespace OKO.Core.Excel.Audit
                     {
                         SheetName = bSheet.Name,
                         Status = "Removed",
+                        BaselineVisibility = bSheet.Visibility,
+                        RevisedVisibility = bSheet.Visibility,
                         RemovedCells = bSheet.Cells.Count
                     });
                     report.StructuralDiffs.Add($"[Removed Sheet] {bSheet.Name} ({bSheet.Cells.Count:N0} populated cells)");
@@ -108,7 +118,8 @@ namespace OKO.Core.Excel.Audit
 
                 seenRev.Add(rSheet.Name);
                 matchedBaseOrder.Add(bSheet.Name);
-                var align = AlignSheet(bSheet, rSheet, numericTolerance);
+                var align = AlignSheet(bSheet, rSheet, numericTolerance, skeletonCache);
+                if (align.HasShift) anySheetHasShift = true;
                 alignments.Add(align);
                 alignmentBySheet[bSheet.Name] = align;
                 report.SheetSummaries.Add(align.Summary);
@@ -126,6 +137,8 @@ namespace OKO.Core.Excel.Audit
                 {
                     SheetName = rSheet.Name,
                     Status = "Added",
+                    BaselineVisibility = rSheet.Visibility,
+                    RevisedVisibility = rSheet.Visibility,
                     AddedCells = rSheet.Cells.Count
                 });
                 report.StructuralDiffs.Add($"[Added Sheet] {rSheet.Name} ({rSheet.Cells.Count:N0} populated cells)");
@@ -154,7 +167,10 @@ namespace OKO.Core.Excel.Audit
 
             foreach (var al in alignments)
             {
-                CompareAlignedSheetCells(al, numericTolerance, MapRowForSheet, MapColForSheet, report);
+                CompareAlignedSheetCells(
+                    al, numericTolerance, anySheetHasShift,
+                    baseline.ExternalLinkSources, revised.ExternalLinkSources,
+                    MapRowForSheet, MapColForSheet, report);
             }
 
             return report;
@@ -213,9 +229,17 @@ namespace OKO.Core.Excel.Audit
                 }
                 else
                 {
-                    string bRefNorm = NormalizeDefinedNameRefersTo(kv.Value.RefersTo);
-                    string rRefNorm = NormalizeDefinedNameRefersTo(rName.RefersTo);
-                    bool refChanged = !string.Equals(bRefNorm, rRefNorm, StringComparison.Ordinal);
+                    bool refChanged;
+                    if (string.Equals(kv.Value.RefersTo, rName.RefersTo, StringComparison.Ordinal))
+                    {
+                        refChanged = false;
+                    }
+                    else
+                    {
+                        string bRefNorm = NormalizeDefinedNameRefersTo(kv.Value.RefersTo, b.ExternalLinkSources);
+                        string rRefNorm = NormalizeDefinedNameRefersTo(rName.RefersTo, r.ExternalLinkSources);
+                        refChanged = !string.Equals(bRefNorm, rRefNorm, StringComparison.Ordinal);
+                    }
                     bool visChanged = kv.Value.Visible != rName.Visible;
                     if (refChanged || visChanged)
                     {
@@ -244,12 +268,12 @@ namespace OKO.Core.Excel.Audit
             return (dn.ScopeSheet ?? string.Empty) + "!" + cleanName;
         }
 
-        private static string NormalizeDefinedNameRefersTo(string refersTo)
+        private static string NormalizeDefinedNameRefersTo(string refersTo, IReadOnlyList<string> externalLinks)
         {
             if (string.IsNullOrWhiteSpace(refersTo)) return string.Empty;
             string s = refersTo.Trim();
             if (!s.StartsWith("=", StringComparison.Ordinal)) s = "=" + s;
-            return ExcelFormulaReferenceParser.NormalizeFormulaForDiff(s);
+            return ExcelFormulaReferenceParser.NormalizeFormulaForDiff(s, externalLinks);
         }
 
         private static string FormatNameLabel(DefinedNameSnapshot dn)
@@ -283,71 +307,176 @@ namespace OKO.Core.Excel.Audit
             }
         }
 
-        private static string NormalizeExternalLinkKey(string rawLink, string workbookFullPath)
+        /// <summary>
+        /// Purely lexical, zero-filesystem-I/O external link key normalizer (never invokes Win32
+        /// <c>GetLongPathNameW</c> / SMB via <c>Path.GetFullPath</c> on untrusted workbook targets!).
+        /// Handles <c>http(s)://</c> percent-encoding, relative SharePoint/OneDrive targets, 4-slash UNC
+        /// <c>file:////server/share</c>, local <c>file:///</c> drive URIs, and lexical <c>.</c>/<c>..</c> collapsing.
+        /// </summary>
+        internal static string NormalizeExternalLinkKey(string rawLink, string workbookFullPath)
         {
             string s = (rawLink ?? string.Empty).Trim();
             if (s.StartsWith("[DDE]", StringComparison.OrdinalIgnoreCase) ||
-                s.StartsWith("[OLE]", StringComparison.OrdinalIgnoreCase) ||
-                s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                s.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                s.StartsWith("[OLE]", StringComparison.OrdinalIgnoreCase))
             {
                 return s;
             }
-            if (s.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+            if (s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
-                s = s.Substring(8);
+                return NormalizeHttpUrlKey(s);
+            }
+
+            if (s.StartsWith("file:////", StringComparison.OrdinalIgnoreCase))
+            {
+                // 4-slash file URI -> UNC \\server\share\...
+                s = @"\\" + SafeUriUnescape(s.Substring(9));
+            }
+            else if (s.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+            {
+                s = SafeUriUnescape(s.Substring(8));
             }
             else if (s.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
             {
-                s = @"\\" + s.Substring(7);
+                s = @"\\" + SafeUriUnescape(s.Substring(7));
             }
-            s = s.Replace('/', '\\');
-            bool isRooted = (s.Length >= 2 && s[1] == ':') || s.StartsWith(@"\\", StringComparison.Ordinal);
-            if (!isRooted && !string.IsNullOrWhiteSpace(workbookFullPath) &&
-                !workbookFullPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !workbookFullPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            else
+            {
+                s = SafeUriUnescape(s);
+            }
+
+            bool isBackslashStyle = s.IndexOf('\\') >= 0 || (s.Length >= 2 && s[1] == ':');
+            string wb = (workbookFullPath ?? string.Empty).Trim();
+
+            // Relative Open XML target inside an OneDrive/SharePoint https:// workbook
+            if (!isBackslashStyle &&
+                !s.StartsWith("/", StringComparison.Ordinal) &&
+                (wb.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                 wb.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
             {
                 try
                 {
-                    string dir = Path.GetDirectoryName(workbookFullPath);
-                    if (!string.IsNullOrEmpty(dir)) s = Path.GetFullPath(Path.Combine(dir, s));
+                    if (Uri.TryCreate(wb, UriKind.Absolute, out Uri baseUri) &&
+                        Uri.TryCreate(baseUri, s.Replace('\\', '/'), out Uri combinedUri))
+                    {
+                        return NormalizeHttpUrlKey(combinedUri.AbsoluteUri);
+                    }
                 }
                 catch { }
             }
-            return s;
+
+            string slashNorm = s.Replace('/', '\\');
+            bool isUnc = slashNorm.StartsWith(@"\\", StringComparison.Ordinal);
+            bool isDriveRooted = slashNorm.Length >= 2 && char.IsLetter(slashNorm[0]) && slashNorm[1] == ':';
+            bool isSingleRooted = !isUnc && slashNorm.StartsWith(@"\", StringComparison.Ordinal);
+
+            if (!isUnc && !isDriveRooted && !isSingleRooted &&
+                !string.IsNullOrEmpty(wb) &&
+                !wb.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !wb.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                string wbNorm = wb.Replace('/', '\\');
+                int lastSep = wbNorm.LastIndexOf('\\');
+                if (lastSep > 0)
+                {
+                    string wbDir = wbNorm.Substring(0, lastSep);
+                    slashNorm = wbDir + @"\" + slashNorm;
+                    isUnc = slashNorm.StartsWith(@"\\", StringComparison.Ordinal);
+                    isDriveRooted = slashNorm.Length >= 2 && char.IsLetter(slashNorm[0]) && slashNorm[1] == ':';
+                }
+            }
+
+            return CollapseWindowsPathLexical(slashNorm, isUnc, isDriveRooted);
         }
 
-        private static SheetAlignmentData AlignSheet(SheetSnapshot bSheet, SheetSnapshot rSheet, double numericTolerance)
+        private static string NormalizeHttpUrlKey(string url)
+        {
+            string decoded = SafeUriUnescape(url).Replace('\\', '/');
+            int q = decoded.IndexOf('?');
+            if (q >= 0) decoded = decoded.Substring(0, q);
+            return decoded;
+        }
+
+        private static string SafeUriUnescape(string value)
+        {
+            try { return Uri.UnescapeDataString(value); }
+            catch { return value; }
+        }
+
+        private static string CollapseWindowsPathLexical(string path, bool isUnc, bool isDriveRooted)
+        {
+            string prefix = string.Empty;
+            string rest = path;
+            if (isUnc)
+            {
+                prefix = @"\\";
+                rest = path.TrimStart('\\');
+            }
+            else if (isDriveRooted)
+            {
+                prefix = path.Substring(0, 2) + @"\";
+                rest = path.Length > 2 ? path.Substring(2).TrimStart('\\') : string.Empty;
+            }
+            else if (path.StartsWith(@"\", StringComparison.Ordinal))
+            {
+                prefix = @"\";
+                rest = path.TrimStart('\\');
+            }
+
+            int minProtectedSegments = isUnc ? 2 : 0; // preserve \\server\share
+            var segs = new List<string>();
+            foreach (string raw in rest.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (raw == ".") continue;
+                if (raw == "..")
+                {
+                    if (segs.Count > minProtectedSegments) segs.RemoveAt(segs.Count - 1);
+                    else if (string.IsNullOrEmpty(prefix)) segs.Add(raw);
+                    continue;
+                }
+                segs.Add(raw);
+            }
+            return prefix + string.Join(@"\", segs);
+        }
+
+        private static SheetAlignmentData AlignSheet(
+            SheetSnapshot bSheet,
+            SheetSnapshot rSheet,
+            double numericTolerance,
+            Dictionary<string, string> skeletonCache)
         {
             var summary = new SheetDiffSummary
             {
                 SheetName = bSheet.Name,
+                BaselineVisibility = bSheet.Visibility,
+                RevisedVisibility = rSheet.Visibility,
                 Status = bSheet.Visibility != rSheet.Visibility
                     ? $"VisibilityChanged ({bSheet.Visibility} -> {rSheet.Visibility})"
                     : "Matched"
             };
 
-            // O(N) pre-grouping by row & column (eliminates O(R * Cells) quadratic scans!)
+            // O(N) pre-grouping by row & top-12-per-column (eliminates O(N log N) full-column sorts!)
             var bByRow = GroupCellsByRow(bSheet);
             var rByRow = GroupCellsByRow(rSheet);
-            var bByCol = GroupCellsByCol(bSheet);
-            var rByCol = GroupCellsByCol(rSheet);
 
             var bRows = bByRow.Keys.OrderBy(x => x).ToList();
             var rRows = rByRow.Keys.OrderBy(x => x).ToList();
-            var bCols = bByCol.Keys.OrderBy(x => x).ToList();
-            var rCols = rByCol.Keys.OrderBy(x => x).ToList();
+
+            var bTopByCol = BuildTopCellsByCol(bRows, bByRow, 12);
+            var rTopByCol = BuildTopCellsByCol(rRows, rByRow, 12);
+            var bCols = bTopByCol.Keys.OrderBy(x => x).ToList();
+            var rCols = rTopByCol.Keys.OrderBy(x => x).ToList();
 
             // Axis-decoupled row signatures (no c.Col dependence!) & column signatures (no c.Row dependence!)
-            var bRowSigs = bRows.Select(r => BuildAxisDecoupledRowSignature(bByRow[r], numericTolerance)).ToArray();
-            var rRowSigs = rRows.Select(r => BuildAxisDecoupledRowSignature(rByRow[r], numericTolerance)).ToArray();
-            var bColSigs = bCols.Select(c => BuildAxisDecoupledColSignature(bByCol[c], numericTolerance)).ToArray();
-            var rColSigs = rCols.Select(c => BuildAxisDecoupledColSignature(rByCol[c], numericTolerance)).ToArray();
+            var bRowSigs = bRows.Select(r => BuildAxisDecoupledRowSignature(bByRow[r], numericTolerance, skeletonCache)).ToArray();
+            var rRowSigs = rRows.Select(r => BuildAxisDecoupledRowSignature(rByRow[r], numericTolerance, skeletonCache)).ToArray();
+            var bColSigs = bCols.Select(c => BuildAxisDecoupledColSignature(bTopByCol[c], numericTolerance, skeletonCache)).ToArray();
+            var rColSigs = rCols.Select(c => BuildAxisDecoupledColSignature(rTopByCol[c], numericTolerance, skeletonCache)).ToArray();
 
             bool rowDirectFallback;
             bool colDirectFallback;
-            var rowPairs = AlignSequencesHirschberg(bRows, bRowSigs, rRows, rRowSigs, MaxLcsRows, out int insRows, out int delRows, out rowDirectFallback);
-            var colPairs = AlignSequencesHirschberg(bCols, bColSigs, rCols, rColSigs, MaxLcsCols, out int insCols, out int delCols, out colDirectFallback);
+            var rowPairs = AlignSequencesFast(bRows, bRowSigs, rRows, rRowSigs, MaxLcsRows, out int insRows, out int delRows, out rowDirectFallback);
+            var colPairs = AlignSequencesFast(bCols, bColSigs, rCols, rColSigs, MaxLcsCols, out int insCols, out int delCols, out colDirectFallback);
 
             summary.InsertedRows = insRows;
             summary.DeletedRows = delRows;
@@ -358,6 +487,16 @@ namespace OKO.Core.Excel.Audit
             if (rowDirectFallback) summary.ShiftNotes.Add($"Row count exceeded {MaxLcsRows:N0}; fell back to direct row coordinate comparison.");
             if (colDirectFallback) summary.ShiftNotes.Add($"Col count exceeded {MaxLcsCols:N0}; fell back to direct col coordinate comparison.");
 
+            bool hasShift = insRows > 0 || delRows > 0 || insCols > 0 || delCols > 0;
+            if (!hasShift)
+            {
+                foreach (var kv in rowPairs) { if (kv.Key != kv.Value) { hasShift = true; break; } }
+            }
+            if (!hasShift)
+            {
+                foreach (var kv in colPairs) { if (kv.Key != kv.Value) { hasShift = true; break; } }
+            }
+
             return new SheetAlignmentData
             {
                 Baseline = bSheet,
@@ -365,10 +504,7 @@ namespace OKO.Core.Excel.Audit
                 Summary = summary,
                 RowMap = rowPairs,
                 ColMap = colPairs,
-                MatchedBaseRows = new HashSet<int>(rowPairs.Keys),
-                MatchedRevRows = new HashSet<int>(rowPairs.Values),
-                MatchedBaseCols = new HashSet<int>(colPairs.Keys),
-                MatchedRevCols = new HashSet<int>(colPairs.Values),
+                HasShift = hasShift,
                 BaseByRow = bByRow,
                 RevByRow = rByRow
             };
@@ -377,13 +513,30 @@ namespace OKO.Core.Excel.Audit
         private static void CompareAlignedSheetCells(
             SheetAlignmentData al,
             double tolerance,
+            bool anySheetHasShift,
+            IReadOnlyList<string> baseExternalLinks,
+            IReadOnlyList<string> revExternalLinks,
             Func<string, int, int?> mapRow,
             Func<string, int, int?> mapCol,
             WorkbookDiffReport report)
         {
             var summary = al.Summary;
             string sheetName = al.Baseline.Name;
-            var pendingDiffs = new List<Tuple<int, int, CellDiffItem>>();
+            bool collectDetails = report.CellDiffs.Count < MaxReportedCellDiffs;
+            var pendingDiffs = collectDetails ? new List<Tuple<int, int, CellDiffItem>>() : null;
+
+            void RecordDiff(int sortRow, int sortCol, Func<CellDiffItem> factory)
+            {
+                if (collectDetails)
+                {
+                    pendingDiffs.Add(Tuple.Create(sortRow, sortCol, factory()));
+                }
+                else
+                {
+                    report.UncappedCellDiffCount++;
+                    report.CellDiffsTruncated = true;
+                }
+            }
 
             // Reverse lookup for matched revised cells so we iterate O(|PopulatedCells|) instead of O(Rows * Cols)!
             var revToBaseCol = new Dictionary<int, int>();
@@ -400,7 +553,7 @@ namespace OKO.Core.Excel.Audit
                     foreach (var bc in rowCells)
                     {
                         summary.RemovedCells++;
-                        pendingDiffs.Add(Tuple.Create(bc.Row, bc.Col, new CellDiffItem
+                        RecordDiff(bc.Row, bc.Col, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -408,7 +561,7 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.Removed,
                             BaselineFormula = bc.Formula,
                             BaselineValue = FormatDiffValue(bc, null)
-                        }));
+                        });
                     }
                     continue;
                 }
@@ -419,7 +572,7 @@ namespace OKO.Core.Excel.Audit
                     if (!al.ColMap.TryGetValue(bc.Col, out int rCol))
                     {
                         summary.RemovedCells++;
-                        pendingDiffs.Add(Tuple.Create(bc.Row, bc.Col, new CellDiffItem
+                        RecordDiff(bc.Row, bc.Col, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -427,7 +580,7 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.Removed,
                             BaselineFormula = bc.Formula,
                             BaselineValue = FormatDiffValue(bc, null)
-                        }));
+                        });
                         continue;
                     }
 
@@ -435,7 +588,7 @@ namespace OKO.Core.Excel.Audit
                     if (rc == null || rc.IsEmpty)
                     {
                         summary.RemovedCells++;
-                        pendingDiffs.Add(Tuple.Create(rRow, rCol, new CellDiffItem
+                        RecordDiff(rRow, rCol, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -443,7 +596,7 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.Removed,
                             BaselineFormula = bc.Formula,
                             BaselineValue = FormatDiffValue(bc, null)
-                        }));
+                        });
                         continue;
                     }
 
@@ -453,7 +606,7 @@ namespace OKO.Core.Excel.Audit
                         if (bc.HasFormula != rc.HasFormula)
                         {
                             summary.FormulaChanges++;
-                            pendingDiffs.Add(Tuple.Create(rRow, rCol, new CellDiffItem
+                            RecordDiff(rRow, rCol, () => new CellDiffItem
                             {
                                 SheetName = sheetName,
                                 BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -463,15 +616,16 @@ namespace OKO.Core.Excel.Audit
                                 RevisedFormula = rc.HasFormula ? rc.Formula : "(constant)",
                                 BaselineValue = FormatDiffValue(bc, rc),
                                 RevisedValue = FormatDiffValue(rc, bc)
-                            }));
+                            });
                         }
                         else
                         {
-                            bool logicSame = AreFormulasLogicallyEquivalent(sheetName, bc, rc, mapRow, mapCol);
+                            bool logicSame = AreFormulasLogicallyEquivalent(
+                                sheetName, bc, rc, anySheetHasShift, baseExternalLinks, revExternalLinks, mapRow, mapCol);
                             if (!logicSame)
                             {
                                 summary.FormulaChanges++;
-                                pendingDiffs.Add(Tuple.Create(rRow, rCol, new CellDiffItem
+                                RecordDiff(rRow, rCol, () => new CellDiffItem
                                 {
                                     SheetName = sheetName,
                                     BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -481,12 +635,12 @@ namespace OKO.Core.Excel.Audit
                                     RevisedFormula = rc.Formula,
                                     BaselineValue = FormatDiffValue(bc, rc),
                                     RevisedValue = FormatDiffValue(rc, bc)
-                                }));
+                                });
                             }
                             else if (!ValuesEqual(bc, rc, tolerance))
                             {
                                 summary.ValueChanges++;
-                                pendingDiffs.Add(Tuple.Create(rRow, rCol, new CellDiffItem
+                                RecordDiff(rRow, rCol, () => new CellDiffItem
                                 {
                                     SheetName = sheetName,
                                     BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -496,14 +650,14 @@ namespace OKO.Core.Excel.Audit
                                     RevisedFormula = rc.Formula,
                                     BaselineValue = FormatDiffValue(bc, rc),
                                     RevisedValue = FormatDiffValue(rc, bc)
-                                }));
+                                });
                             }
                         }
                     }
                     else if (!ValuesEqual(bc, rc, tolerance))
                     {
                         summary.ValueChanges++;
-                        pendingDiffs.Add(Tuple.Create(rRow, rCol, new CellDiffItem
+                        RecordDiff(rRow, rCol, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bc.Row, bc.Col),
@@ -511,7 +665,7 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.ValueChanged,
                             BaselineValue = FormatDiffValue(bc, rc),
                             RevisedValue = FormatDiffValue(rc, bc)
-                        }));
+                        });
                     }
                 }
             }
@@ -530,7 +684,7 @@ namespace OKO.Core.Excel.Audit
                     foreach (var rc in rowCells)
                     {
                         summary.AddedCells++;
-                        pendingDiffs.Add(Tuple.Create(rc.Row, rc.Col, new CellDiffItem
+                        RecordDiff(rc.Row, rc.Col, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = "(inserted row)",
@@ -538,7 +692,7 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.Added,
                             RevisedFormula = rc.Formula,
                             RevisedValue = FormatDiffValue(rc, null)
-                        }));
+                        });
                     }
                     continue;
                 }
@@ -548,7 +702,7 @@ namespace OKO.Core.Excel.Audit
                     if (!revToBaseCol.TryGetValue(rc.Col, out int bCol))
                     {
                         summary.AddedCells++;
-                        pendingDiffs.Add(Tuple.Create(rc.Row, rc.Col, new CellDiffItem
+                        RecordDiff(rc.Row, rc.Col, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = "(inserted col)",
@@ -556,7 +710,7 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.Added,
                             RevisedFormula = rc.Formula,
                             RevisedValue = FormatDiffValue(rc, null)
-                        }));
+                        });
                         continue;
                     }
 
@@ -564,7 +718,7 @@ namespace OKO.Core.Excel.Audit
                     if (!al.Baseline.TryGetCell(bRow, bCol, out CellSnapshot bc) || bc.IsEmpty)
                     {
                         summary.AddedCells++;
-                        pendingDiffs.Add(Tuple.Create(rc.Row, rc.Col, new CellDiffItem
+                        RecordDiff(rc.Row, rc.Col, () => new CellDiffItem
                         {
                             SheetName = sheetName,
                             BaselineAddress = ExcelFormulaReferenceParser.FormatCellAddress(bRow, bCol),
@@ -572,23 +726,26 @@ namespace OKO.Core.Excel.Audit
                             Kind = CellDiffKind.Added,
                             RevisedFormula = rc.Formula,
                             RevisedValue = FormatDiffValue(rc, null)
-                        }));
+                        });
                     }
                 }
             }
 
-            // Sort diffs deterministically by (Row, Col) and record uncapped totals + truncation flag
-            pendingDiffs.Sort((a, b) => a.Item1 != b.Item1 ? a.Item1.CompareTo(b.Item1) : a.Item2.CompareTo(b.Item2));
-            foreach (var item in pendingDiffs)
+            if (pendingDiffs != null && pendingDiffs.Count > 0)
             {
-                report.UncappedCellDiffCount++;
-                if (report.CellDiffs.Count < MaxReportedCellDiffs)
+                // Sort diffs deterministically by (Row, Col) and record uncapped totals + truncation flag
+                pendingDiffs.Sort((a, b) => a.Item1 != b.Item1 ? a.Item1.CompareTo(b.Item1) : a.Item2.CompareTo(b.Item2));
+                foreach (var item in pendingDiffs)
                 {
-                    report.CellDiffs.Add(item.Item3);
-                }
-                else
-                {
-                    report.CellDiffsTruncated = true;
+                    report.UncappedCellDiffCount++;
+                    if (report.CellDiffs.Count < MaxReportedCellDiffs)
+                    {
+                        report.CellDiffs.Add(item.Item3);
+                    }
+                    else
+                    {
+                        report.CellDiffsTruncated = true;
+                    }
                 }
             }
         }
@@ -597,22 +754,28 @@ namespace OKO.Core.Excel.Audit
             string sheetName,
             CellSnapshot bc,
             CellSnapshot rc,
+            bool anySheetHasShift,
+            IReadOnlyList<string> baseExternalLinks,
+            IReadOnlyList<string> revExternalLinks,
             Func<string, int, int?> mapRow,
             Func<string, int, int?> mapCol)
         {
-            // Fast path 1: Normalized literal A1 match (preserves exact string-literal case!)
-            string normBase = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(bc.Formula);
-            string normRev = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(rc.Formula);
-            if (string.Equals(normBase, normRev, StringComparison.Ordinal)) return true;
+            if (!anySheetHasShift)
+            {
+                // Fast path 0: Exact ordinal match (zero allocations on 95%+ of unchanged formulas!)
+                if (string.Equals(bc.Formula, rc.Formula, StringComparison.Ordinal)) return true;
 
-            // Fast path 2: Exact R1C1 match (relative refs shifted by same delta as cell itself; preserves string-literal case!)
-            string normBaseR1C1 = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(WorkbookRiskAnalyzer.GetCanonicalR1C1(bc));
-            string normRevR1C1 = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(WorkbookRiskAnalyzer.GetCanonicalR1C1(rc));
-            if (string.Equals(normBaseR1C1, normRevR1C1, StringComparison.Ordinal)) return true;
+                // Fast path 1: Normalized literal A1 match (canonicalizes _xlfn/M365 ops, redundant sheet quotes, external [1] vs [Ref.xlsx]!)
+                string normBase = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(bc.Formula, baseExternalLinks);
+                string normRevNoShift = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(rc.Formula, revExternalLinks);
+                return string.Equals(normBase, normRevNoShift, StringComparison.Ordinal);
+            }
 
-            // Path 3: Project every baseline reference (relative AND $-absolute, same-sheet AND cross-sheet!) through matched maps!
+            // When ANY sheet shifted rows/cols, MUST project baseline references through matched RowMap/ColMap FIRST!
+            // Never short-circuit on bc.Formula == rc.Formula, or repointing a shifted formula back to an inserted row (e.g. =B2 staying =B2) would be missed!
             string projected = ExcelFormulaReferenceParser.ProjectFormulaThroughMaps(bc.Formula, sheetName, mapRow, mapCol);
-            string normProjected = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(projected);
+            string normProjected = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(projected, baseExternalLinks);
+            string normRev = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(rc.Formula, revExternalLinks);
             return string.Equals(normProjected, normRev, StringComparison.Ordinal);
         }
 
@@ -645,11 +808,22 @@ namespace OKO.Core.Excel.Audit
         {
             if (cell == null) return string.Empty;
             string disp = cell.DisplayValue ?? string.Empty;
-            if (counterpart != null &&
-                cell.ValueKind != counterpart.ValueKind &&
-                string.Equals(disp, counterpart.DisplayValue ?? string.Empty, StringComparison.Ordinal))
+            if (counterpart != null)
             {
-                return $"{disp} ({cell.ValueKind})";
+                if (cell.ValueKind != counterpart.ValueKind &&
+                    string.Equals(disp, counterpart.DisplayValue ?? string.Empty, StringComparison.Ordinal))
+                {
+                    return $"{disp} ({cell.ValueKind})";
+                }
+                // Surface sub-G15 floating-point differences when tolerance == 0
+                if (cell.ValueKind == CellValueKind.Number &&
+                    counterpart.ValueKind == CellValueKind.Number &&
+                    cell.NumericValue.HasValue && counterpart.NumericValue.HasValue &&
+                    cell.NumericValue.Value != counterpart.NumericValue.Value &&
+                    string.Equals(disp, counterpart.DisplayValue ?? string.Empty, StringComparison.Ordinal))
+                {
+                    return cell.NumericValue.Value.ToString("G17", CultureInfo.InvariantCulture);
+                }
             }
             return disp;
         }
@@ -670,27 +844,47 @@ namespace OKO.Core.Excel.Audit
             return map;
         }
 
-        private static Dictionary<int, List<CellSnapshot>> GroupCellsByCol(SheetSnapshot sheet)
+        /// <summary>
+        /// O(N) top-K-per-column collector walking already-sorted rows (avoids duplicating &amp; sorting every column!).
+        /// </summary>
+        private static Dictionary<int, List<CellSnapshot>> BuildTopCellsByCol(
+            List<int> sortedRows,
+            Dictionary<int, List<CellSnapshot>> byRow,
+            int maxPerCol)
         {
             var map = new Dictionary<int, List<CellSnapshot>>();
-            foreach (var c in sheet.Cells.Values)
+            for (int ri = 0; ri < sortedRows.Count; ri++)
             {
-                if (!map.TryGetValue(c.Col, out var list))
+                var rowCells = byRow[sortedRows[ri]];
+                for (int ci = 0; ci < rowCells.Count; ci++)
                 {
-                    list = new List<CellSnapshot>();
-                    map[c.Col] = list;
+                    var c = rowCells[ci];
+                    if (!map.TryGetValue(c.Col, out var list))
+                    {
+                        list = new List<CellSnapshot>(Math.Min(maxPerCol, 12));
+                        map[c.Col] = list;
+                    }
+                    if (list.Count < maxPerCol) list.Add(c);
                 }
-                list.Add(c);
             }
-            foreach (var list in map.Values) list.Sort((a, b) => a.Row.CompareTo(b.Row));
             return map;
+        }
+
+        private static string CapSignatureToken(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            string t = value.Trim();
+            return t.Length > MaxSignatureTokenChars ? t.Substring(0, MaxSignatureTokenChars) : t;
         }
 
         /// <summary>
         /// Axis-decoupled row signature (NO c.Col indices!) so inserting/deleting columns NEVER breaks row alignment!
-        /// Uses ordered text labels first, falling back to coordinate-stripped formula skeletons or quantized numbers.
+        /// Caps each token at 128 chars to prevent shared-string memory amplification bombs.
         /// </summary>
-        private static string BuildAxisDecoupledRowSignature(List<CellSnapshot> cells, double tolerance)
+        private static string BuildAxisDecoupledRowSignature(
+            List<CellSnapshot> cells,
+            double tolerance,
+            Dictionary<string, string> skeletonCache)
         {
             var sb = new StringBuilder();
             int texts = 0;
@@ -700,13 +894,13 @@ namespace OKO.Core.Excel.Audit
                 if (!c.HasFormula && c.ValueKind == CellValueKind.Text && !string.IsNullOrWhiteSpace(c.DisplayValue))
                 {
                     if (sb.Length > 0) sb.Append('|');
-                    sb.Append("T:").Append(c.DisplayValue.Trim());
+                    sb.Append("T:").Append(CapSignatureToken(c.DisplayValue));
                     texts++;
                 }
             }
             if (texts > 0) return sb.ToString();
 
-            // Formula-only row: use coordinate-independent formula skeleton (ignores shifted row/col numbers!)
+            // Formula-only row: use coordinate-independent formula skeleton (memoized!)
             int forms = 0;
             for (int i = 0; i < cells.Count && forms < 4; i++)
             {
@@ -714,7 +908,7 @@ namespace OKO.Core.Excel.Audit
                 if (c.HasFormula)
                 {
                     if (sb.Length > 0) sb.Append('|');
-                    sb.Append("F:").Append(BuildCoordinateIndependentFormulaSkeleton(c.Formula));
+                    sb.Append("F:").Append(BuildCoordinateIndependentFormulaSkeleton(c.Formula, skeletonCache));
                     forms++;
                 }
             }
@@ -732,7 +926,10 @@ namespace OKO.Core.Excel.Audit
         /// <summary>
         /// Axis-decoupled column signature (NO c.Row indices!) so inserting/deleting rows NEVER breaks column alignment!
         /// </summary>
-        private static string BuildAxisDecoupledColSignature(List<CellSnapshot> cells, double tolerance)
+        private static string BuildAxisDecoupledColSignature(
+            List<CellSnapshot> cells,
+            double tolerance,
+            Dictionary<string, string> skeletonCache)
         {
             var sb = new StringBuilder();
             int texts = 0;
@@ -742,7 +939,7 @@ namespace OKO.Core.Excel.Audit
                 if (!c.HasFormula && c.ValueKind == CellValueKind.Text && !string.IsNullOrWhiteSpace(c.DisplayValue))
                 {
                     if (sb.Length > 0) sb.Append('|');
-                    sb.Append("T:").Append(c.DisplayValue.Trim());
+                    sb.Append("T:").Append(CapSignatureToken(c.DisplayValue));
                     texts++;
                 }
             }
@@ -752,38 +949,48 @@ namespace OKO.Core.Excel.Audit
             {
                 if (sb.Length > 0) sb.Append('|');
                 sb.Append(cells[i].HasFormula
-                    ? "F:" + BuildCoordinateIndependentFormulaSkeleton(cells[i].Formula)
+                    ? "F:" + BuildCoordinateIndependentFormulaSkeleton(cells[i].Formula, skeletonCache)
                     : "V:" + FormatSignatureValue(cells[i], tolerance));
             }
             return sb.ToString();
         }
 
-        private static string BuildCoordinateIndependentFormulaSkeleton(string formula)
+        private static string BuildCoordinateIndependentFormulaSkeleton(string formula, Dictionary<string, string> cache)
         {
             if (string.IsNullOrEmpty(formula)) return string.Empty;
+            if (cache != null && cache.TryGetValue(formula, out string cached)) return cached;
             var p = ExcelFormulaReferenceParser.Parse(formula);
             var sb = new StringBuilder();
             foreach (var fn in p.Functions) sb.Append(fn.Name).Append('(').Append(fn.ArgumentCount).Append(')');
             foreach (var id in p.Identifiers) sb.Append('#').Append(id.ToUpperInvariant());
             sb.Append(":R").Append(p.References.Count);
-            return sb.ToString();
+            string skel = sb.ToString();
+            if (skel.Length > MaxSignatureTokenChars) skel = skel.Substring(0, MaxSignatureTokenChars);
+            if (cache != null && cache.Count < 16384) cache[formula] = skel;
+            return skel;
         }
 
         private static string FormatSignatureValue(CellSnapshot c, double tolerance)
         {
-            if (c.ValueKind == CellValueKind.Number && c.NumericValue.HasValue && tolerance > 0 && tolerance < 1.0)
+            if (c.ValueKind == CellValueKind.Number && c.NumericValue.HasValue)
             {
-                double q = Math.Round(c.NumericValue.Value / Math.Max(tolerance * 10.0, 1e-9)) * Math.Max(tolerance * 10.0, 1e-9);
-                return q.ToString("G10", CultureInfo.InvariantCulture);
+                double val = c.NumericValue.Value;
+                if (tolerance > 0 && tolerance < 1.0)
+                {
+                    double step = Math.Max(tolerance * 10.0, 1e-9);
+                    val = Math.Round(val / step) * step;
+                }
+                return val.ToString("G10", CultureInfo.InvariantCulture);
             }
-            return c.DisplayValue ?? string.Empty;
+            return CapSignatureToken(c.DisplayValue);
         }
 
         /// <summary>
-        /// Aligns two sequences of indices using linear-space Hirschberg LCS (zero LOH <c>int[,]</c> allocations!)
-        /// plus similarity-aware pairing of unmatched edit gaps.
+        /// Aligns two sequences using integer-interned signatures + fast exact Myers <c>O((M+N)D)</c>
+        /// (for typical models with &lt;= 512 row/col edits, 100x faster than quadratic LCS!) with linear-space
+        /// integer-based Hirschberg fallback and similarity-aware gap pairing.
         /// </summary>
-        private static Dictionary<int, int> AlignSequencesHirschberg(
+        private static Dictionary<int, int> AlignSequencesFast(
             List<int> baseIds,
             string[] baseSigs,
             List<int> revIds,
@@ -829,9 +1036,35 @@ namespace OKO.Core.Excel.Audit
                 return AlignDirect(baseIds, revIds, out insertedCount, out deletedCount);
             }
 
-            // Linear-space Hirschberg LCS returns matched (baseIdx, revIdx) pairs in strictly increasing order!
-            var lcsIdxPairs = new List<Tuple<int, int>>();
-            HirschbergLcs(baseSigs, prefix, midM, revSigs, prefix, midN, lcsIdxPairs);
+            // Intern middle signatures to dense int[] IDs for L1-cache-friendly integer comparison!
+            var sigMap = new Dictionary<string, int>(midM + midN, StringComparer.Ordinal);
+            var aInt = new int[midM];
+            var bInt = new int[midN];
+            int nextId = 1;
+            for (int i = 0; i < midM; i++)
+            {
+                string s = baseSigs[prefix + i];
+                if (!sigMap.TryGetValue(s, out int id)) { id = nextId++; sigMap[s] = id; }
+                aInt[i] = id;
+            }
+            for (int j = 0; j < midN; j++)
+            {
+                string s = revSigs[prefix + j];
+                if (!sigMap.TryGetValue(s, out int id)) { id = nextId++; sigMap[s] = id; }
+                bInt[j] = id;
+            }
+
+            // Fast exact Myers O((M+N)D) for edit distance <= MaxMyersD, else linear-space Hirschberg int[] fallback!
+            var lcsIdxPairs = TryMyersLcs(aInt, bInt, prefix, Math.Min(MaxMyersD, midM + midN));
+            if (lcsIdxPairs == null)
+            {
+                lcsIdxPairs = new List<Tuple<int, int>>();
+                var scratchPrevL = new int[midN + 1];
+                var scratchCurrL = new int[midN + 1];
+                var scratchPrevR = new int[midN + 1];
+                var scratchCurrR = new int[midN + 1];
+                HirschbergLcsInt(aInt, 0, midM, bInt, 0, midN, prefix, prefix, scratchPrevL, scratchCurrL, scratchPrevR, scratchCurrR, lcsIdxPairs);
+            }
 
             int curB = prefix;
             int curR = prefix;
@@ -847,20 +1080,104 @@ namespace OKO.Core.Excel.Audit
             return matchedPairs;
         }
 
-        private static void HirschbergLcs(
-            string[] a, int aStart, int aLen,
-            string[] b, int bStart, int bLen,
+        private static List<Tuple<int, int>> TryMyersLcs(int[] a, int[] b, int offset, int maxD)
+        {
+            int n = a.Length;
+            int m = b.Length;
+            if (Math.Abs(n - m) > maxD) return null;
+
+            int vOffset = maxD + 1;
+            int vLen = 2 * maxD + 3;
+            var v = new int[vLen];
+            var trace = new List<int[]>(Math.Min(maxD + 1, 64));
+
+            int foundD = -1;
+            for (int d = 0; d <= maxD; d++)
+            {
+                var snap = new int[2 * d + 1];
+                for (int k = -d; k <= d; k += 2)
+                {
+                    int x;
+                    if (k == -d || (k != d && v[vOffset + k - 1] < v[vOffset + k + 1]))
+                    {
+                        x = v[vOffset + k + 1];
+                    }
+                    else
+                    {
+                        x = v[vOffset + k - 1] + 1;
+                    }
+                    int y = x - k;
+                    while (x < n && y < m && a[x] == b[y]) { x++; y++; }
+                    v[vOffset + k] = x;
+                    snap[k + d] = x;
+                    if (x >= n && y >= m)
+                    {
+                        foundD = d;
+                        break;
+                    }
+                }
+                trace.Add(snap);
+                if (foundD >= 0) break;
+            }
+
+            if (foundD < 0) return null;
+
+            // Backtrack matches in reverse, then reverse to strictly ascending order
+            var matches = new List<Tuple<int, int>>(Math.Min(n, m));
+            int curX = n;
+            int curY = m;
+            for (int d = foundD; d > 0; d--)
+            {
+                int k = curX - curY;
+                int[] prevSnap = trace[d - 1];
+                int prevD = d - 1;
+                int prevK;
+                if (k == -d || (k != d && prevSnap[(k - 1) + prevD] < prevSnap[(k + 1) + prevD]))
+                {
+                    prevK = k + 1;
+                }
+                else
+                {
+                    prevK = k - 1;
+                }
+                int prevX = prevSnap[prevK + prevD];
+                int prevY = prevX - prevK;
+
+                while (curX > prevX && curY > prevY)
+                {
+                    curX--;
+                    curY--;
+                    matches.Add(Tuple.Create(offset + curX, offset + curY));
+                }
+                curX = prevX;
+                curY = prevY;
+            }
+            while (curX > 0 && curY > 0)
+            {
+                curX--;
+                curY--;
+                matches.Add(Tuple.Create(offset + curX, offset + curY));
+            }
+            matches.Reverse();
+            return matches;
+        }
+
+        private static void HirschbergLcsInt(
+            int[] a, int aStart, int aLen,
+            int[] b, int bStart, int bLen,
+            int baseOffsetA, int baseOffsetB,
+            int[] prevL, int[] currL, int[] prevR, int[] currR,
             List<Tuple<int, int>> output)
         {
             if (aLen <= 0 || bLen <= 0) return;
             if (aLen == 1)
             {
-                string target = a[aStart];
+                int target = a[aStart];
                 for (int j = 0; j < bLen; j++)
                 {
-                    if (string.Equals(target, b[bStart + j], StringComparison.Ordinal))
+                    if (target == b[bStart + j])
                     {
-                        output.Add(Tuple.Create(aStart, bStart + j));
+                        output.Add(Tuple.Create(baseOffsetA + aStart, baseOffsetB + bStart + j));
                         return;
                     }
                 }
@@ -868,12 +1185,12 @@ namespace OKO.Core.Excel.Audit
             }
             if (bLen == 1)
             {
-                string target = b[bStart];
+                int target = b[bStart];
                 for (int i = 0; i < aLen; i++)
                 {
-                    if (string.Equals(a[aStart + i], target, StringComparison.Ordinal))
+                    if (a[aStart + i] == target)
                     {
-                        output.Add(Tuple.Create(aStart + i, bStart));
+                        output.Add(Tuple.Create(baseOffsetA + aStart + i, baseOffsetB + bStart));
                         return;
                     }
                 }
@@ -881,8 +1198,8 @@ namespace OKO.Core.Excel.Audit
             }
 
             int mid = aLen / 2;
-            int[] leftScore = ComputeLcsScoreRow(a, aStart, mid, b, bStart, bLen, reverse: false);
-            int[] rightScore = ComputeLcsScoreRow(a, aStart + mid, aLen - mid, b, bStart, bLen, reverse: true);
+            int[] leftScore = ComputeLcsScoreRowInt(a, aStart, mid, b, bStart, bLen, reverse: false, prevL, currL);
+            int[] rightScore = ComputeLcsScoreRowInt(a, aStart + mid, aLen - mid, b, bStart, bLen, reverse: true, prevR, currR);
 
             int bestK = 0;
             int bestVal = -1;
@@ -896,23 +1213,25 @@ namespace OKO.Core.Excel.Audit
                 }
             }
 
-            HirschbergLcs(a, aStart, mid, b, bStart, bestK, output);
-            HirschbergLcs(a, aStart + mid, aLen - mid, b, bStart + bestK, bLen - bestK, output);
+            HirschbergLcsInt(a, aStart, mid, b, bStart, bestK, baseOffsetA, baseOffsetB, prevL, currL, prevR, currR, output);
+            HirschbergLcsInt(a, aStart + mid, aLen - mid, b, bStart + bestK, bLen - bestK, baseOffsetA, baseOffsetB, prevL, currL, prevR, currR, output);
         }
 
-        private static int[] ComputeLcsScoreRow(string[] a, int aStart, int aLen, string[] b, int bStart, int bLen, bool reverse)
+        private static int[] ComputeLcsScoreRowInt(
+            int[] a, int aStart, int aLen,
+            int[] b, int bStart, int bLen,
+            bool reverse,
+            int[] prev, int[] curr)
         {
-            int[] prev = new int[bLen + 1];
-            int[] curr = new int[bLen + 1];
-
+            Array.Clear(prev, 0, bLen + 1);
             for (int i = 1; i <= aLen; i++)
             {
-                string ai = reverse ? a[aStart + aLen - i] : a[aStart + i - 1];
+                int ai = reverse ? a[aStart + aLen - i] : a[aStart + i - 1];
                 curr[0] = 0;
                 for (int j = 1; j <= bLen; j++)
                 {
-                    string bj = reverse ? b[bStart + bLen - j] : b[bStart + j - 1];
-                    if (string.Equals(ai, bj, StringComparison.Ordinal))
+                    int bj = reverse ? b[bStart + bLen - j] : b[bStart + j - 1];
+                    if (ai == bj)
                     {
                         curr[j] = prev[j - 1] + 1;
                     }

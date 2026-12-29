@@ -118,18 +118,37 @@ namespace OKO.Core.Excel.Audit
             return "'" + sheetName.Replace("'", "''") + "'";
         }
 
+        private static readonly string[] CachedColumnLetters = BuildColumnLetterCache();
+
+        private static string[] BuildColumnLetterCache()
+        {
+            // Cache columns 1..702 (A..ZZ) once for zero-allocation hot-loop formatting
+            var arr = new string[703];
+            arr[0] = "A";
+            for (int col = 1; col <= 702; col++)
+            {
+                int n = col - 1;
+                arr[col] = n < 26
+                    ? ((char)('A' + n)).ToString()
+                    : new string(new[] { (char)('A' + (n / 26) - 1), (char)('A' + (n % 26)) });
+            }
+            return arr;
+        }
+
         public static string ColumnIndexToLetters(int col)
         {
             if (col < 1) return "A";
-            var chars = new Stack<char>();
+            if (col < CachedColumnLetters.Length) return CachedColumnLetters[col];
+            char[] buf = new char[3];
+            int idx = 3;
             int n = col;
-            while (n > 0)
+            while (n > 0 && idx > 0)
             {
                 n--;
-                chars.Push((char)('A' + (n % 26)));
+                buf[--idx] = (char)('A' + (n % 26));
                 n /= 26;
             }
-            return new string(chars.ToArray());
+            return new string(buf, idx, 3 - idx);
         }
 
         public static int ColumnLettersToIndex(string letters)
@@ -183,10 +202,24 @@ namespace OKO.Core.Excel.Audit
             while (i < len && token[i] >= '0' && token[i] <= '9') i++;
             if (i != len || i == rowStart || (i - rowStart) > 7) return false;
 
-            col = ColumnLettersToIndex(token.Substring(colStart, colLen));
-            if (col < 1 || col > MaxExcelCols) return false;
-            if (!int.TryParse(token.Substring(rowStart), NumberStyles.None, CultureInfo.InvariantCulture, out row)) return false;
-            return row >= 1 && row <= MaxExcelRows;
+            int colVal = 0;
+            for (int k = colStart; k < colStart + colLen; k++)
+            {
+                char ch = token[k];
+                int d = (ch >= 'a' && ch <= 'z') ? (ch - 'a' + 1) : (ch - 'A' + 1);
+                colVal = colVal * 26 + d;
+            }
+            if (colVal < 1 || colVal > MaxExcelCols) return false;
+
+            int rowVal = 0;
+            for (int k = rowStart; k < len; k++)
+            {
+                rowVal = rowVal * 10 + (token[k] - '0');
+            }
+            if (rowVal < 1 || rowVal > MaxExcelRows) return false;
+            col = colVal;
+            row = rowVal;
+            return true;
         }
 
         public static bool TryParseSimpleRange(string a1Range, out int startRow, out int startCol, out int endRow, out int endCol)
@@ -365,45 +398,295 @@ namespace OKO.Core.Excel.Audit
         }
 
         /// <summary>
-        /// Normalizes a formula for diff comparison: strips insignificant whitespace and lowercases
-        /// tokens outside string literals while preserving exact case inside quoted strings (<c>"..."</c>).
+        /// Rewrites Open XML M365 operator functions outside string literals to match live Excel COM <c>Formula2</c>:
+        /// <c>_xlfn.ANCHORARRAY(arg)</c> -&gt; <c>arg#</c> and <c>_xlfn.SINGLE(arg)</c> -&gt; <c>@arg</c>.
         /// </summary>
-        public static string NormalizeFormulaForDiff(string formula)
+        public static string NormalizeM365OperatorsOutsideStrings(string formula)
         {
-            if (string.IsNullOrWhiteSpace(formula)) return string.Empty;
-            string clean = StripXlfnOutsideStrings(formula, stripXlpm: true);
-            var sb = new StringBuilder(clean.Length);
-            bool inQuotes = false;
-            bool inSingle = false;
-            for (int i = 0; i < clean.Length; i++)
+            if (string.IsNullOrEmpty(formula) ||
+                (formula.IndexOf("ANCHORARRAY", StringComparison.OrdinalIgnoreCase) < 0 &&
+                 formula.IndexOf("SINGLE", StringComparison.OrdinalIgnoreCase) < 0))
             {
-                char c = clean[i];
-                if (c == '"' && !inSingle)
+                return formula ?? string.Empty;
+            }
+
+            var sb = new StringBuilder(formula.Length);
+            bool inQuotes = false;
+            int i = 0;
+            int len = formula.Length;
+            while (i < len)
+            {
+                char c = formula[i];
+                if (c == '"')
                 {
                     inQuotes = !inQuotes;
                     sb.Append(c);
+                    i++;
                     continue;
                 }
-                if (inQuotes)
+                if (!inQuotes)
                 {
-                    sb.Append(c);
-                    continue;
+                    bool prevIsIdent = i > 0 && (char.IsLetterOrDigit(formula[i - 1]) || formula[i - 1] == '_' || formula[i - 1] == '.');
+                    if (!prevIsIdent)
+                    {
+                        if (TryMatchCallPrefix(formula, i, "_xlfn.ANCHORARRAY(", out int argStart) ||
+                            TryMatchCallPrefix(formula, i, "ANCHORARRAY(", out argStart))
+                        {
+                            int closeIdx = FindMatchingCloseParen(formula, argStart - 1);
+                            if (closeIdx > argStart)
+                            {
+                                string inner = NormalizeM365OperatorsOutsideStrings(formula.Substring(argStart, closeIdx - argStart).Trim());
+                                sb.Append(inner).Append('#');
+                                i = closeIdx + 1;
+                                continue;
+                            }
+                        }
+                        if (TryMatchCallPrefix(formula, i, "_xlfn.SINGLE(", out argStart) ||
+                            TryMatchCallPrefix(formula, i, "SINGLE(", out argStart))
+                        {
+                            int closeIdx = FindMatchingCloseParen(formula, argStart - 1);
+                            if (closeIdx > argStart)
+                            {
+                                string inner = NormalizeM365OperatorsOutsideStrings(formula.Substring(argStart, closeIdx - argStart).Trim());
+                                sb.Append('@').Append(inner);
+                                i = closeIdx + 1;
+                                continue;
+                            }
+                        }
+                    }
                 }
-                if (c == '\'')
-                {
-                    inSingle = !inSingle;
-                    sb.Append(c);
-                    continue;
-                }
-                if (inSingle)
-                {
-                    sb.Append(char.ToUpperInvariant(c));
-                    continue;
-                }
-                if (char.IsWhiteSpace(c)) continue;
-                sb.Append(char.ToUpperInvariant(c));
+                sb.Append(c);
+                i++;
             }
             return sb.ToString();
+        }
+
+        private static bool TryMatchCallPrefix(string formula, int start, string prefix, out int argStart)
+        {
+            argStart = -1;
+            if (!StartsWithIgnoreCaseAt(formula, start, prefix)) return false;
+            argStart = start + prefix.Length;
+            return true;
+        }
+
+        private static int FindMatchingCloseParen(string formula, int openParenIndex)
+        {
+            int depth = 0;
+            bool inQuotes = false;
+            bool inSingle = false;
+            int bracketDepth = 0;
+            for (int i = openParenIndex; i < formula.Length; i++)
+            {
+                char c = formula[i];
+                if (c == '"' && !inSingle && bracketDepth == 0)
+                {
+                    inQuotes = !inQuotes;
+                    continue;
+                }
+                if (inQuotes) continue;
+                if (c == '\'' && bracketDepth == 0)
+                {
+                    if (inSingle && i + 1 < formula.Length && formula[i + 1] == '\'') { i++; continue; }
+                    inSingle = !inSingle;
+                    continue;
+                }
+                if (inSingle) continue;
+                if (c == '[') { bracketDepth++; continue; }
+                if (c == ']' && bracketDepth > 0) { bracketDepth--; continue; }
+                if (bracketDepth > 0)
+                {
+                    if (c == '\'' && i + 1 < formula.Length) i++;
+                    continue;
+                }
+                if (c == '(') depth++;
+                else if (c == ')')
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Normalizes a formula for diff comparison: strips M365 prefixes (<c>_xlfn.</c>, <c>_xlpm.</c>,
+        /// <c>ANCHORARRAY</c> -&gt; <c>#</c>, <c>SINGLE</c> -&gt; <c>@</c>), strips insignificant whitespace,
+        /// canonicalizes redundant sheet quotes (<c>'Sheet1'!</c> -&gt; <c>SHEET1!</c>) and external workbook
+        /// indices/paths (<c>[1]</c> / <c>'C:\Dir\[Ref.xlsx]Sheet1'!</c> -&gt; <c>[REF.XLSX]SHEET1!</c>),
+        /// handles apostrophes inside structured table refs (<c>Table1[Client's Revenue]</c>),
+        /// and preserves exact case inside double-quoted string literals (<c>"..."</c>).
+        /// </summary>
+        public static string NormalizeFormulaForDiff(string formula, IReadOnlyList<string> externalLinks = null)
+        {
+            if (string.IsNullOrWhiteSpace(formula)) return string.Empty;
+            string clean = StripXlfnOutsideStrings(NormalizeM365OperatorsOutsideStrings(formula), stripXlpm: true);
+            var sb = new StringBuilder(clean.Length);
+            int i = 0;
+            int len = clean.Length;
+            while (i < len)
+            {
+                char c = clean[i];
+                // 1. Double-quoted string literal: preserve verbatim including case and spaces
+                if (c == '"')
+                {
+                    sb.Append(c);
+                    i++;
+                    while (i < len)
+                    {
+                        sb.Append(clean[i]);
+                        if (clean[i] == '"')
+                        {
+                            if (i + 1 < len && clean[i + 1] == '"') { i++; sb.Append(clean[i]); }
+                            else { i++; break; }
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+                // 2. Single-quoted sheet or external workbook prefix: 'Sheet1'! or '[1]P&L'! or 'C:\Dir\[Ref.xlsx]P&L'!
+                if (c == '\'')
+                {
+                    int j = i + 1;
+                    var rawInner = new StringBuilder();
+                    bool closed = false;
+                    while (j < len)
+                    {
+                        if (clean[j] == '\'')
+                        {
+                            if (j + 1 < len && clean[j + 1] == '\'')
+                            {
+                                rawInner.Append('\'');
+                                j += 2;
+                                continue;
+                            }
+                            closed = true;
+                            j++;
+                            break;
+                        }
+                        rawInner.Append(clean[j]);
+                        j++;
+                    }
+                    if (closed && j < len && clean[j] == '!')
+                    {
+                        string canonicalPrefix = CanonicalizeSheetOrExternalPrefix(rawInner.ToString(), externalLinks);
+                        sb.Append(canonicalPrefix).Append('!');
+                        i = j + 1;
+                        continue;
+                    }
+                    // Unterminated or non-sheet single quote -> emit uppercased characters safely
+                    sb.Append('\'');
+                    i++;
+                    continue;
+                }
+                // 3. Bracket block: either unquoted external book [1]Sheet1! / [Ref.xlsx]Sheet1! OR structured table ref Table1[Client's Revenue]
+                if (c == '[')
+                {
+                    int endBracket = SkipBracketBlock(clean, i);
+                    int contentLen = endBracket - i - 2;
+                    if (endBracket > i + 1 && contentLen > 0)
+                    {
+                        bool isTableStruct = i > 0 && (char.IsLetterOrDigit(clean[i - 1]) || clean[i - 1] == '_' || clean[i - 1] == '.');
+                        if (!isTableStruct)
+                        {
+                            string inside = clean.Substring(i + 1, contentLen);
+                            string resolvedBook = ResolveExternalBookTokenForDiff(inside, externalLinks);
+                            if (resolvedBook != null)
+                            {
+                                sb.Append('[').Append(resolvedBook.ToUpperInvariant()).Append(']');
+                                i = endBracket;
+                                continue;
+                            }
+                        }
+                    }
+                    for (int k = i; k < endBracket; k++)
+                    {
+                        if (!char.IsWhiteSpace(clean[k])) sb.Append(char.ToUpperInvariant(clean[k]));
+                    }
+                    i = endBracket;
+                    continue;
+                }
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                sb.Append(char.ToUpperInvariant(c));
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        private static string CanonicalizeSheetOrExternalPrefix(string unescapedPrefix, IReadOnlyList<string> externalLinks)
+        {
+            if (string.IsNullOrEmpty(unescapedPrefix)) return string.Empty;
+
+            // External workbook prefix inside quotes: e.g. C:\Dir\[Ref.xlsx]Sheet 1  or  [1]P&L
+            int openBr = unescapedPrefix.IndexOf('[');
+            int closeBr = openBr >= 0 ? unescapedPrefix.IndexOf(']', openBr + 1) : -1;
+            if (openBr >= 0 && closeBr > openBr + 1)
+            {
+                string bookToken = unescapedPrefix.Substring(openBr + 1, closeBr - openBr - 1);
+                string resolvedBook = ResolveExternalBookTokenForDiff(bookToken, externalLinks) ?? bookToken;
+                string sheetPart = unescapedPrefix.Substring(closeBr + 1);
+                string combined = "[" + resolvedBook + "]" + sheetPart;
+                return combined.ToUpperInvariant();
+            }
+
+            // Local sheet or 3D sheet span (e.g. 'Sheet1' vs Sheet1, 'Q1:Q4' vs Q1:Q4)
+            int colon = unescapedPrefix.IndexOf(':');
+            if (colon < 0)
+            {
+                return (!NeedsSheetQuoting(unescapedPrefix)
+                    ? unescapedPrefix
+                    : "'" + unescapedPrefix.Replace("'", "''") + "'").ToUpperInvariant();
+            }
+            string s1 = unescapedPrefix.Substring(0, colon);
+            string s2 = unescapedPrefix.Substring(colon + 1);
+            if (!NeedsSheetQuoting(s1) && !NeedsSheetQuoting(s2))
+            {
+                return (s1 + ":" + s2).ToUpperInvariant();
+            }
+            return ("'" + unescapedPrefix.Replace("'", "''") + "'").ToUpperInvariant();
+        }
+
+        private static string ResolveExternalBookTokenForDiff(string rawToken, IReadOnlyList<string> externalLinks)
+        {
+            if (string.IsNullOrWhiteSpace(rawToken)) return null;
+            string t = rawToken.Trim();
+            if (int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out int oneBased) &&
+                oneBased >= 1 && externalLinks != null && oneBased <= externalLinks.Count)
+            {
+                return ExtractWorkbookBasename(externalLinks[oneBased - 1]);
+            }
+            if (t.IndexOf('.') >= 0 || t.IndexOf('\\') >= 0 || t.IndexOf('/') >= 0)
+            {
+                return ExtractWorkbookBasename(t);
+            }
+            return null;
+        }
+
+        private static string ExtractWorkbookBasename(string pathOrUrl)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrUrl)) return string.Empty;
+            string s = pathOrUrl.Trim();
+            try { s = Uri.UnescapeDataString(s); } catch { }
+            int q = s.IndexOf('?');
+            if (q >= 0) s = s.Substring(0, q);
+            int sep = s.LastIndexOfAny(new[] { '\\', '/' });
+            return sep >= 0 && sep + 1 < s.Length ? s.Substring(sep + 1) : s;
+        }
+
+        /// <summary>
+        /// Returns true if a formula explicitly references any sheet in <paramref name="targetSheets"/>
+        /// (including 3D sheet spans), used for hidden/very-hidden sheet formula redaction on export.
+        /// </summary>
+        public static bool FormulaTouchesAnySheet(string formula, HashSet<string> targetSheets)
+        {
+            if (string.IsNullOrWhiteSpace(formula) || targetSheets == null || targetSheets.Count == 0) return false;
+            var parsed = Parse(formula);
+            foreach (var r in parsed.References)
+            {
+                if (r.IsExternal) continue;
+                if (!string.IsNullOrEmpty(r.SheetName) && targetSheets.Contains(r.SheetName)) return true;
+                if (!string.IsNullOrEmpty(r.EndSheetName) && targetSheets.Contains(r.EndSheetName)) return true;
+            }
+            return false;
         }
 
         private enum RefTransformKind { Cell, WholeCol, WholeRow }

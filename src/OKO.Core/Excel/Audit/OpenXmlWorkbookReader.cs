@@ -25,14 +25,24 @@ namespace OKO.Core.Excel.Audit
     {
         private const long MaxArchiveFileBytes = 100L * 1024L * 1024L;
         private const long MaxPartUncompressedBytes = 64L * 1024L * 1024L;
+        private const long MaxSmallXmlPartBytes = 4L * 1024L * 1024L;
         private const long MaxTotalWorkbookUncompressedBytes = 128L * 1024L * 1024L;
         private const long MaxXmlCharacters = 64L * 1024L * 1024L;
         private const int MaxZipEntries = 4096;
         private const int MaxSheets = 256;
         private const int MaxSharedStrings = 500000;
+        private const int MaxCellStringChars = 32767;
         private const int DefaultMaxCellsPerSheet = 250000;
         private const int MaxTotalWorkbookCells = 1000000;
         private const int MaxFormulaChars = 16384;
+        private const long MaxExpandedFormulaChars = 32L * 1024L * 1024L;
+
+        private static readonly HashSet<string> ReservedDosDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
 
         private static readonly byte[] Ole2Magic = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
         private static readonly Regex XstringEscapeRegex = new Regex(@"_x([0-9A-Fa-f]{4})_", RegexOptions.Compiled);
@@ -95,35 +105,132 @@ namespace OKO.Core.Excel.Audit
         private sealed class SharedMasterInfo
         {
             public string Formula;
+            public string FormulaR1C1;
             public int MasterRow;
             public int MasterCol;
             public bool HasRefAttribute;
         }
 
-        public static WorkbookSnapshot ReadFromFile(string filePath, int maxCellsPerSheet = DefaultMaxCellsPerSheet)
+        private sealed class SheetManifestEntry
         {
-            if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("File path is required.", nameof(filePath));
-            if (filePath.StartsWith(@"\\.\", StringComparison.Ordinal) || filePath.StartsWith(@"\\?\", StringComparison.Ordinal))
-            {
-                throw new ArgumentException("Windows device paths are not supported.", nameof(filePath));
-            }
-            if (!File.Exists(filePath)) throw new FileNotFoundException("Workbook file not found.", filePath);
+            public string Name;
+            public string RelId;
+            public SheetVisibilityKind Visibility;
+            public bool IsWorksheet;
+        }
 
-            var fi = new FileInfo(filePath);
-            if (fi.Length > MaxArchiveFileBytes)
+        /// <summary>
+        /// Validates and normalizes a local workbook path before any filesystem probe or open.
+        /// Strips optional Windows Explorer "Copy as path" quotes, rejects Windows device/pipe paths
+        /// (including forward-slash variants like <c>//?/</c>), UNC/WebDAV network paths (preventing
+        /// outbound Net-NTLMv2 credential leaks), DOS reserved device names, directories, and reparse points.
+        /// </summary>
+        public static string ValidateLocalWorkbookPath(string filePath, bool requireWorkbookExtension = false)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
             {
-                throw new InvalidDataException($"Workbook file exceeds the {MaxArchiveFileBytes / (1024 * 1024)} MB offline compare safety limit.");
+                throw new ArgumentException("File path is required.", nameof(filePath));
+            }
+            string s = filePath.Trim();
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"')
+            {
+                s = s.Substring(1, s.Length - 2).Trim();
+            }
+            if (string.IsNullOrWhiteSpace(s))
+            {
+                throw new ArgumentException("File path is required.", nameof(filePath));
+            }
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] < 0x20) throw new ArgumentException("File path contains invalid control characters.", nameof(filePath));
             }
 
-            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            string norm = s.Replace('/', '\\');
+            if (norm.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+                norm.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                norm.StartsWith(@"\??\", StringComparison.Ordinal))
             {
-                var snap = ReadFromStream(fs, Path.GetFileName(filePath), maxCellsPerSheet);
-                snap.FullPath = filePath;
+                throw new ArgumentException("Windows device and pipe paths are not supported.", nameof(filePath));
+            }
+            if (norm.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Network UNC and WebDAV paths are blocked to prevent outbound credential leaks. Copy the workbook locally first.", nameof(filePath));
+            }
+            if (norm.IndexOf("::", StringComparison.Ordinal) >= 0)
+            {
+                throw new ArgumentException("Invalid file path syntax.", nameof(filePath));
+            }
+
+            // Reject DOS reserved device names (CON, NUL, AUX, PRN, COM1-9, LPT1-9) in any path segment
+            foreach (string rawSeg in norm.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string seg = rawSeg.TrimEnd(' ', '.');
+                int dot = seg.IndexOf('.');
+                string baseName = dot >= 0 ? seg.Substring(0, dot) : seg;
+                if (ReservedDosDeviceNames.Contains(baseName))
+                {
+                    throw new ArgumentException($"Reserved Windows device name '{baseName}' is not allowed.", nameof(filePath));
+                }
+            }
+
+            string fullPath = Path.GetFullPath(norm);
+            if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Network UNC paths are not supported. Copy the workbook locally first.", nameof(filePath));
+            }
+
+            if (requireWorkbookExtension &&
+                !fullPath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) &&
+                !fullPath.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("Only local .xlsx and .xlsm workbook files are supported.", nameof(filePath));
+            }
+
+            return fullPath;
+        }
+
+        public static bool TryValidateLocalWorkbookPath(string filePath, bool requireWorkbookExtension, out string normalizedPath)
+        {
+            normalizedPath = string.Empty;
+            try
+            {
+                normalizedPath = ValidateLocalWorkbookPath(filePath, requireWorkbookExtension);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static WorkbookSnapshot ReadFromFile(string filePath, int maxCellsPerSheet = DefaultMaxCellsPerSheet, bool compareOnly = false)
+        {
+            string fullPath = ValidateLocalWorkbookPath(filePath, requireWorkbookExtension: false);
+            if (Directory.Exists(fullPath))
+            {
+                throw new ArgumentException("Selected path is a directory, not an Excel workbook file.", nameof(filePath));
+            }
+            if (!File.Exists(fullPath)) throw new FileNotFoundException("Workbook file not found.", fullPath);
+
+            FileAttributes attrs = File.GetAttributes(fullPath);
+            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidDataException("Symbolic links and reparse-point workbook files are blocked for security. Copy the workbook directly to a local folder.");
+            }
+
+            using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                if (fs.Length > MaxArchiveFileBytes)
+                {
+                    throw new InvalidDataException($"Workbook file exceeds the {MaxArchiveFileBytes / (1024 * 1024)} MB offline compare safety limit.");
+                }
+                var snap = ReadFromStream(fs, Path.GetFileName(fullPath), maxCellsPerSheet, compareOnly);
+                snap.FullPath = fullPath;
                 return snap;
             }
         }
 
-        public static WorkbookSnapshot ReadFromStream(Stream stream, string workbookName = "Workbook.xlsx", int maxCellsPerSheet = DefaultMaxCellsPerSheet)
+        public static WorkbookSnapshot ReadFromStream(Stream stream, string workbookName = "Workbook.xlsx", int maxCellsPerSheet = DefaultMaxCellsPerSheet, bool compareOnly = false)
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
             if (maxCellsPerSheet <= 0) maxCellsPerSheet = DefaultMaxCellsPerSheet;
@@ -168,19 +275,24 @@ namespace OKO.Core.Excel.Audit
                     throw new InvalidDataException($"Archive contains {zip.Entries.Count:N0} ZIP entries, exceeding safety limit ({MaxZipEntries:N0}).");
                 }
 
-                // Pre-index all ZIP entries once (O(1) lookups + duplicate critical-part rejection!)
+                // Pre-index all ZIP entries once with canonical OPC normalization & strict package-wide uniqueness (ECMA-376 Part 2 §9.1.1)!
                 var entryMap = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
                 foreach (var entry in zip.Entries)
                 {
-                    string norm = NormalizeZipEntryKey(entry.FullName);
-                    if (string.IsNullOrEmpty(norm)) continue;
+                    if (string.IsNullOrWhiteSpace(entry.FullName) ||
+                        entry.FullName.EndsWith("/", StringComparison.Ordinal) ||
+                        entry.FullName.EndsWith("\\", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    string norm = ResolveOpcPartPath(string.Empty, entry.FullName);
+                    if (string.IsNullOrEmpty(norm))
+                    {
+                        throw new InvalidDataException($"Archive contains an unsafe OPC entry path '{entry.FullName}'.");
+                    }
                     if (entryMap.ContainsKey(norm))
                     {
-                        if (IsCriticalOpenXmlPart(norm))
-                        {
-                            throw new InvalidDataException($"Archive contains duplicate critical Open XML part '{norm}'.");
-                        }
-                        continue;
+                        throw new InvalidDataException($"Archive contains duplicate Open XML part '{norm}'.");
                     }
                     entryMap[norm] = entry;
                 }
@@ -197,9 +309,11 @@ namespace OKO.Core.Excel.Audit
 
                 // 2. Parse workbook relationships (skipping TargetMode="External" for internal parts)
                 var relMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                var externalLinkRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var worksheetRelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var externalLinkByRelId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var vbaRelTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string sharedStringsPath = null;
-                string vbaPath = null;
+                string metadataPath = null;
 
                 if (entryMap.TryGetValue(workbookRelsPath, out ZipArchiveEntry wbRelsEntry))
                 {
@@ -217,9 +331,13 @@ namespace OKO.Core.Excel.Audit
                         if (string.IsNullOrEmpty(resolved)) continue;
                         relMap[id] = resolved;
 
-                        if (IsRelationshipType(type, "/externalLink"))
+                        if (IsRelationshipType(type, "/worksheet"))
                         {
-                            externalLinkRelPaths.Add(resolved);
+                            worksheetRelIds.Add(id);
+                        }
+                        else if (IsRelationshipType(type, "/externalLink"))
+                        {
+                            externalLinkByRelId[id] = resolved;
                         }
                         else if (IsRelationshipType(type, "/sharedStrings"))
                         {
@@ -227,32 +345,71 @@ namespace OKO.Core.Excel.Audit
                         }
                         else if (IsRelationshipType(type, "/vbaProject"))
                         {
-                            vbaPath = resolved;
+                            vbaRelTargets.Add(resolved);
+                        }
+                        else if (IsRelationshipType(type, "/sheetMetadata"))
+                        {
+                            metadataPath = resolved;
                         }
                     }
                 }
 
-                // 3. Check VBA project presence & streaming SHA-256 hash (zero VBA trust required)
-                if (string.IsNullOrEmpty(vbaPath)) vbaPath = "xl/vbaProject.bin";
+                // 3. Check VBA project presence & streaming SHA-256 hash (resilient against decoy /vbaProject rels!)
+                var existingVbaParts = new HashSet<string>(vbaRelTargets.Where(p => entryMap.ContainsKey(p)), StringComparer.OrdinalIgnoreCase);
+                if (entryMap.ContainsKey("xl/vbaProject.bin"))
+                {
+                    existingVbaParts.Add("xl/vbaProject.bin");
+                }
+                if (existingVbaParts.Count > 1)
+                {
+                    throw new InvalidDataException("Archive contains multiple distinct VBA project parts.");
+                }
+                string vbaPath = existingVbaParts.Count == 1 ? existingVbaParts.First() : "xl/vbaProject.bin";
                 if (entryMap.TryGetValue(vbaPath, out ZipArchiveEntry vbaEntry))
                 {
                     snapshot.HasVbaProject = true;
                     snapshot.VbaProjectSha256 = ComputeEntrySha256Bounded(vbaEntry, budget);
                 }
 
-                // 4. External links (.rels targets AND DDE/OLE links inside externalLink*.xml)
-                foreach (string extPartPath in externalLinkRelPaths)
-                {
-                    CollectExternalLinks(entryMap, extPartPath, budget, snapshot.ExternalLinkSources);
-                }
-
-                // 5. Parse workbook.xml (supports both Transitional & Strict namespaces!)
+                // 4. Parse workbook.xml (supports both Transitional & Strict namespaces!)
                 if (!entryMap.TryGetValue(workbookPath, out ZipArchiveEntry wbEntry))
                 {
                     throw new InvalidDataException($"Invalid .xlsx/.xlsm file: {workbookPath} is missing.");
                 }
                 XDocument wbDoc = LoadSmallEntryXml(wbEntry, budget);
                 XElement wbRoot = wbDoc.Root;
+
+                var wbPr = wbRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "workbookPr");
+                if (wbPr != null && IsTruthyXmlBool((string)wbPr.Attribute("date1904")))
+                {
+                    snapshot.IsDate1904 = true;
+                }
+
+                // 5. External links in exact <externalReferences> [1]..[N] document order (plus any remaining rels)
+                var orderedExtPaths = new List<string>();
+                var seenExtPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var extRefsEl = wbRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "externalReferences");
+                if (extRefsEl != null)
+                {
+                    foreach (var erEl in extRefsEl.Elements().Where(e => e.Name.LocalName == "externalReference"))
+                    {
+                        string erId = erEl.Attributes().FirstOrDefault(a => a.Name.LocalName == "id")?.Value ?? string.Empty;
+                        if (!string.IsNullOrEmpty(erId) &&
+                            externalLinkByRelId.TryGetValue(erId, out string extPath) &&
+                            seenExtPaths.Add(extPath))
+                        {
+                            orderedExtPaths.Add(extPath);
+                        }
+                    }
+                }
+                foreach (string extPath in externalLinkByRelId.Values)
+                {
+                    if (seenExtPaths.Add(extPath)) orderedExtPaths.Add(extPath);
+                }
+                foreach (string extPartPath in orderedExtPaths)
+                {
+                    CollectExternalLinks(entryMap, extPartPath, budget, snapshot.ExternalLinkSources);
+                }
 
                 int activeTabIdx = 0;
                 var wbView = wbRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "bookViews")
@@ -262,7 +419,9 @@ namespace OKO.Core.Excel.Audit
                     activeTabIdx = at;
                 }
 
-                var sheetOrder = new List<Tuple<string, string, SheetVisibilityKind>>();
+                // Keep ALL <sheet> entries in sheetOrder for accurate localSheetId & activeTab indexing,
+                // while marking true /worksheet parts (skipping Chart/Dialog/Macro sheets to match Excel COM Worksheets!).
+                var sheetOrder = new List<SheetManifestEntry>();
                 var seenSheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var sheetsEl = wbRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "sheets");
                 if (sheetsEl != null)
@@ -289,7 +448,10 @@ namespace OKO.Core.Excel.Audit
 
                         // Match r:id across both Transitional and Strict relationship namespaces
                         string rId = shEl.Attributes().FirstOrDefault(a => a.Name.LocalName == "id")?.Value ?? string.Empty;
-                        sheetOrder.Add(Tuple.Create(name, rId, vis));
+                        bool isWorksheet = worksheetRelIds.Count == 0
+                            ? (!relMap.TryGetValue(rId, out string p) || p.IndexOf("chartsheet", StringComparison.OrdinalIgnoreCase) < 0)
+                            : worksheetRelIds.Contains(rId);
+                        sheetOrder.Add(new SheetManifestEntry { Name = name, RelId = rId, Visibility = vis, IsWorksheet = isWorksheet });
                     }
                 }
 
@@ -308,7 +470,7 @@ namespace OKO.Core.Excel.Audit
                             if (int.TryParse(localIdStr, NumberStyles.None, CultureInfo.InvariantCulture, out int lIdx) &&
                                 lIdx >= 0 && lIdx < sheetOrder.Count)
                             {
-                                scopeSheet = sheetOrder[lIdx].Item1;
+                                scopeSheet = sheetOrder[lIdx].Name;
                             }
                             else
                             {
@@ -322,7 +484,8 @@ namespace OKO.Core.Excel.Audit
                         {
                             refersTo = "=" + refersTo;
                         }
-                        refersTo = ExcelFormulaReferenceParser.StripXlfnOutsideStrings(refersTo, stripXlpm: true);
+                        refersTo = ExcelFormulaReferenceParser.StripXlfnOutsideStrings(
+                            ExcelFormulaReferenceParser.NormalizeM365OperatorsOutsideStrings(refersTo), stripXlpm: true);
                         snapshot.DefinedNames.Add(new DefinedNameSnapshot
                         {
                             Name = name,
@@ -333,47 +496,58 @@ namespace OKO.Core.Excel.Audit
                     }
                 }
 
-                // 6. Stream shared strings forward-only (strictly ignoring <rPh> phonetic runs!)
+                // 6. Read xl/metadata.xml (if present) to identify Excel 365 dynamic-array (XLDAPR) cell metadata indices
+                if (string.IsNullOrEmpty(metadataPath)) metadataPath = "xl/metadata.xml";
+                HashSet<int> dynamicArrayCmIndices = ReadDynamicArrayMetadataIndices(entryMap, metadataPath, budget);
+
+                // 7. Stream shared strings forward-only (strictly ignoring <rPh> phonetic runs & capping string length!)
                 if (string.IsNullOrEmpty(sharedStringsPath)) sharedStringsPath = "xl/sharedStrings.xml";
                 List<string> sharedStrings = ReadSharedStringsStreaming(entryMap, sharedStringsPath, budget, snapshot.Warnings);
 
-                // 7. Stream each worksheet forward-only (deduplicating reused sheet parts!)
+                // 8. Stream each worksheet forward-only (deduplicating reused sheet parts & skipping non-worksheet chart sheets!)
                 var parsedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 int totalWorkbookCells = 0;
+                long expandedFormulaChars = 0;
+                int wsIndex = 0;
 
                 for (int i = 0; i < sheetOrder.Count; i++)
                 {
-                    string shName = sheetOrder[i].Item1;
-                    string rId = sheetOrder[i].Item2;
-                    SheetVisibilityKind vis = sheetOrder[i].Item3;
+                    var entryMeta = sheetOrder[i];
+                    if (!entryMeta.IsWorksheet) continue;
 
+                    wsIndex++;
                     var sheetSnap = new SheetSnapshot
                     {
-                        Name = shName,
-                        Index = i + 1,
-                        Visibility = vis
+                        Name = entryMeta.Name,
+                        Index = wsIndex,
+                        Visibility = entryMeta.Visibility
                     };
 
-                    if (relMap.TryGetValue(rId, out string targetPath) && entryMap.TryGetValue(targetPath, out ZipArchiveEntry wsEntry))
+                    if (relMap.TryGetValue(entryMeta.RelId, out string targetPath) && entryMap.TryGetValue(targetPath, out ZipArchiveEntry wsEntry))
                     {
                         if (!parsedTargets.Add(targetPath))
                         {
-                            snapshot.Warnings.Add($"Worksheet '{shName}' reuses part '{targetPath}' and was skipped.");
+                            snapshot.Warnings.Add($"Worksheet '{entryMeta.Name}' reuses part '{targetPath}' and was skipped.");
                         }
                         else
                         {
                             int remainingBudget = Math.Max(0, MaxTotalWorkbookCells - totalWorkbookCells);
                             int cellCap = Math.Min(maxCellsPerSheet, remainingBudget);
-                            StreamWorksheetXml(wsEntry, sheetSnap, sharedStrings, budget, cellCap, snapshot.Warnings);
+                            StreamWorksheetXml(
+                                wsEntry, sheetSnap, sharedStrings, dynamicArrayCmIndices, snapshot.IsDate1904,
+                                budget, cellCap, compareOnly, ref expandedFormulaChars, snapshot.Warnings);
                             totalWorkbookCells += sheetSnap.Cells.Count;
 
-                            // Read worksheet .rels for legacy/threaded comments, tables, and pivot tables
-                            ReadWorksheetRelations(entryMap, targetPath, sheetSnap, budget);
+                            // Read worksheet .rels for legacy/threaded comments, tables, and pivot tables (skip in compareOnly mode)
+                            if (!compareOnly)
+                            {
+                                ReadWorksheetRelations(entryMap, targetPath, sheetSnap, budget);
+                            }
                         }
                     }
                     else
                     {
-                        snapshot.Warnings.Add($"Worksheet '{shName}' part could not be resolved (rId='{rId}').");
+                        snapshot.Warnings.Add($"Worksheet '{entryMeta.Name}' part could not be resolved (rId='{entryMeta.RelId}').");
                     }
 
                     snapshot.Sheets.Add(sheetSnap);
@@ -381,12 +555,77 @@ namespace OKO.Core.Excel.Audit
 
                 if (snapshot.Sheets.Count > 0)
                 {
-                    int clampedActive = activeTabIdx >= 0 && activeTabIdx < snapshot.Sheets.Count ? activeTabIdx : 0;
-                    snapshot.ActiveSheetName = snapshot.Sheets[clampedActive].Name;
+                    string activeName = (activeTabIdx >= 0 && activeTabIdx < sheetOrder.Count && sheetOrder[activeTabIdx].IsWorksheet)
+                        ? sheetOrder[activeTabIdx].Name
+                        : snapshot.Sheets[0].Name;
+                    snapshot.ActiveSheetName = activeName;
                 }
             }
 
             return snapshot;
+        }
+
+        /// <summary>
+        /// Streams <c>xl/metadata.xml</c> to collect 1-based <c>cm</c> indices referencing Excel 365
+        /// <c>XLDAPR</c> dynamic array properties so spilled array cells are NOT misclassified as legacy CSE formulas.
+        /// </summary>
+        private static HashSet<int> ReadDynamicArrayMetadataIndices(Dictionary<string, ZipArchiveEntry> entryMap, string metadataPath, ByteBudget budget)
+        {
+            var result = new HashSet<int>();
+            if (string.IsNullOrEmpty(metadataPath) || !entryMap.TryGetValue(metadataPath, out ZipArchiveEntry metaEntry))
+            {
+                return result;
+            }
+            try
+            {
+                int xldaprTypeIndex = -1;
+                int currentTypeIndex = 0;
+                int currentBkIndex = 0;
+                bool inCellMetadata = false;
+                int cellMetaDepth = -1;
+
+                using (var bounded = new BoundedReadStream(metaEntry.Open(), MaxSmallXmlPartBytes, budget))
+                using (var xr = CreateHardenedXmlReader(bounded))
+                {
+                    while (xr.Read())
+                    {
+                        if (xr.NodeType == XmlNodeType.EndElement && inCellMetadata && xr.Depth == cellMetaDepth)
+                        {
+                            inCellMetadata = false;
+                            continue;
+                        }
+                        if (xr.NodeType != XmlNodeType.Element) continue;
+                        if (xr.LocalName == "metadataType")
+                        {
+                            currentTypeIndex++;
+                            if (string.Equals(xr.GetAttribute("name"), "XLDAPR", StringComparison.OrdinalIgnoreCase))
+                            {
+                                xldaprTypeIndex = currentTypeIndex;
+                            }
+                        }
+                        else if (xr.LocalName == "cellMetadata")
+                        {
+                            inCellMetadata = !xr.IsEmptyElement;
+                            cellMetaDepth = xr.Depth;
+                            currentBkIndex = 0;
+                        }
+                        else if (inCellMetadata && xr.LocalName == "bk")
+                        {
+                            currentBkIndex++;
+                        }
+                        else if (inCellMetadata && xr.LocalName == "rc" && xldaprTypeIndex > 0)
+                        {
+                            if (int.TryParse(xr.GetAttribute("t"), NumberStyles.None, CultureInfo.InvariantCulture, out int tVal) &&
+                                tVal == xldaprTypeIndex && currentBkIndex > 0)
+                            {
+                                result.Add(currentBkIndex);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return result;
         }
 
         private static string DiscoverWorkbookPath(Dictionary<string, ZipArchiveEntry> entryMap, ByteBudget budget)
@@ -428,7 +667,16 @@ namespace OKO.Core.Excel.Audit
             {
                 while (xr.Read())
                 {
-                    if (xr.NodeType != XmlNodeType.Element || xr.LocalName != "si") continue;
+                    if (xr.NodeType != XmlNodeType.Element) continue;
+                    if (xr.LocalName == "sst" && list.Capacity < 16)
+                    {
+                        if (int.TryParse(xr.GetAttribute("uniqueCount"), NumberStyles.None, CultureInfo.InvariantCulture, out int uc) && uc > 0)
+                        {
+                            list.Capacity = Math.Min(uc, 65536);
+                        }
+                        continue;
+                    }
+                    if (xr.LocalName != "si") continue;
                     if (list.Count >= MaxSharedStrings)
                     {
                         warnings.Add($"Shared strings table exceeded {MaxSharedStrings:N0} entries and was capped.");
@@ -443,13 +691,15 @@ namespace OKO.Core.Excel.Audit
         /// <summary>
         /// Reads the text of an <c>&lt;si&gt;</c> or <c>&lt;is&gt;</c> element from the current
         /// <see cref="XmlReader"/> position, collecting only direct <c>&lt;t&gt;</c> and
-        /// <c>&lt;r&gt;/&lt;t&gt;</c> children while strictly ignoring <c>&lt;rPh&gt;</c> phonetic runs!
+        /// <c>&lt;r&gt;/&lt;t&gt;</c> children while strictly ignoring <c>&lt;rPh&gt;</c> phonetic runs,
+        /// avoiding <see cref="StringBuilder"/> allocations on single-run strings, and capping at Excel's 32,767-char limit.
         /// </summary>
         private static string ReadRichStringElementStreaming(XmlReader xr, string containerLocalName)
         {
             if (xr.IsEmptyElement) return string.Empty;
             int containerDepth = xr.Depth;
-            var sb = new StringBuilder();
+            string firstChunk = null;
+            StringBuilder sb = null;
             bool inPhonetic = false;
             int phoneticDepth = -1;
             bool alreadyAdvanced = false;
@@ -484,22 +734,53 @@ namespace OKO.Core.Excel.Audit
                     {
                         if (!xr.IsEmptyElement)
                         {
-                            sb.Append(xr.ReadElementContentAsString());
+                            string chunk = xr.ReadElementContentAsString();
                             alreadyAdvanced = true;
+                            if (sb == null)
+                            {
+                                if (firstChunk == null)
+                                {
+                                    firstChunk = chunk.Length > MaxCellStringChars ? chunk.Substring(0, MaxCellStringChars) : chunk;
+                                }
+                                else
+                                {
+                                    sb = new StringBuilder(Math.Min(MaxCellStringChars, firstChunk.Length + chunk.Length));
+                                    sb.Append(firstChunk);
+                                    AppendCapped(sb, chunk, MaxCellStringChars);
+                                }
+                            }
+                            else
+                            {
+                                AppendCapped(sb, chunk, MaxCellStringChars);
+                            }
                         }
                     }
                 }
             }
 
-            return DecodeXstringEscapes(sb.ToString());
+            string raw = sb != null ? sb.ToString() : (firstChunk ?? string.Empty);
+            string decoded = DecodeXstringEscapes(raw);
+            return decoded.Length > MaxCellStringChars ? decoded.Substring(0, MaxCellStringChars) : decoded;
+        }
+
+        private static void AppendCapped(StringBuilder sb, string chunk, int maxLen)
+        {
+            if (string.IsNullOrEmpty(chunk) || sb.Length >= maxLen) return;
+            int rem = maxLen - sb.Length;
+            if (chunk.Length <= rem) sb.Append(chunk);
+            else sb.Append(chunk, 0, rem);
         }
 
         private static void StreamWorksheetXml(
             ZipArchiveEntry wsEntry,
             SheetSnapshot sheet,
             List<string> sharedStrings,
+            HashSet<int> dynamicArrayCmIndices,
+            bool isDate1904,
             ByteBudget budget,
             int maxCells,
+            bool compareOnly,
+            ref long expandedFormulaChars,
             List<string> warnings)
         {
             var hiddenColRanges = new List<Tuple<int, int>>();
@@ -574,6 +855,12 @@ namespace OKO.Core.Excel.Audit
                         autoCol++;
                         string cellRef = xr.GetAttribute("r");
                         string cellType = xr.GetAttribute("t") ?? string.Empty;
+                        string cellMetaStr = xr.GetAttribute("cm") ?? string.Empty;
+                        bool isDynamicArrayCell = !string.IsNullOrEmpty(cellMetaStr) &&
+                            dynamicArrayCmIndices != null &&
+                            dynamicArrayCmIndices.Count > 0 &&
+                            int.TryParse(cellMetaStr, NumberStyles.None, CultureInfo.InvariantCulture, out int cmIdx) &&
+                            dynamicArrayCmIndices.Contains(cmIdx);
 
                         int r = currentRow;
                         int c = autoCol;
@@ -666,7 +953,8 @@ namespace OKO.Core.Excel.Audit
 
                         var snapCell = new CellSnapshot { Row = r, Col = c };
 
-                        // 1. Formula handling (normal, two-pass shared, dataTable, array)
+                        // 1. Formula handling (normal, two-pass shared, dataTable, legacy CSE array vs Excel 365 dynamic array)
+                        bool queuedAsSharedSlave = false;
                         if (hasFormulaElement)
                         {
                             if (string.Equals(fType, "shared", StringComparison.OrdinalIgnoreCase) &&
@@ -682,6 +970,7 @@ namespace OKO.Core.Excel.Audit
                                         sharedMasters[si] = new SharedMasterInfo
                                         {
                                             Formula = masterF,
+                                            FormulaR1C1 = compareOnly ? string.Empty : ExcelFormulaReferenceParser.ConvertA1FormulaToR1C1(masterF, r, c),
                                             MasterRow = r,
                                             MasterCol = c,
                                             HasRefAttribute = hasRefAttr
@@ -692,6 +981,7 @@ namespace OKO.Core.Excel.Audit
                                 {
                                     // Buffer slave for pass 2 so out-of-order slaves BEFORE their master still resolve!
                                     pendingSlaves.Add(Tuple.Create(snapCell, si));
+                                    queuedAsSharedSlave = true;
                                 }
                             }
                             else if (string.Equals(fType, "dataTable", StringComparison.OrdinalIgnoreCase))
@@ -707,7 +997,9 @@ namespace OKO.Core.Excel.Audit
                             else if (!string.IsNullOrWhiteSpace(rawF))
                             {
                                 snapCell.Formula = NormalizeOpenXmlFormula(rawF);
-                                if (string.Equals(fType, "array", StringComparison.OrdinalIgnoreCase) &&
+                                // Propagate legacy CSE multi-cell array formulas ONLY (skip Excel 365 XLDAPR dynamic array spills to match COM Formula2!)
+                                if (!isDynamicArrayCell &&
+                                    string.Equals(fType, "array", StringComparison.OrdinalIgnoreCase) &&
                                     !string.IsNullOrEmpty(fRef) &&
                                     ExcelFormulaReferenceParser.TryParseSimpleRange(fRef, out int ar1, out int ac1, out int ar2, out int ac2) &&
                                     (ar2 > ar1 || ac2 > ac1))
@@ -718,16 +1010,21 @@ namespace OKO.Core.Excel.Audit
                         }
 
                         // 2. Cached / constant value handling
-                        PopulateCellValue(snapCell, cellType, rawV, inlineText, sharedStrings);
+                        PopulateCellValue(snapCell, cellType, rawV, inlineText, sharedStrings, isDate1904);
 
-                        if (snapCell.HasFormula)
+                        if (!compareOnly && snapCell.HasFormula)
                         {
                             snapCell.FormulaR1C1 = ExcelFormulaReferenceParser.ConvertA1FormulaToR1C1(snapCell.Formula, r, c);
                         }
 
-                        if (!snapCell.IsEmpty || pendingSlaves.Count > 0 && ReferenceEquals(pendingSlaves[pendingSlaves.Count - 1].Item1, snapCell))
+                        // Insert non-empty cells now; blank shared slaves are inserted in Pass 2 only once their master resolves!
+                        if (!snapCell.IsEmpty)
                         {
                             sheet.SetCell(snapCell);
+                        }
+                        else if (queuedAsSharedSlave && sheet.Cells.Count >= maxCells)
+                        {
+                            sheet.WasTruncated = true;
                         }
                     }
                     else if (local == "mergeCell")
@@ -754,22 +1051,42 @@ namespace OKO.Core.Excel.Audit
                 }
             }
 
-            // Pass 2: Resolve all buffered shared-formula slaves (handles slaves appearing BEFORE their master!)
+            // Pass 2: Resolve all buffered shared-formula slaves (reuses master FormulaR1C1 & enforces expansion char budget!)
+            bool formulaExpansionCapped = false;
             foreach (var slave in pendingSlaves)
             {
                 var cell = slave.Item1;
                 int si = slave.Item2;
-                if (sharedMasters.TryGetValue(si, out SharedMasterInfo master))
+                if (!sharedMasters.TryGetValue(si, out SharedMasterInfo master)) continue;
+                if (expandedFormulaChars + master.Formula.Length > MaxExpandedFormulaChars)
                 {
-                    cell.Formula = ExcelFormulaReferenceParser.ShiftA1Formula(
-                        master.Formula, cell.Row - master.MasterRow, cell.Col - master.MasterCol);
-                    cell.FormulaR1C1 = ExcelFormulaReferenceParser.ConvertA1FormulaToR1C1(cell.Formula, cell.Row, cell.Col);
+                    formulaExpansionCapped = true;
+                    break;
+                }
+                string shifted = ExcelFormulaReferenceParser.ShiftA1Formula(
+                    master.Formula, cell.Row - master.MasterRow, cell.Col - master.MasterCol);
+                expandedFormulaChars += shifted.Length;
+                cell.Formula = shifted;
+                if (!compareOnly)
+                {
+                    cell.FormulaR1C1 = !string.IsNullOrEmpty(master.FormulaR1C1)
+                        ? master.FormulaR1C1
+                        : ExcelFormulaReferenceParser.ConvertA1FormulaToR1C1(shifted, cell.Row, cell.Col);
+                }
+                if (!sheet.TryGetCell(cell.Row, cell.Col, out _) && sheet.Cells.Count < maxCells)
+                {
+                    sheet.SetCell(cell);
                 }
             }
+            if (formulaExpansionCapped)
+            {
+                sheet.WasTruncated = true;
+                warnings.Add($"Sheet '{sheet.Name}' reached the shared-formula expansion safety budget.");
+            }
 
-            // Propagate Data Table & multi-cell CSE Array formulas to existing populated non-anchor cells
-            PropagateRegionFormula(sheet, dataTablesToPropagate);
-            PropagateRegionFormula(sheet, arrayFormulasToPropagate);
+            // Propagate Data Table & legacy multi-cell CSE Array formulas to existing populated non-anchor cells
+            PropagateRegionFormula(sheet, dataTablesToPropagate, compareOnly, ref expandedFormulaChars);
+            PropagateRegionFormula(sheet, arrayFormulasToPropagate, compareOnly, ref expandedFormulaChars);
 
             sheet.ConditionalFormatCount = cfRuleCount;
             sheet.UsedRangeRowCount = Math.Max(dimMaxRow, sheet.MaxRow);
@@ -797,7 +1114,11 @@ namespace OKO.Core.Excel.Audit
             }
         }
 
-        private static void PropagateRegionFormula(SheetSnapshot sheet, List<Tuple<string, int, int, int, int>> regions)
+        private static void PropagateRegionFormula(
+            SheetSnapshot sheet,
+            List<Tuple<string, int, int, int, int>> regions,
+            bool compareOnly,
+            ref long expandedFormulaChars)
         {
             foreach (var rg in regions)
             {
@@ -809,8 +1130,13 @@ namespace OKO.Core.Excel.Audit
                     {
                         if (sheet.TryGetCell(r, c, out CellSnapshot existing) && !existing.HasFormula)
                         {
+                            if (expandedFormulaChars + rg.Item1.Length > MaxExpandedFormulaChars) return;
+                            expandedFormulaChars += rg.Item1.Length;
                             existing.Formula = rg.Item1;
-                            existing.FormulaR1C1 = ExcelFormulaReferenceParser.ConvertA1FormulaToR1C1(rg.Item1, r, c);
+                            if (!compareOnly)
+                            {
+                                existing.FormulaR1C1 = ExcelFormulaReferenceParser.ConvertA1FormulaToR1C1(rg.Item1, r, c);
+                            }
                         }
                     }
                 }
@@ -829,10 +1155,17 @@ namespace OKO.Core.Excel.Audit
             string trimmed = (rawF ?? string.Empty).Trim();
             if (trimmed.Length > MaxFormulaChars) trimmed = trimmed.Substring(0, MaxFormulaChars);
             if (!trimmed.StartsWith("=", StringComparison.Ordinal)) trimmed = "=" + trimmed;
-            return ExcelFormulaReferenceParser.StripXlfnOutsideStrings(trimmed, stripXlpm: true);
+            return ExcelFormulaReferenceParser.StripXlfnOutsideStrings(
+                ExcelFormulaReferenceParser.NormalizeM365OperatorsOutsideStrings(trimmed), stripXlpm: true);
         }
 
-        private static void PopulateCellValue(CellSnapshot snapCell, string cellType, string rawV, string inlineText, List<string> sharedStrings)
+        private static void PopulateCellValue(
+            CellSnapshot snapCell,
+            string cellType,
+            string rawV,
+            string inlineText,
+            List<string> sharedStrings,
+            bool isDate1904)
         {
             if (cellType == "inlineStr")
             {
@@ -850,8 +1183,13 @@ namespace OKO.Core.Excel.Audit
                     int.TryParse(rawV, NumberStyles.None, CultureInfo.InvariantCulture, out int ssIdx) &&
                     ssIdx >= 0 && ssIdx < sharedStrings.Count)
                 {
-                    snapCell.ValueKind = CellValueKind.Text;
-                    snapCell.DisplayValue = sharedStrings[ssIdx];
+                    string txt = sharedStrings[ssIdx] ?? string.Empty;
+                    // Match inlineStr/str & live Excel COM: drop empty non-formula string constants!
+                    if (!string.IsNullOrEmpty(txt))
+                    {
+                        snapCell.ValueKind = CellValueKind.Text;
+                        snapCell.DisplayValue = txt;
+                    }
                 }
                 return;
             }
@@ -885,8 +1223,11 @@ namespace OKO.Core.Excel.Audit
                 {
                     if (DateTime.TryParse(rawV, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime dt))
                     {
+                        double serial = dt.ToOADate();
+                        if (isDate1904) serial -= 1462.0;
+                        else if (dt.Year == 1900 && dt.Month <= 2) serial -= 1.0; // Excel 1900 Lotus leap-year adjustment
                         snapCell.ValueKind = CellValueKind.Number;
-                        snapCell.NumericValue = dt.ToOADate();
+                        snapCell.NumericValue = serial;
                         snapCell.DisplayValue = rawV.Trim();
                     }
                     else
@@ -1015,26 +1356,33 @@ namespace OKO.Core.Excel.Audit
                 catch { }
             }
 
-            // Also inspect externalLink*.xml directly for DDE and OLE links (which have no .rels Target!)
+            // Stream externalLink*.xml forward-only for DDE and OLE links (avoids DOM loading huge cached <sheetData>!)
             if (entryMap.TryGetValue(extPartPath, out ZipArchiveEntry extXmlEntry))
             {
                 try
                 {
-                    XDocument extDoc = LoadSmallEntryXml(extXmlEntry, budget);
-                    foreach (var dde in extDoc.Descendants().Where(e => e.Name.LocalName == "ddeLink"))
+                    using (var bounded = new BoundedReadStream(extXmlEntry.Open(), MaxPartUncompressedBytes, budget))
+                    using (var xr = CreateHardenedXmlReader(bounded))
                     {
-                        string svc = (string)dde.Attribute("ddeService") ?? "DDE";
-                        string topic = (string)dde.Attribute("ddeTopic") ?? string.Empty;
-                        string label = $"[DDE] {svc}|{topic}";
-                        if (!externalLinks.Contains(label, StringComparer.OrdinalIgnoreCase)) externalLinks.Add(label);
-                        foundAny = true;
-                    }
-                    foreach (var ole in extDoc.Descendants().Where(e => e.Name.LocalName == "oleLink"))
-                    {
-                        string progId = (string)ole.Attribute("progId") ?? "OLE";
-                        string label = $"[OLE] {progId}";
-                        if (!externalLinks.Contains(label, StringComparer.OrdinalIgnoreCase)) externalLinks.Add(label);
-                        foundAny = true;
+                        while (xr.Read())
+                        {
+                            if (xr.NodeType != XmlNodeType.Element) continue;
+                            if (xr.LocalName == "ddeLink")
+                            {
+                                string svc = xr.GetAttribute("ddeService") ?? "DDE";
+                                string topic = xr.GetAttribute("ddeTopic") ?? string.Empty;
+                                string label = $"[DDE] {svc}|{topic}";
+                                if (!externalLinks.Contains(label, StringComparer.OrdinalIgnoreCase)) externalLinks.Add(label);
+                                foundAny = true;
+                            }
+                            else if (xr.LocalName == "oleLink")
+                            {
+                                string progId = xr.GetAttribute("progId") ?? "OLE";
+                                string label = $"[OLE] {progId}";
+                                if (!externalLinks.Contains(label, StringComparer.OrdinalIgnoreCase)) externalLinks.Add(label);
+                                foundAny = true;
+                            }
+                        }
                     }
                 }
                 catch { }
@@ -1049,10 +1397,10 @@ namespace OKO.Core.Excel.Audit
 
         private static XDocument LoadSmallEntryXml(ZipArchiveEntry entry, ByteBudget budget)
         {
-            using (var bounded = new BoundedReadStream(entry.Open(), MaxPartUncompressedBytes, budget))
+            using (var bounded = new BoundedReadStream(entry.Open(), MaxSmallXmlPartBytes, budget))
             using (var xr = CreateHardenedXmlReader(bounded))
             {
-                return XDocument.Load(xr, LoadOptions.PreserveWhitespace);
+                return XDocument.Load(xr, LoadOptions.None);
             }
         }
 
@@ -1087,21 +1435,6 @@ namespace OKO.Core.Excel.Audit
             {
                 return "OVERSIZED";
             }
-        }
-
-        private static string NormalizeZipEntryKey(string fullName)
-        {
-            if (string.IsNullOrWhiteSpace(fullName)) return string.Empty;
-            return fullName.Replace('\\', '/').TrimStart('/');
-        }
-
-        private static bool IsCriticalOpenXmlPart(string normPath)
-        {
-            return string.Equals(normPath, "xl/workbook.xml", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(normPath, "xl/_rels/workbook.xml.rels", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(normPath, "xl/vbaProject.bin", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(normPath, "xl/sharedStrings.xml", StringComparison.OrdinalIgnoreCase) ||
-                   normPath.StartsWith("xl/worksheets/", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string GetZipDirectory(string partPath)

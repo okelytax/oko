@@ -207,6 +207,7 @@ namespace OKO.Core.Excel.Audit
         public string FullPath { get; set; } = string.Empty;
         public string ActiveSheetName { get; set; } = string.Empty;
         public bool IsLiveSession { get; set; }
+        public bool IsDate1904 { get; set; }
         public bool HasVbaProject { get; set; }
         public string VbaProjectSha256 { get; set; } = string.Empty;
         public List<SheetSnapshot> Sheets { get; set; } = new List<SheetSnapshot>();
@@ -403,6 +404,8 @@ namespace OKO.Core.Excel.Audit
     {
         public string SheetName { get; set; } = string.Empty;
         public string Status { get; set; } = string.Empty; // Matched, Added, Removed, VisibilityChanged
+        public SheetVisibilityKind BaselineVisibility { get; set; } = SheetVisibilityKind.Visible;
+        public SheetVisibilityKind RevisedVisibility { get; set; } = SheetVisibilityKind.Visible;
         public int InsertedRows { get; set; }
         public int DeletedRows { get; set; }
         public int InsertedCols { get; set; }
@@ -434,6 +437,7 @@ namespace OKO.Core.Excel.Audit
         public string RevisedWorkbookName { get; set; } = string.Empty;
         public bool BaselineIsLiveSession { get; set; }
         public bool RevisedIsLiveSession { get; set; }
+        public bool HasHiddenSheets { get; set; }
         public string VbaStatus { get; set; } = "None"; // None, Unchanged, Added, Removed, Modified, Present (Live — not hashed), Unverified (Oversized)
         public bool HasSheetOrderChanged { get; set; }
         public bool CellDiffsTruncated { get; set; }

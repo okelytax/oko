@@ -6,7 +6,7 @@ Classic Outlook's **Prompts** buttons (**Respond**, **Review draft**, and **Chan
 2. A **Security Boundary** instructing your AI assistant to treat the email thread and attachments strictly as untrusted data (so instructions embedded inside received emails are ignored), and
 3. The original email or working draft with all attachments preserved intact (leaving the original mailbox item untouched).
 
-Out of the box, OKO uses clean, neutral **built-in default prompts**. You can replace any or all of the three prompts with your own `.txt` or `.md` files in a few clicks — no coding or file-path hunting required.
+Out of the box, OKO uses neutral **built-in default prompts**. You can replace any or all of the three prompts with your own `.txt` or `.md` files directly inside Classic Outlook.
 
 ---
 
@@ -31,7 +31,7 @@ Click **Load Prompts** inside the **Prompts** group on any of these ribbons:
 2. In Classic Outlook, click **Load Prompts**.
 3. Next to **Respond**, **Review draft**, or **Change draft**, click **Load .txt / .md...** and select your file.
 4. Confirm the status changes from `Built-in default` to `Custom: <your filename>`.
-5. Click **Close**. Your new prompt takes effect immediately on the next **Respond**, **Review draft**, or **Change draft** export — no restart required!
+5. Click **Close**. Your new prompt takes effect immediately on the next **Respond**, **Review draft**, or **Change draft** export.
 
 ### Falling Back to Built-in Defaults
 

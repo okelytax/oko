@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using OKO.ComInterop;
 using OKO.Core.Excel.Audit;
 
@@ -10,11 +11,14 @@ namespace OKO.Excel.Audit
     /// Fast, strictly read-only Excel COM snapshotter that captures the active workbook into a pure
     /// <see cref="WorkbookSnapshot"/> via chunked 2D <c>object[,]</c> array reads (<c>Formula2</c>,
     /// <c>Value2</c>) with Office 2019 fallbacks, full modern <c>XlCVError</c> HRESULT decoding,
-    /// block-subdivided hidden-row/col &amp; merged-cell probes, and deterministic COM RCW cleanup.
+    /// block-subdivided hidden-row/col &amp; merged-cell probes, optional <c>compareOnly</c> fast path,
+    /// Edit Mode (<c>0x800AC472</c>) rethrow, and deterministic COM RCW cleanup.
     /// Never modifies cells, styles, sheets, visibility, or workbook dirty state.
     /// </summary>
     internal static class ExcelWorkbookSnapshotter
     {
+        private const int ExcelEditModeHResult = unchecked((int)0x800AC472);
+        private const int RpcCallRejectedHResult = unchecked((int)0x80010001);
         private const int ChunkRows = 2000;
         private const int MaxScanRows = 15000;
         private const int MaxScanCols = 400;
@@ -37,140 +41,168 @@ namespace OKO.Excel.Audit
             { -2146826238, "#CALC!" }
         };
 
-        public static WorkbookSnapshot CaptureActiveWorkbook(dynamic app, WorkbookAuditOptions options = null)
+        public static WorkbookSnapshot CaptureActiveWorkbook(dynamic app, WorkbookAuditOptions options = null, bool compareOnly = false)
         {
             var opts = options ?? new WorkbookAuditOptions();
             if (app == null) throw new InvalidOperationException("No active Excel application.");
-            dynamic wb = app.ActiveWorkbook;
-            if (wb == null) throw new InvalidOperationException("No active workbook is open.");
-
-            var snap = new WorkbookSnapshot
-            {
-                WorkbookName = SafeString(() => wb.Name) ?? "Workbook",
-                FullPath = SafeString(() => wb.FullName) ?? string.Empty,
-                ActiveSheetName = SafeString(() => app.ActiveSheet?.Name) ?? string.Empty,
-                IsLiveSession = true,
-                CapturedUtc = DateTime.UtcNow
-            };
-
+            dynamic wb = null;
+            dynamic activeSheet = null;
             try
             {
-                snap.HasVbaProject = Convert.ToBoolean(wb.HasVBProject);
-            }
-            catch
-            {
-                snap.HasVbaProject = snap.WorkbookName.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase) ||
-                                     snap.WorkbookName.EndsWith(".xlsb", StringComparison.OrdinalIgnoreCase);
-            }
+                wb = app.ActiveWorkbook;
+                if (wb == null) throw new InvalidOperationException("No active workbook is open.");
 
-            // Capture workbook LinkSources (external links)
-            try
-            {
-                object links = wb.LinkSources(1); // xlExcelLinks = 1
-                if (links is Array arr)
+                // Probe wb.Name directly first so Excel Edit Mode (0x800AC472) fails fast instead of returning an empty snapshot!
+                string wbName = Convert.ToString(wb.Name) ?? "Workbook";
+                string activeSheetName = string.Empty;
+                try
                 {
-                    foreach (object item in arr)
+                    activeSheet = app.ActiveSheet;
+                    if (activeSheet != null) activeSheetName = Convert.ToString(activeSheet.Name) ?? string.Empty;
+                }
+                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+
+                var snap = new WorkbookSnapshot
+                {
+                    WorkbookName = wbName,
+                    FullPath = SafeString(() => wb.FullName) ?? string.Empty,
+                    ActiveSheetName = activeSheetName,
+                    IsLiveSession = true,
+                    CapturedUtc = DateTime.UtcNow
+                };
+
+                try
+                {
+                    snap.IsDate1904 = Convert.ToBoolean(wb.Date1904);
+                }
+                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+
+                try
+                {
+                    snap.HasVbaProject = Convert.ToBoolean(wb.HasVBProject);
+                }
+                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
+                {
+                    snap.HasVbaProject = snap.WorkbookName.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase) ||
+                                         snap.WorkbookName.EndsWith(".xlsb", StringComparison.OrdinalIgnoreCase);
+                }
+
+                // Capture workbook LinkSources (external Excel links)
+                try
+                {
+                    object links = wb.LinkSources(1); // xlExcelLinks = 1
+                    if (links is Array arr)
                     {
-                        string s = Convert.ToString(item);
-                        if (!string.IsNullOrWhiteSpace(s)) snap.ExternalLinkSources.Add(s);
+                        foreach (object item in arr)
+                        {
+                            string s = Convert.ToString(item);
+                            if (!string.IsNullOrWhiteSpace(s)) snap.ExternalLinkSources.Add(s);
+                        }
                     }
                 }
-            }
-            catch { }
+                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
 
-            // Capture Defined Names via indexed loop with deterministic RCW release
-            dynamic wbNames = null;
-            try
-            {
-                wbNames = wb.Names;
-                int nameCount = Convert.ToInt32(wbNames.Count);
-                for (int i = 1; i <= nameCount; i++)
+                // Capture Defined Names via indexed loop with deterministic RCW release
+                dynamic wbNames = null;
+                try
                 {
-                    dynamic nm = null;
-                    try
+                    wbNames = wb.Names;
+                    int nameCount = Convert.ToInt32(wbNames.Count);
+                    for (int i = 1; i <= nameCount; i++)
                     {
-                        nm = wbNames[i];
-                        string fullName = Convert.ToString(nm.Name) ?? string.Empty;
-                        if (string.IsNullOrWhiteSpace(fullName)) continue;
-                        string scopeSheet = string.Empty;
-                        string localName = fullName;
-                        int bang = fullName.LastIndexOf('!');
-                        if (bang > 0)
+                        dynamic nm = null;
+                        try
                         {
-                            scopeSheet = fullName.Substring(0, bang).Trim('\'').Replace("''", "'");
-                            localName = fullName.Substring(bang + 1);
+                            nm = wbNames[i];
+                            string fullName = Convert.ToString(nm.Name) ?? string.Empty;
+                            if (string.IsNullOrWhiteSpace(fullName)) continue;
+                            string scopeSheet = string.Empty;
+                            string localName = fullName;
+                            int bang = fullName.LastIndexOf('!');
+                            if (bang > 0)
+                            {
+                                scopeSheet = fullName.Substring(0, bang).Trim('\'').Replace("''", "'");
+                                localName = fullName.Substring(bang + 1);
+                            }
+                            string refersTo = (SafeString(() => nm.RefersTo) ?? string.Empty).Trim();
+                            if (!string.IsNullOrEmpty(refersTo) && !refersTo.StartsWith("=", StringComparison.Ordinal))
+                            {
+                                refersTo = "=" + refersTo;
+                            }
+                            refersTo = ExcelFormulaReferenceParser.StripXlfnOutsideStrings(
+                                ExcelFormulaReferenceParser.NormalizeM365OperatorsOutsideStrings(refersTo), stripXlpm: true);
+                            bool visible = true;
+                            try { visible = Convert.ToBoolean(nm.Visible); }
+                            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                            snap.DefinedNames.Add(new DefinedNameSnapshot
+                            {
+                                Name = localName,
+                                ScopeSheet = scopeSheet,
+                                RefersTo = refersTo,
+                                Visible = visible
+                            });
                         }
-                        string refersTo = (SafeString(() => nm.RefersTo) ?? string.Empty).Trim();
-                        if (!string.IsNullOrEmpty(refersTo) && !refersTo.StartsWith("=", StringComparison.Ordinal))
+                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                        finally
                         {
-                            refersTo = "=" + refersTo;
+                            ComHelper.SafeRelease((object)nm);
                         }
-                        refersTo = ExcelFormulaReferenceParser.StripXlfnOutsideStrings(refersTo, stripXlpm: true);
-                        bool visible = true;
-                        try { visible = Convert.ToBoolean(nm.Visible); } catch { }
-                        snap.DefinedNames.Add(new DefinedNameSnapshot
-                        {
-                            Name = localName,
-                            ScopeSheet = scopeSheet,
-                            RefersTo = refersTo,
-                            Visible = visible
-                        });
-                    }
-                    catch { }
-                    finally
-                    {
-                        ComHelper.SafeRelease((object)nm);
                     }
                 }
+                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                finally
+                {
+                    ComHelper.SafeRelease((object)wbNames);
+                }
+
+                // Capture all Worksheets via indexed loop with deterministic RCW release
+                dynamic worksheets = null;
+                try
+                {
+                    worksheets = wb.Worksheets;
+                    int wsCount = Convert.ToInt32(worksheets.Count);
+                    for (int idx = 1; idx <= wsCount; idx++)
+                    {
+                        dynamic ws = null;
+                        try
+                        {
+                            ws = worksheets[idx];
+                            var sheetSnap = CaptureWorksheet(ws, idx, opts.MaxCellsPerSheet, compareOnly);
+                            snap.Sheets.Add(sheetSnap);
+                            if (sheetSnap.WasTruncated)
+                            {
+                                snap.Warnings.Add($"Sheet '{sheetSnap.Name}' exceeded scan limits ({MaxScanRows:N0} rows, {MaxScanCols:N0} cols, or {opts.MaxCellsPerSheet:N0} cells) and was capped for responsiveness.");
+                            }
+                        }
+                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
+                        {
+                            snap.Warnings.Add($"Could not inspect sheet #{idx}: {ex.Message}");
+                        }
+                        finally
+                        {
+                            ComHelper.SafeRelease((object)ws);
+                        }
+                    }
+                }
+                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
+                {
+                    snap.Warnings.Add($"Could not enumerate worksheets: {ex.Message}");
+                }
+                finally
+                {
+                    ComHelper.SafeRelease((object)worksheets);
+                }
+
+                return snap;
             }
-            catch { }
             finally
             {
-                ComHelper.SafeRelease((object)wbNames);
+                ComHelper.SafeRelease((object)activeSheet);
+                ComHelper.SafeRelease((object)wb);
             }
-
-            // Capture all Worksheets via indexed loop with deterministic RCW release
-            dynamic worksheets = null;
-            try
-            {
-                worksheets = wb.Worksheets;
-                int wsCount = Convert.ToInt32(worksheets.Count);
-                for (int idx = 1; idx <= wsCount; idx++)
-                {
-                    dynamic ws = null;
-                    try
-                    {
-                        ws = worksheets[idx];
-                        var sheetSnap = CaptureWorksheet(ws, idx, opts.MaxCellsPerSheet);
-                        snap.Sheets.Add(sheetSnap);
-                        if (sheetSnap.WasTruncated)
-                        {
-                            snap.Warnings.Add($"Sheet '{sheetSnap.Name}' exceeded scan limits ({MaxScanRows:N0} rows, {MaxScanCols:N0} cols, or {opts.MaxCellsPerSheet:N0} cells) and was capped for responsiveness.");
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        snap.Warnings.Add($"Could not inspect sheet #{idx}: {ex.Message}");
-                    }
-                    finally
-                    {
-                        ComHelper.SafeRelease((object)ws);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                snap.Warnings.Add($"Could not enumerate worksheets: {ex.Message}");
-            }
-            finally
-            {
-                ComHelper.SafeRelease((object)worksheets);
-            }
-
-            return snap;
         }
 
-        private static SheetSnapshot CaptureWorksheet(dynamic ws, int index, int maxCells)
+        private static SheetSnapshot CaptureWorksheet(dynamic ws, int index, int maxCells, bool compareOnly)
         {
             var snap = new SheetSnapshot
             {
@@ -178,20 +210,27 @@ namespace OKO.Excel.Audit
                 Index = index
             };
 
+            // Fail CLOSED on visibility errors (only xlSheetVisible == -1 counts as Visible!)
             try
             {
                 int vis = Convert.ToInt32(ws.Visible);
-                snap.Visibility = vis == 2 ? SheetVisibilityKind.VeryHidden
-                                : vis == 0 ? SheetVisibilityKind.Hidden
-                                : SheetVisibilityKind.Visible;
+                snap.Visibility = vis == -1 ? SheetVisibilityKind.Visible
+                                : vis == 2 ? SheetVisibilityKind.VeryHidden
+                                : SheetVisibilityKind.Hidden;
             }
-            catch { snap.Visibility = SheetVisibilityKind.Visible; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
+            {
+                snap.Visibility = SheetVisibilityKind.Hidden;
+            }
 
-            try { snap.IsProtected = Convert.ToBoolean(ws.ProtectContents); } catch { }
-            try { snap.HasAutoFilter = Convert.ToBoolean(ws.AutoFilterMode); } catch { }
-            snap.TableCount = SafeCollectionCount(() => ws.ListObjects);
-            snap.PivotTableCount = SafeCollectionCount(() => ws.PivotTables());
-            snap.CommentCount = SafeCollectionCount(() => ws.Comments) + SafeCollectionCount(() => ws.CommentsThreaded);
+            if (!compareOnly)
+            {
+                try { snap.IsProtected = Convert.ToBoolean(ws.ProtectContents); } catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                try { snap.HasAutoFilter = Convert.ToBoolean(ws.AutoFilterMode); } catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                snap.TableCount = SafeCollectionCount(() => ws.ListObjects);
+                snap.PivotTableCount = SafeCollectionCount(() => ws.PivotTables());
+                snap.CommentCount = SafeCollectionCount(() => ws.Comments) + SafeCollectionCount(() => ws.CommentsThreaded);
+            }
 
             dynamic used = null;
             dynamic usedRows = null;
@@ -206,16 +245,19 @@ namespace OKO.Excel.Audit
                 int baseCol = 1;
                 int rowCount = 0;
                 int colCount = 0;
-                try { baseRow = Convert.ToInt32(used.Row); } catch { }
-                try { baseCol = Convert.ToInt32(used.Column); } catch { }
-                try { usedRows = used.Rows; rowCount = Convert.ToInt32(usedRows.Count); } catch { }
-                try { usedCols = used.Columns; colCount = Convert.ToInt32(usedCols.Count); } catch { }
+                try { baseRow = Convert.ToInt32(used.Row); } catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                try { baseCol = Convert.ToInt32(used.Column); } catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                try { usedRows = used.Rows; rowCount = Convert.ToInt32(usedRows.Count); } catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                try { usedCols = used.Columns; colCount = Convert.ToInt32(usedCols.Count); } catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
 
                 snap.UsedRangeRowCount = baseRow + rowCount - 1;
                 snap.UsedRangeColCount = baseCol + colCount - 1;
                 if (rowCount <= 0 || colCount <= 0) return snap;
 
-                snap.ConditionalFormatCount = SafeCollectionCount(() => used.FormatConditions);
+                if (!compareOnly)
+                {
+                    snap.ConditionalFormatCount = SafeCollectionCount(() => used.FormatConditions);
+                }
 
                 int scanRows = Math.Min(rowCount, MaxScanRows);
                 int scanCols = Math.Min(colCount, MaxScanCols);
@@ -232,7 +274,7 @@ namespace OKO.Excel.Audit
 
                 if (scanRows <= ChunkRows && scanCols == colCount && scanRows == rowCount)
                 {
-                    captured = ReadRangeChunk(used, baseRow, baseCol, maxCells, captured, snap);
+                    captured = ReadRangeChunk(used, baseRow, baseCol, maxCells, captured, snap, compareOnly);
                 }
                 else if (wsCells != null)
                 {
@@ -252,14 +294,14 @@ namespace OKO.Excel.Audit
                             topLeft = wsCells[r1, c1];
                             botRight = wsCells[r2, c2];
                             chunkRng = ws.Range[topLeft, botRight];
-                            captured = ReadRangeChunk(chunkRng, r1, c1, maxCells, captured, snap);
+                            captured = ReadRangeChunk(chunkRng, r1, c1, maxCells, captured, snap, compareOnly);
                         }
-                        catch
+                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
                         {
                             // Fallback to reading used directly if fake/host doesn't implement Range[c1, c2]
                             if (rowOffset == 0)
                             {
-                                captured = ReadRangeChunk(used, baseRow, baseCol, maxCells, captured, snap);
+                                captured = ReadRangeChunk(used, baseRow, baseCol, maxCells, captured, snap, compareOnly);
                             }
                             break;
                         }
@@ -273,18 +315,21 @@ namespace OKO.Excel.Audit
                 }
                 else
                 {
-                    captured = ReadRangeChunk(used, baseRow, baseCol, maxCells, captured, snap);
+                    captured = ReadRangeChunk(used, baseRow, baseCol, maxCells, captured, snap, compareOnly);
                 }
 
-                // Fast block-subdivided hidden rows/columns & merged-cell checks (1 COM call on clean sheets!)
-                int probeRowStart = Math.Max(1, snap.MinRow > 0 ? snap.MinRow : baseRow);
-                int probeRowEnd = Math.Min(probeRowStart + 999, Math.Max(snap.MaxRow, baseRow + Math.Min(scanRows, 200) - 1));
-                int probeColStart = Math.Max(1, snap.MinCol > 0 ? snap.MinCol : baseCol);
-                int probeColEnd = Math.Min(probeColStart + 149, Math.Max(snap.MaxCol, baseCol + Math.Min(scanCols, 50) - 1));
+                // Skip hidden-row/col & merged-cell hygiene probes when capturing strictly for Workbook Compare!
+                if (!compareOnly)
+                {
+                    int probeRowStart = Math.Max(1, snap.MinRow > 0 ? snap.MinRow : baseRow);
+                    int probeRowEnd = Math.Min(probeRowStart + 999, Math.Max(snap.MaxRow, baseRow + Math.Min(scanRows, 200) - 1));
+                    int probeColStart = Math.Max(1, snap.MinCol > 0 ? snap.MinCol : baseCol);
+                    int probeColEnd = Math.Min(probeColStart + 149, Math.Max(snap.MaxCol, baseCol + Math.Min(scanCols, 50) - 1));
 
-                snap.HiddenRowCount = CountHiddenRowsFast(ws, probeRowStart, probeRowEnd);
-                snap.HiddenColCount = CountHiddenColsFast(ws, probeColStart, probeColEnd);
-                ProbeMergedCellsFast(ws, wsCells, used, snap, probeRowStart, Math.Min(probeRowStart + 299, probeRowEnd), probeColStart, Math.Min(probeColStart + 39, probeColEnd));
+                    snap.HiddenRowCount = CountHiddenRowsFast(ws, probeRowStart, probeRowEnd);
+                    snap.HiddenColCount = CountHiddenColsFast(ws, probeColStart, probeColEnd);
+                    ProbeMergedCellsFast(ws, wsCells, used, snap, probeRowStart, Math.Min(probeRowStart + 299, probeRowEnd), probeColStart, Math.Min(probeColStart + 39, probeColEnd));
+                }
             }
             finally
             {
@@ -297,7 +342,7 @@ namespace OKO.Excel.Audit
             return snap;
         }
 
-        private static int ReadRangeChunk(dynamic range, int baseRow, int baseCol, int maxCells, int captured, SheetSnapshot snap)
+        private static int ReadRangeChunk(dynamic range, int baseRow, int baseCol, int maxCells, int captured, SheetSnapshot snap, bool compareOnly)
         {
             object rawValues = SafeGet(() => range.Value2);
             object rawFormulas = SafeGet(() => range.Formula2) ?? SafeGet(() => range.Formula);
@@ -313,9 +358,9 @@ namespace OKO.Excel.Audit
                 int cLo = vals2d != null ? vals2d.GetLowerBound(1) : fml2d.GetLowerBound(1);
                 int cHi = vals2d != null ? vals2d.GetUpperBound(1) : fml2d.GetUpperBound(1);
 
-                // Only pay for the 3rd COM read (Formula2R1C1) if this chunk actually contains at least one formula!
+                // Skip 3rd bulk COM read (Formula2R1C1) in compareOnly mode (WorkbookDiffEngine rarely needs R1C1)!
                 object[,] r1c12d = null;
-                if (ChunkHasAnyFormula(fml2d, rLo, rHi, cLo, cHi))
+                if (!compareOnly && ChunkHasAnyFormula(fml2d, rLo, rHi, cLo, cHi))
                 {
                     object rawR1C1 = SafeGet(() => range.Formula2R1C1) ?? SafeGet(() => range.FormulaR1C1);
                     r1c12d = rawR1C1 as object[,];
@@ -347,7 +392,7 @@ namespace OKO.Excel.Audit
             else
             {
                 object rawR1C1 = null;
-                if (rawFormulas is string fs && fs.StartsWith("=", StringComparison.Ordinal))
+                if (!compareOnly && rawFormulas is string fs && fs.StartsWith("=", StringComparison.Ordinal))
                 {
                     rawR1C1 = SafeGet(() => range.Formula2R1C1) ?? SafeGet(() => range.FormulaR1C1);
                 }
@@ -678,18 +723,10 @@ namespace OKO.Excel.Audit
 
             if (valueObj is string txt)
             {
-                // Match ONLY exact Excel error literals (NEVER flag "#1 Priority!" or "#Check?" as formula errors!)
-                if (ExcelFormulaReferenceParser.IsExactErrorLiteral(txt))
-                {
-                    cell.ValueKind = CellValueKind.Error;
-                    cell.ErrorText = txt.Trim().ToUpperInvariant();
-                    cell.DisplayValue = cell.ErrorText;
-                }
-                else
-                {
-                    cell.ValueKind = CellValueKind.Text;
-                    cell.DisplayValue = txt;
-                }
+                // Genuine Excel COM cell errors always arrive as int VT_ERROR HRESULTs above;
+                // literal string values (including text "'#N/A" or =IF(...,"#N/A",...)) stay Text to match Open XML!
+                cell.ValueKind = CellValueKind.Text;
+                cell.DisplayValue = txt;
                 return cell;
             }
 
@@ -741,16 +778,26 @@ namespace OKO.Excel.Audit
             return cell;
         }
 
+        private static bool IsExcelBusyOrEditMode(Exception ex)
+        {
+            if (ex is COMException comEx)
+            {
+                return comEx.ErrorCode == ExcelEditModeHResult || comEx.ErrorCode == RpcCallRejectedHResult;
+            }
+            return ex?.InnerException is COMException inner &&
+                   (inner.ErrorCode == ExcelEditModeHResult || inner.ErrorCode == RpcCallRejectedHResult);
+        }
+
         private static string SafeString(Func<object> getter)
         {
             try { return Convert.ToString(getter()); }
-            catch { return null; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { return null; }
         }
 
         private static object SafeGet(Func<object> getter)
         {
             try { return getter(); }
-            catch { return null; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { return null; }
         }
     }
 }

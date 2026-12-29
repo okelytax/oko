@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
@@ -33,6 +35,7 @@ namespace OKO.Excel.Audit
         private readonly Font _boldFont;
         private readonly Font _monoFont;
         private readonly ToolTip _toolTip = new ToolTip();
+        private readonly Timer _riskSearchTimer;
 
         private ContextMenuStrip _visualiseMenu;
         private OkoXlAnalysisBundle _bundle;
@@ -74,16 +77,22 @@ namespace OKO.Excel.Audit
             _baseFont = SystemFonts.MessageBoxFont;
             _boldFont = new Font(_baseFont, FontStyle.Bold);
             _monoFont = new Font("Consolas", 8.5f);
+            _riskSearchTimer = new Timer { Interval = 150 };
+            _riskSearchTimer.Tick += (s, e) =>
+            {
+                _riskSearchTimer.Stop();
+                if (!IsDisposed) RefreshFindingsList();
+            };
 
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(7f, 15f);
-            AutoScaleMode = AutoScaleMode.Font;
             Font = _baseFont;
             BackColor = SystemColors.Window;
             Size = new Size(420, 680);
             MinimumSize = new Size(300, 360);
 
             BuildLayout();
+            AutoScaleDimensions = new SizeF(7f, 15f);
+            AutoScaleMode = AutoScaleMode.Font;
             ResumeLayout(performLayout: true);
         }
 
@@ -104,6 +113,8 @@ namespace OKO.Excel.Audit
                 _bundle = null;
                 _lastTraceRoot = null;
                 _commands = null;
+                _riskSearchTimer?.Stop();
+                _riskSearchTimer?.Dispose();
                 _visualiseMenu?.Dispose();
                 _visualiseMenu = null;
                 _toolTip?.Dispose();
@@ -140,9 +151,11 @@ namespace OKO.Excel.Audit
         internal void FilterRisksToCircularOnly()
         {
             SelectTab(OkoXlSideTabKind.Risks);
+            _riskSearchTimer.Stop();
             if (_cmbRiskSeverity != null) _cmbRiskSeverity.SelectedIndex = 0;
             if (_cmbRiskSheet != null) _cmbRiskSheet.SelectedIndex = 0;
             if (_txtRiskSearch != null) _txtRiskSearch.Text = "Circular";
+            _riskSearchTimer.Stop();
             RefreshFindingsList();
         }
 
@@ -150,6 +163,7 @@ namespace OKO.Excel.Audit
         {
             _bundle = null;
             _lastTraceRoot = null;
+            _riskSearchTimer?.Stop();
             if (IsDisposed) return;
             try
             {
@@ -158,6 +172,14 @@ namespace OKO.Excel.Audit
                 ResetRescanButtonStyle();
                 _lblWarningsBadge.Visible = false;
                 _lvSheetMatrix?.Items.Clear();
+                if (_cmbRiskSheet != null)
+                {
+                    _cmbRiskSheet.BeginUpdate();
+                    _cmbRiskSheet.Items.Clear();
+                    _cmbRiskSheet.Items.Add("All Sheets");
+                    _cmbRiskSheet.SelectedIndex = 0;
+                    _cmbRiskSheet.EndUpdate();
+                }
                 _lvFindings?.Items.Clear();
                 if (_lblRiskFilterCount != null) _lblRiskFilterCount.Text = string.Empty;
                 if (_txtFindingDetail != null) _txtFindingDetail.Text = string.Empty;
@@ -273,24 +295,19 @@ namespace OKO.Excel.Audit
 
         private void BuildLayout()
         {
-            // Responsive 2-row header (wrapping toolbar + auto-collapsing warnings column) — zero overlap at any pane width or DPI!
-            var header = new TableLayoutPanel
+            // Responsive 2-row header using direct Dock=Top stacking so wrapped FlowLayoutPanel expands height cleanly at narrow widths & high DPI.
+            var header = new Panel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1,
-                RowCount = 2,
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 Padding = new Padding(6, 5, 6, 5)
             };
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var toolRow = new FlowLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
@@ -299,10 +316,9 @@ namespace OKO.Excel.Audit
                 Padding = Padding.Empty
             };
 
-            int scopeWidth = Math.Max(104, TextRenderer.MeasureText("Active Sheet", _baseFont).Width + SystemInformation.VerticalScrollBarWidth + 16);
             _cmbScope = new ComboBox
             {
-                Width = scopeWidth,
+                Width = 112,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Margin = new Padding(0, 2, 4, 2)
             };
@@ -355,13 +371,13 @@ namespace OKO.Excel.Audit
 
             var statusRow = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
                 RowCount = 1,
-                Margin = new Padding(0, 3, 0, 0),
-                Padding = Padding.Empty
+                Margin = Padding.Empty,
+                Padding = new Padding(0, 3, 0, 0)
             };
             statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -403,8 +419,17 @@ namespace OKO.Excel.Audit
             statusRow.Controls.Add(_lblStatusBadge, 0, 0);
             statusRow.Controls.Add(_lblWarningsBadge, 1, 0);
 
-            header.Controls.Add(toolRow, 0, 0);
-            header.Controls.Add(statusRow, 0, 1);
+            header.SizeChanged += (s, e) =>
+            {
+                int availW = Math.Max(120, header.ClientSize.Width - header.Padding.Horizontal);
+                if (toolRow.MaximumSize.Width != availW)
+                {
+                    toolRow.MaximumSize = new Size(availW, 0);
+                }
+            };
+            // WinForms Dock=Top z-order: add bottom-most row first, top-most row last
+            header.Controls.Add(statusRow);
+            header.Controls.Add(toolRow);
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
             _tabs.TabPages.Add(BuildRisksTab());
@@ -504,7 +529,18 @@ namespace OKO.Excel.Audit
             filterRow2.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _txtRiskSearch = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 4, 1) };
-            _txtRiskSearch.TextChanged += (s, e) => RefreshFindingsList();
+            _txtRiskSearch.TextChanged += (s, e) =>
+            {
+                if (IsHandleCreated && !UiPrompts.IsHeadlessAutomation)
+                {
+                    _riskSearchTimer.Stop();
+                    _riskSearchTimer.Start();
+                }
+                else
+                {
+                    RefreshFindingsList();
+                }
+            };
             _toolTip.SetToolTip(_txtRiskSearch, "Filter findings by rule, formula, range, or explanation (Esc clears).");
 
             var btnClear = new Button
@@ -517,9 +553,12 @@ namespace OKO.Excel.Audit
             };
             btnClear.Click += (s, e) =>
             {
+                _riskSearchTimer.Stop();
                 _cmbRiskSeverity.SelectedIndex = 0;
                 _cmbRiskSheet.SelectedIndex = 0;
                 _txtRiskSearch.Clear();
+                _riskSearchTimer.Stop();
+                RefreshFindingsList();
             };
 
             _lblRiskFilterCount = new Label
@@ -550,7 +589,7 @@ namespace OKO.Excel.Audit
                 else if (e.Control && e.KeyCode == Keys.C) { CopySelectedFinding(); e.Handled = true; }
             };
 
-            var detailContainer = new Panel { Dock = DockStyle.Bottom, Height = Math.Max(138, _baseFont.Height * 8 + 18) };
+            var detailContainer = new Panel { Dock = DockStyle.Bottom, Height = 142 };
             var actionBar = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -662,6 +701,7 @@ namespace OKO.Excel.Audit
             string sheetFilter = _cmbRiskSheet.SelectedIndex > 0 ? Convert.ToString(_cmbRiskSheet.SelectedItem) : null;
             string query = (_txtRiskSearch.Text ?? string.Empty).Trim();
 
+            var batch = new List<ListViewItem>(_bundle.RiskReport.Findings.Count);
             foreach (var f in _bundle.RiskReport.Findings)
             {
                 if (sevIdx == 1 && f.Severity != AuditSeverity.HighRisk) continue;
@@ -686,8 +726,9 @@ namespace OKO.Excel.Audit
                 var lvi = new ListViewItem(new[] { sevShort, loc, findingLabel }) { Tag = f };
                 if (f.Severity == AuditSeverity.HighRisk) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
                 else if (f.Severity == AuditSeverity.Weakness) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
-                _lvFindings.Items.Add(lvi);
+                batch.Add(lvi);
             }
+            if (batch.Count > 0) _lvFindings.Items.AddRange(batch.ToArray());
             _lvFindings.EndUpdate();
 
             int totalAll = _bundle.RiskReport.Findings.Count;
@@ -734,8 +775,45 @@ namespace OKO.Excel.Audit
         {
             if (!string.IsNullOrWhiteSpace(_txtFindingDetail?.Text))
             {
-                ClipboardHelper.TrySetUnicodeText(_txtFindingDetail.Text, out _);
+                ClipboardHelper.TrySetUnicodeText(SanitizeClipboardText(_txtFindingDetail.Text), out _);
             }
+        }
+
+        /// <summary>
+        /// Sanitizes untrusted workbook-derived text before placing it on the clipboard so embedded
+        /// tabs or leading formula triggers cannot split columns or execute formulas if pasted back into Excel.
+        /// </summary>
+        internal static string SanitizeClipboardText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            string[] lines = normalized.Split('\n');
+            var sb = new StringBuilder(text.Length + 8);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (i > 0) sb.Append(Environment.NewLine);
+                string line = lines[i];
+                var cleanLine = new StringBuilder(line.Length);
+                for (int j = 0; j < line.Length; j++)
+                {
+                    char c = line[j];
+                    if (c == '\t') cleanLine.Append("  ");
+                    else if (c >= 0x20) cleanLine.Append(c);
+                }
+                string s = cleanLine.ToString();
+                int firstNonWs = 0;
+                while (firstNonWs < s.Length && char.IsWhiteSpace(s[firstNonWs])) firstNonWs++;
+                if (firstNonWs < s.Length)
+                {
+                    char lead = s[firstNonWs];
+                    if (lead == '=' || lead == '+' || lead == '-' || lead == '@')
+                    {
+                        sb.Append(' ');
+                    }
+                }
+                sb.Append(s);
+            }
+            return sb.ToString();
         }
 
         // ---- SIDEBAR TAB 2: MULTI-LEVEL TRACER ----
@@ -743,28 +821,23 @@ namespace OKO.Excel.Audit
         {
             var tp = new TabPage("Tracer") { Padding = new Padding(4) };
 
-            var bar = new TableLayoutPanel
+            var bar = new Panel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1,
-                RowCount = 2,
                 Padding = new Padding(2, 3, 2, 4)
             };
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var modeRow = new FlowLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = true,
-                Margin = new Padding(0, 0, 0, 4),
-                Padding = Padding.Empty
+                Margin = Padding.Empty,
+                Padding = new Padding(0, 0, 0, 4)
             };
 
             _radTracePrec = new RadioButton { Text = "Precedents", AutoSize = true, Checked = true, Margin = new Padding(0, 3, 8, 2) };
@@ -782,8 +855,7 @@ namespace OKO.Excel.Audit
                 Padding = Padding.Empty
             };
             var lblDepth = new Label { Text = "Depth:", AutoSize = true, Margin = new Padding(0, 4, 4, 0) };
-            int depthWidth = Math.Max(52, TextRenderer.MeasureText("10", _baseFont).Width + 32);
-            _numTraceDepth = new NumericUpDown { Width = depthWidth, Minimum = 1, Maximum = 10, Value = 5, Margin = new Padding(0, 1, 0, 0) };
+            _numTraceDepth = new NumericUpDown { Width = 56, Minimum = 1, Maximum = 10, Value = 5, Margin = new Padding(0, 1, 0, 0) };
             _numTraceDepth.ValueChanged += (s, e) => { if (!_updatingTraceControls) RetraceLastRootIfLoaded(); };
             depthGroup.Controls.AddRange(new Control[] { lblDepth, _numTraceDepth });
 
@@ -791,7 +863,7 @@ namespace OKO.Excel.Audit
 
             var actionRow = new FlowLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
@@ -838,13 +910,20 @@ namespace OKO.Excel.Audit
             };
 
             actionRow.Controls.AddRange(new Control[] { btnTraceNow, btnExpand, btnCollapse });
-            bar.Controls.Add(modeRow, 0, 0);
-            bar.Controls.Add(actionRow, 0, 1);
+            bar.SizeChanged += (s, e) =>
+            {
+                int availW = Math.Max(120, bar.ClientSize.Width - bar.Padding.Horizontal);
+                if (modeRow.MaximumSize.Width != availW) modeRow.MaximumSize = new Size(availW, 0);
+                if (actionRow.MaximumSize.Width != availW) actionRow.MaximumSize = new Size(availW, 0);
+            };
+            // WinForms Dock=Top z-order: add bottom row first, top row last
+            bar.Controls.Add(actionRow);
+            bar.Controls.Add(modeRow);
 
             _lblTraceRoot = new Label
             {
                 Dock = DockStyle.Top,
-                Height = Math.Max(26, _boldFont.Height + 10),
+                Height = 26,
                 BackColor = Color.FromArgb(0xF1, 0xF5, 0xF9),
                 Font = _boldFont,
                 TextAlign = ContentAlignment.MiddleLeft,
@@ -870,7 +949,7 @@ namespace OKO.Excel.Audit
                 if (e.KeyCode == Keys.Enter) { JumpToTraceNode(_tvTrace.SelectedNode?.Tag as TraceTreeNode); e.Handled = true; }
                 else if (e.Control && e.KeyCode == Keys.C && !string.IsNullOrEmpty(_txtTraceFormula.Text))
                 {
-                    ClipboardHelper.TrySetUnicodeText(_txtTraceFormula.Text, out _);
+                    ClipboardHelper.TrySetUnicodeText(SanitizeClipboardText(_txtTraceFormula.Text), out _);
                     e.Handled = true;
                 }
             };
@@ -878,7 +957,7 @@ namespace OKO.Excel.Audit
             _txtTraceFormula = new TextBox
             {
                 Dock = DockStyle.Bottom,
-                Height = Math.Max(64, _monoFont.Height * 4 + 12),
+                Height = 68,
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
@@ -984,7 +1063,7 @@ namespace OKO.Excel.Audit
                 if (e.KeyCode == Keys.Enter) { JumpToSelectedHygieneItem(); e.Handled = true; }
                 else if (e.Control && e.KeyCode == Keys.C && !string.IsNullOrEmpty(_txtHygieneDetail.Text))
                 {
-                    ClipboardHelper.TrySetUnicodeText(_txtHygieneDetail.Text, out _);
+                    ClipboardHelper.TrySetUnicodeText(SanitizeClipboardText(_txtHygieneDetail.Text), out _);
                     e.Handled = true;
                 }
             };
@@ -992,7 +1071,7 @@ namespace OKO.Excel.Audit
             _txtHygieneDetail = new TextBox
             {
                 Dock = DockStyle.Bottom,
-                Height = Math.Max(82, _monoFont.Height * 5 + 12),
+                Height = 86,
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
@@ -1042,7 +1121,7 @@ namespace OKO.Excel.Audit
 
         private static ListView CreateCompactListView()
         {
-            return new ListView
+            return new DoubleBufferedListView
             {
                 Dock = DockStyle.Fill,
                 View = View.Details,

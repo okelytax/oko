@@ -200,7 +200,7 @@ namespace OKO.Excel
 
         public void OnWorkbookActivated()
         {
-            _auditCommands?.PruneClosedWindowPanes();
+            _auditCommands?.OnWorkbookActivated();
             OnHostSelectionOrContextChanged();
         }
 

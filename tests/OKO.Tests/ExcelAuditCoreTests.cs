@@ -710,6 +710,294 @@ namespace OKO.Tests
             Assert.IsFalse(liveBaseDiff.RevisedIsLiveSession);
         }
 
+        [Test]
+        public static void PathValidationAndLexicalExternalLinkNormalizationBlockUnsafePathsAndMatchUrls()
+        {
+            string localTemp = Path.Combine(Path.GetTempPath(), "OkoPathTest", "Model.xlsx");
+            string quoted = "\"" + localTemp + "\"";
+            Assert.AreEqual(Path.GetFullPath(localTemp), OpenXmlWorkbookReader.ValidateLocalWorkbookPath(quoted, requireWorkbookExtension: true));
+
+            // Block device/pipe paths (both backslash and forward-slash variants), UNC/WebDAV, and DOS reserved names
+            string[] blocked =
+            {
+                @"\\?\C:\Temp\a.xlsx",
+                "//?/C:/Temp/a.xlsx",
+                @"\\.\pipe\oko",
+                "//./pipe/oko",
+                @"\??\C:\Temp\a.xlsx",
+                @"\\attacker.example\share\model.xlsx",
+                "//attacker.example/share/model.xlsx",
+                Path.Combine(Path.GetTempPath(), "CON.xlsx"),
+                Path.Combine(Path.GetTempPath(), "NUL", "model.xlsx")
+            };
+            foreach (string bad in blocked)
+            {
+                Assert.IsFalse(OpenXmlWorkbookReader.TryValidateLocalWorkbookPath(bad, requireWorkbookExtension: false, out _));
+            }
+
+            // Lexical external-link normalization via Compare: 4-slash UNC URI, %20 SharePoint URL, relative URL, and lexical .. collapse
+            var linkBase = new WorkbookSnapshot { WorkbookName = "Book.xlsx", FullPath = "https://contoso.sharepoint.com/sites/fin/sub/Book.xlsx" };
+            linkBase.ExternalLinkSources.Add("https://contoso.sharepoint.com/sites/fin/Q1%20Model.xlsx");
+            linkBase.ExternalLinkSources.Add("../Shared/Ref%201.xlsx");
+            linkBase.ExternalLinkSources.Add("file:////filesrv/finance/Model%20v1.xlsx");
+
+            var linkRev = new WorkbookSnapshot { WorkbookName = "Book.xlsx", FullPath = "https://contoso.sharepoint.com/sites/fin/sub/Book.xlsx" };
+            linkRev.ExternalLinkSources.Add("https://contoso.sharepoint.com/sites/fin/Q1 Model.xlsx");
+            linkRev.ExternalLinkSources.Add("https://contoso.sharepoint.com/sites/fin/Shared/Ref 1.xlsx");
+            linkRev.ExternalLinkSources.Add(@"\\filesrv\finance\Model v1.xlsx");
+
+            var linkDiff = WorkbookDiffEngine.Compare(linkBase, linkRev, 1e-9);
+            Assert.AreEqual(0, linkDiff.ExternalLinkDiffs.Count);
+
+            // Relative Windows lexical .. collapse (no OS filesystem hit even on non-existent subfolders)
+            var winBase = new WorkbookSnapshot { WorkbookName = "Book.xlsx", FullPath = Path.Combine(Path.GetTempPath(), "DirA", "SubB", "Book.xlsx") };
+            winBase.ExternalLinkSources.Add(@"..\Ref.xlsx");
+            var winRev = new WorkbookSnapshot { WorkbookName = "Book.xlsx", FullPath = Path.Combine(Path.GetTempPath(), "DirA", "SubB", "Book.xlsx") };
+            winRev.ExternalLinkSources.Add(Path.Combine(Path.GetTempPath(), "DirA", "Ref.xlsx"));
+            Assert.AreEqual(0, WorkbookDiffEngine.Compare(winBase, winRev, 1e-9).ExternalLinkDiffs.Count);
+        }
+
+        [Test]
+        public static void OpenXmlReaderRejectsDuplicateOpcPartsAndDetectsVbaBehindDecoyRel()
+        {
+            // 1. Duplicate canonical OPC ZIP part (xl/workbook.xml + xl/./workbook.xml) must be rejected
+            byte[] dupBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    WriteZipText(zip, "xl/workbook.xml", "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheets/></workbook>");
+                    WriteZipText(zip, "xl/./workbook.xml", "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheets/></workbook>");
+                }
+                dupBytes = ms.ToArray();
+            }
+            string dupErr = string.Empty;
+            try
+            {
+                using (var ms = new MemoryStream(dupBytes)) OpenXmlWorkbookReader.ReadFromStream(ms, "Dup.xlsx");
+            }
+            catch (Exception ex) { dupErr = ex.Message; }
+            Assert.Contains("duplicate", dupErr);
+
+            // 2. Decoy /vbaProject relationship pointing to xl/decoy.bin alongside xl/vbaProject.bin must throw (multiple VBA parts)
+            byte[] decoyBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    WriteZipText(zip, "xl/workbook.xml",
+                        "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+                    WriteZipText(zip, "xl/_rels/workbook.xml.rels",
+                        "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
+                        "<Relationship Id=\"rId2\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"decoyVba.bin\"/>" +
+                        "</Relationships>");
+                    WriteZipText(zip, "xl/worksheets/sheet1.xml", "<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>");
+                    WriteZipText(zip, "xl/decoyVba.bin", "DECOY");
+                    WriteZipText(zip, "xl/vbaProject.bin", "REAL-MACRO");
+                }
+                decoyBytes = ms.ToArray();
+            }
+            string decoyErr = string.Empty;
+            try
+            {
+                using (var ms = new MemoryStream(decoyBytes)) OpenXmlWorkbookReader.ReadFromStream(ms, "Decoy.xlsm");
+            }
+            catch (Exception ex) { decoyErr = ex.Message; }
+            Assert.Contains("multiple distinct VBA", decoyErr);
+        }
+
+        [Test]
+        public static void OpenXmlReaderHandlesDynamicArraySpillsChartSheetsDate1904AndBlankSharedStrings()
+        {
+            byte[] zipBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    WriteZipText(zip, "xl/workbook.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
+                        "<workbookPr date1904=\"1\"/>" +
+                        "<sheets>" +
+                        "<sheet name=\"Model\" sheetId=\"1\" r:id=\"rId1\"/>" +
+                        "<sheet name=\"Chart1\" sheetId=\"2\" r:id=\"rId2\"/>" +
+                        "<sheet name=\"Summary\" sheetId=\"3\" r:id=\"rId3\"/>" +
+                        "</sheets>" +
+                        "<definedNames><definedName name=\"SummaryScoped\" localSheetId=\"2\">Summary!$A$1</definedName></definedNames>" +
+                        "</workbook>");
+                    WriteZipText(zip, "xl/_rels/workbook.xml.rels",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
+                        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet\" Target=\"chartsheets/sheet1.xml\"/>" +
+                        "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/>" +
+                        "</Relationships>");
+                    WriteZipText(zip, "xl/metadata.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<metadata xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
+                        "<metadataTypes count=\"1\"><metadataType name=\"XLDAPR\"/></metadataTypes>" +
+                        "<cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata>" +
+                        "</metadata>");
+                    WriteZipText(zip, "xl/sharedStrings.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" uniqueCount=\"2\"><si><t></t></si><si><t>Keep</t></si></sst>");
+                    WriteZipText(zip, "xl/worksheets/sheet1.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>" +
+                        "<row r=\"1\">" +
+                        "<c r=\"A1\" cm=\"1\"><f t=\"array\" ref=\"A1:A3\">_xlfn.ANCHORARRAY(B1)</f><v>10</v></c>" +
+                        "<c r=\"C1\"><f t=\"array\" ref=\"C1:C2\">SUM(B1:B2)</f><v>30</v></c>" +
+                        "<c r=\"D1\"><f>_xlfn.SINGLE(B1:B3)</f><v>10</v></c>" +
+                        "<c r=\"E1\" t=\"s\"><v>0</v></c>" +
+                        "<c r=\"F1\" t=\"d\"><v>2024-01-01</v></c>" +
+                        "</row>" +
+                        "<row r=\"2\"><c r=\"A2\"><v>20</v></c><c r=\"C2\"><v>30</v></c></row>" +
+                        "<row r=\"3\"><c r=\"A3\"><v>30</v></c></row>" +
+                        "</sheetData></worksheet>");
+                    WriteZipText(zip, "xl/worksheets/sheet2.xml",
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>99</v></c></row></sheetData></worksheet>");
+                    WriteZipText(zip, "xl/chartsheets/sheet1.xml", "<?xml version=\"1.0\"?><chartsheet/>");
+                }
+                zipBytes = ms.ToArray();
+            }
+
+            WorkbookSnapshot snap;
+            using (var ms = new MemoryStream(zipBytes))
+            {
+                snap = OpenXmlWorkbookReader.ReadFromStream(ms, "M365.xlsx");
+            }
+
+            Assert.IsTrue(snap.IsDate1904);
+            Assert.AreEqual(2, snap.Sheets.Count); // Chart1 excluded!
+            Assert.AreEqual("Model", snap.Sheets[0].Name);
+            Assert.AreEqual("Summary", snap.Sheets[1].Name);
+            Assert.AreEqual("Summary", snap.DefinedNames[0].ScopeSheet);
+
+            var model = snap.Sheets[0];
+            Assert.IsTrue(model.TryGetCell(1, 1, out var a1) && a1.Formula == "=B1#");
+            Assert.IsTrue(model.TryGetCell(2, 1, out var a2) && !a2.HasFormula && a2.NumericValue == 20.0); // Dynamic array spill stays constant!
+            Assert.IsTrue(model.TryGetCell(3, 1, out var a3) && !a3.HasFormula && a3.NumericValue == 30.0);
+            Assert.IsTrue(model.TryGetCell(1, 3, out var c1) && c1.HasFormula);
+            Assert.IsTrue(model.TryGetCell(2, 3, out var c2) && c2.HasFormula); // Legacy CSE still propagates!
+            Assert.IsTrue(model.TryGetCell(1, 4, out var d1) && d1.Formula == "=@B1:B3");
+            Assert.IsFalse(model.TryGetCell(1, 5, out _)); // Blank shared string dropped!
+            Assert.IsTrue(model.TryGetCell(1, 6, out var f1) && Math.Abs(f1.NumericValue.Value - (new DateTime(2024, 1, 1).ToOADate() - 1462.0)) < 1e-6);
+
+            // Comparing date1904=true vs date1904=false must surface a Structural diff
+            var book1900 = new WorkbookSnapshot { WorkbookName = "M365_1900.xlsx", IsDate1904 = false };
+            var dateDiff = WorkbookDiffEngine.Compare(snap, book1900, 1e-9);
+            Assert.IsTrue(dateDiff.StructuralDiffs.Any(s => s.Contains("Date System")));
+        }
+
+        [Test]
+        public static void DiffEngineHandlesExternalLinkCanonicalizationQuotedSheetsMyersFastPathAndInsertedRowRepointing()
+        {
+            // 1. External link index [1] in Open XML matches [Ref.xlsx] in live Excel, plus quoted sheet and Table1[Client's Revenue] apostrophe parity!
+            string refPath = Path.Combine(Path.GetTempPath(), "Ref.xlsx");
+            var wbFile = new WorkbookSnapshot { WorkbookName = "Book.xlsx" };
+            wbFile.ExternalLinkSources.Add(refPath);
+            var sf = new SheetSnapshot { Name = "Calc", Index = 1 };
+            SetFormula(sf, 1, 1, "=[1]Data!$A$1 + 'Calc'!$B$1 + SUM(Table1[Client's Revenue])", 100.0);
+            wbFile.Sheets.Add(sf);
+
+            var wbLive = new WorkbookSnapshot { WorkbookName = "Book.xlsx", IsLiveSession = true };
+            wbLive.ExternalLinkSources.Add(refPath);
+            var sl = new SheetSnapshot { Name = "Calc", Index = 1 };
+            SetFormula(sl, 1, 1, "=[Ref.xlsx]Data!$A$1 + Calc!$B$1 + SUM(Table1[Client's Revenue])", 100.0);
+            wbLive.Sheets.Add(sl);
+
+            var parityDiff = WorkbookDiffEngine.Compare(wbFile, wbLive, 1e-9);
+            Assert.AreEqual(0, parityDiff.TotalDifferences);
+
+            // 2. Inserted-row repointing bug: inserting row 2 shifts old row 2 (=B2) to row 3 (=B3),
+            //    so if revised row 3 STILL says =B2 (pointing at the inserted row!), diff MUST catch FormulaChanged!
+            var baseRepoint = new WorkbookSnapshot { WorkbookName = "Base.xlsx" };
+            var bs = new SheetSnapshot { Name = "S1", Index = 1 };
+            SetText(bs, 1, 1, "Metric"); SetText(bs, 1, 2, "Input"); SetText(bs, 1, 3, "Calc");
+            SetText(bs, 2, 1, "Rev");    SetNum(bs, 2, 2, 10);       SetFormula(bs, 2, 3, "=B2", 10);
+            SetText(bs, 3, 1, "Cost");   SetNum(bs, 3, 2, 20);       SetFormula(bs, 3, 3, "=B3", 20);
+            SetText(bs, 4, 1, "Tax");    SetNum(bs, 4, 2, 30);       SetFormula(bs, 4, 3, "=B4", 30);
+            baseRepoint.Sheets.Add(bs);
+
+            var revRepoint = new WorkbookSnapshot { WorkbookName = "Rev.xlsx" };
+            var rs = new SheetSnapshot { Name = "S1", Index = 1 };
+            SetText(rs, 1, 1, "Metric");  SetText(rs, 1, 2, "Input"); SetText(rs, 1, 3, "Calc");
+            SetText(rs, 2, 1, "NewLine"); SetNum(rs, 2, 2, 999);      SetFormula(rs, 2, 3, "=B2", 999);
+            SetText(rs, 3, 1, "Rev");     SetNum(rs, 3, 2, 10);       SetFormula(rs, 3, 3, "=B2", 999); // Wrongly points to B2 instead of shifted B3!
+            SetText(rs, 4, 1, "Cost");    SetNum(rs, 4, 2, 20);       SetFormula(rs, 4, 3, "=B4", 20);
+            SetText(rs, 5, 1, "Tax");     SetNum(rs, 5, 2, 30);       SetFormula(rs, 5, 3, "=B5", 30);
+            revRepoint.Sheets.Add(rs);
+
+            var repointDiff = WorkbookDiffEngine.Compare(baseRepoint, revRepoint, 1e-9);
+            Assert.IsTrue(repointDiff.CellDiffs.Any(d => d.RevisedAddress == "C3" && d.Kind == CellDiffKind.FormulaChanged));
+
+            // 3. Bounded Myers O((M+N)D) fast-path on 600-row sheet with 2 inserted rows (row 250), 1 deleted row (row 500), + 1 edited value (row 400)
+            var wbLarge1 = new WorkbookSnapshot { WorkbookName = "L1.xlsx" };
+            var wbLarge2 = new WorkbookSnapshot { WorkbookName = "L2.xlsx" };
+            var sl1 = new SheetSnapshot { Name = "Big", Index = 1 };
+            var sl2 = new SheetSnapshot { Name = "Big", Index = 1 };
+            int r2 = 1;
+            for (int r = 1; r <= 600; r++)
+            {
+                SetText(sl1, r, 1, "Item_" + r);
+                SetNum(sl1, r, 2, r * 10.0);
+                if (r == 250)
+                {
+                    SetText(sl2, r2, 1, "NEW_ROW_A"); SetNum(sl2, r2, 2, 1.0); r2++;
+                    SetText(sl2, r2, 1, "NEW_ROW_B"); SetNum(sl2, r2, 2, 2.0); r2++;
+                }
+                if (r == 500) continue; // deleted row forces non-empty middle slice through TryMyersLcs!
+                SetText(sl2, r2, 1, "Item_" + r);
+                SetNum(sl2, r2, 2, r == 400 ? 99999.0 : r * 10.0);
+                r2++;
+            }
+            wbLarge1.Sheets.Add(sl1);
+            wbLarge2.Sheets.Add(sl2);
+
+            var largeDiff = WorkbookDiffEngine.Compare(wbLarge1, wbLarge2, 1e-9);
+            Assert.AreEqual(2, largeDiff.SheetSummaries[0].InsertedRows);
+            Assert.AreEqual(1, largeDiff.SheetSummaries[0].DeletedRows);
+            Assert.AreEqual(1, largeDiff.SheetSummaries[0].ValueChanges);
+            Assert.IsTrue(largeDiff.CellDiffs.Any(d => d.BaselineAddress == "B400" && d.RevisedAddress == "B402" && d.Kind == CellDiffKind.ValueChanged));
+
+            // 4. Zero tolerance (tolerance == 0) catches sub-1e-9 change and displays distinct G17 values
+            var wbZero1 = new WorkbookSnapshot { WorkbookName = "Z1.xlsx" };
+            var wbZero2 = new WorkbookSnapshot { WorkbookName = "Z2.xlsx" };
+            var sz1 = new SheetSnapshot { Name = "S", Index = 1 };
+            var sz2 = new SheetSnapshot { Name = "S", Index = 1 };
+            SetNum(sz1, 1, 1, 100.0);
+            SetNum(sz2, 1, 1, 100.000000000001);
+            wbZero1.Sheets.Add(sz1);
+            wbZero2.Sheets.Add(sz2);
+            var zeroDiff = WorkbookDiffEngine.Compare(wbZero1, wbZero2, 0.0);
+            Assert.AreEqual(1, zeroDiff.TotalDifferences);
+            Assert.IsTrue(!string.Equals(zeroDiff.CellDiffs[0].BaselineValue, zeroDiff.CellDiffs[0].RevisedValue, StringComparison.Ordinal));
+        }
+
+        [Test]
+        public static void OfflineHtmlExporterRedactsCrossSheetFormulasTargetingHiddenSheets()
+        {
+            var wb = new WorkbookSnapshot { WorkbookName = "Confidential.xlsx" };
+            var sInputs = new SheetSnapshot { Name = "Inputs", Index = 1, Visibility = SheetVisibilityKind.Visible };
+            SetNum(sInputs, 1, 1, 100);
+            var sHidden = new SheetSnapshot { Name = "SalarySecret", Index = 2, Visibility = SheetVisibilityKind.VeryHidden };
+            SetNum(sHidden, 1, 1, 250000);
+            var sSummary = new SheetSnapshot { Name = "Summary", Index = 3, Visibility = SheetVisibilityKind.Visible };
+            // Visible-to-visible edge (Inputs -> Summary) whose formula ALSO references VeryHidden SalarySecret!
+            SetFormula(sSummary, 1, 1, "=Inputs!A1+SalarySecret!A1*1.1", 275100);
+            wb.Sheets.Add(sInputs);
+            wb.Sheets.Add(sHidden);
+            wb.Sheets.Add(sSummary);
+
+            var graph = DependencyGraphBuilder.Build(wb);
+            string html = OfflineDependencyHtmlExporter.BuildHtml(graph, redactHiddenFormulas: true);
+            Assert.IsFalse(html.Contains("SalarySecret!A1"));
+            Assert.IsTrue(html.Contains("Formula redacted"));
+            Assert.IsTrue(html.Contains("Summary"));
+        }
+
         private static void SetNum(SheetSnapshot s, int r, int c, double val)
         {
             s.SetCell(new CellSnapshot

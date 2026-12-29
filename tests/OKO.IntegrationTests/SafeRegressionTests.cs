@@ -70,6 +70,7 @@ namespace OKO.IntegrationTests
                 Check(ctx, "Excel", "Selection changes reset OKO Formats click toggles, refresh Home/OKO labels, and COM event sinks expose IDispatch", ExcelSelectionChangeResetsTogglesAndComSinksExposeIDispatch);
                 Check(ctx, "Excel", "Copy sheet and cell reference supports single-quotes toggle, multi-area selections, and grouped sheets while keeping formula/link single-area", ExcelCopyReferenceQuoteToggleAndMultiAreaMultiSheet);
                 Check(ctx, "Excel", "OKO XL audit, formula map, dependency graph, tracer, Open XML compare, tab visibility, and comment ref paste work end-to-end", OkoXlAuditVisualisationCompareAndCommentRefPasteWorkEndToEnd);
+                Check(ctx, "Excel", "OKO XL security hardening: Edit Mode abort, UNC block, jump folder isolation, close cache eviction, clipboard/cell sanitization, and populated zero-clip UI layout", OkoXlHardeningLiveEditModeJumpIsolationAndZeroUiClipping);
                 Check(ctx, "Word", "Template-free Copy/Paste Table Format works across Word, Outlook, and PowerPoint with custom Total Row, First Column, toolbar presets, and per-program defaults", CrossHostTableFormatCopyPastePresetsAndPerHostDefaults);
                 Check(ctx, "AllHosts", "One-shot Cell Fill and Cell Fill + Text auto-painter works across Excel, Word, PowerPoint, and Outlook with COM sink IDispatch and draft/window guards", CellColorPainterWorksAcrossAllFourOfficeAppsAndComSinksExposeIDispatch);
                 Check(ctx, "Word", "D8 Clean Table stays in the selected story", CleanWordStory);
@@ -4223,7 +4224,150 @@ namespace OKO.IntegrationTests
             }
         }
 
-        private static void VerifyNoVisibleSiblingOverlapsAcrossTabs(System.Windows.Forms.Control root, System.Drawing.Size size)
+        private static void OkoXlHardeningLiveEditModeJumpIsolationAndZeroUiClipping()
+        {
+            void AssertTrue(bool cond, string label) { if (!cond) throw new InvalidOperationException("Failed check: " + label); }
+            string tempDir = Path.Combine(Path.GetTempPath(), "OKO_XL_Hardening_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string baseXlsx = Path.Combine(tempDir, "base.xlsx");
+                string revXlsx = Path.Combine(tempDir, "rev.xlsx");
+                WriteMinimalTestXlsx(baseXlsx, "<row r=\"1\"><c r=\"A1\"><v>10</v></c></row>");
+                WriteMinimalTestXlsx(revXlsx, "<row r=\"1\"><c r=\"A1\"><v>25</v></c></row>");
+
+                // 1. Live Edit Mode (0x800AC472) during Active Workbook Compare MUST abort with clear Edit Mode error (never fake "all deleted"!)
+                var editModeWb = new FakeCom
+                {
+                    OnGet = prop => throw new COMException("Excel is in Edit Mode", unchecked((int)0x800AC472))
+                };
+                var editApp = new FakeCom().Value("ActiveWorkbook", editModeWb);
+                object editCtrl = Create("Excel", "ExcelController", editApp);
+                string editErr = (string)Call(editCtrl, "InvokeCommandForAutomation", "CompareOpenXml", baseXlsx + "|ACTIVE");
+                AssertTrue(editErr.StartsWith("ERROR:", StringComparison.Ordinal) && editErr.Contains("Edit Mode"), "editErr=" + editErr);
+
+                // 2. ActiveWorkbook == null with ACTIVE returns clear error
+                var noWbApp = new FakeCom().Value("ActiveWorkbook", null);
+                object noWbCtrl = Create("Excel", "ExcelController", noWbApp);
+                string noWbErr = (string)Call(noWbCtrl, "InvokeCommandForAutomation", "CompareOpenXml", baseXlsx + "|ACTIVE");
+                AssertTrue(noWbErr.StartsWith("ERROR:", StringComparison.Ordinal) && noWbErr.Contains("No active workbook"), "noWbErr=" + noWbErr);
+
+                // 3. Quoted Windows Explorer path succeeds; UNC path is rejected
+                string quotedOk = (string)Call(noWbCtrl, "InvokeCommandForAutomation", "CompareOpenXml", "\"" + baseXlsx + "\"|" + revXlsx);
+                AssertTrue(quotedOk == "DIFFS:1|VBA:None", "quotedOk=" + quotedOk);
+                string uncErr = (string)Call(noWbCtrl, "InvokeCommandForAutomation", "CompareOpenXml", @"\\attacker.example\share\evil.xlsx|" + revXlsx);
+                AssertTrue(uncErr.StartsWith("ERROR:", StringComparison.Ordinal), "uncErr=" + uncErr);
+
+                // 4. Literal "#N/A" text stays Text (only int VT_ERROR HRESULTs become Error), JumpToCell enforces full-path folder isolation,
+                //    OnWorkbookClosing clears BOTH _lastBundle and _lastDiff, and populated UI has zero overlap & zero parent clipping!
+                var vals2d = (object[,])Array.CreateInstance(typeof(object), new[] { 2, 2 }, new[] { 1, 1 });
+                var fml2d = (object[,])Array.CreateInstance(typeof(object), new[] { 2, 2 }, new[] { 1, 1 });
+                var r1c12d = (object[,])Array.CreateInstance(typeof(object), new[] { 2, 2 }, new[] { 1, 1 });
+                vals2d[1, 1] = "#N/A"; fml2d[1, 1] = "#N/A"; r1c12d[1, 1] = "#N/A"; // Literal string!
+                vals2d[1, 2] = -2146826246; fml2d[1, 2] = "=NA()"; r1c12d[1, 2] = "=NA()"; // Genuine COM VT_ERROR #N/A!
+                vals2d[2, 1] = 100.0; fml2d[2, 1] = 100.0; r1c12d[2, 1] = 100.0;
+                vals2d[2, 2] = 200.0; fml2d[2, 2] = "=A2*2"; r1c12d[2, 2] = "=RC[-1]*2";
+
+                int selectCalls = 0;
+                var jumpedRange = new FakeCom().Method("Select", _ => { selectCalls++; return null; });
+                var wsUsed = new FakeCom()
+                    .Value("Row", 1).Value("Column", 1)
+                    .Value("Rows", new FakeCom().Value("Count", 2))
+                    .Value("Columns", new FakeCom().Value("Count", 2))
+                    .Value("Value2", vals2d).Value("Formula2", fml2d).Value("Formula2R1C1", r1c12d)
+                    .Value("MergeCells", false).Value("FormatConditions", new FakeList());
+                var ws = new FakeCom()
+                    .Value("Name", "Sheet1").Value("Visible", -1).Value("ProtectContents", false).Value("AutoFilterMode", false)
+                    .Value("ListObjects", new FakeList()).Value("Comments", new FakeList()).Value("CommentsThreaded", new FakeList())
+                    .Value("UsedRange", wsUsed)
+                    .Value("Range", new FakeCom { OnIndex = _ => jumpedRange })
+                    .Method("PivotTables", _ => new FakeList())
+                    .Method("Activate", _ => null);
+
+                string folderBPath = Path.Combine(tempDir, "FolderB", "Model.xlsx");
+                string folderAPath = Path.Combine(tempDir, "FolderA", "Model.xlsx");
+                var wb = new FakeCom()
+                    .Value("Name", "Model.xlsx").Value("FullName", folderBPath).Value("Path", Path.GetDirectoryName(folderBPath))
+                    .Value("HasVBProject", false).Value("Date1904", false)
+                    .Value("Names", new FakeList()).Value("Worksheets", new FakeList(ws))
+                    .Method("LinkSources", _ => null)
+                    .Method("Activate", _ => null);
+                ws.Values["Parent"] = wb;
+                var wsLookup = new FakeCom { OnIndex = _ => ws, OnEnumerate = () => new object[] { ws }.GetEnumerator() };
+                wsLookup.Values["Count"] = 1;
+                wb.Values["Worksheets"] = wsLookup;
+
+                var app = new FakeCom()
+                    .Value("ActiveWorkbook", wb)
+                    .Value("Workbooks", new FakeList(wb))
+                    .Value("ActiveSheet", ws)
+                    .Value("Hwnd", 0);
+                object ctrl = Create("Excel", "ExcelController", app);
+                object auditCmds = ctrl.GetType().GetField("_auditCommands", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ctrl);
+
+                // Scan & verify literal "#N/A" stayed Text while COM HRESULT became Error
+                AssertTrue((string)Call(ctrl, "InvokeCommandForAutomation", "OkoXl", "ScanWorkbook") == "OK", "ScanWorkbook");
+                var bundle = (OKO.Core.Excel.Audit.OkoXlAnalysisBundle)auditCmds.GetType().GetProperty("LastBundle").GetValue(auditCmds);
+                AssertTrue(bundle != null && bundle.Snapshot.Sheets.Count == 1, "bundle sheets");
+                AssertTrue(bundle.Snapshot.Sheets[0].TryGetCell(1, 1, out var litNa) && litNa.ValueKind == OKO.Core.Excel.Audit.CellValueKind.Text, "litNa kind=" + litNa?.ValueKind);
+                AssertTrue(bundle.Snapshot.Sheets[0].TryGetCell(1, 2, out var errNa) && errNa.ValueKind == OKO.Core.Excel.Audit.CellValueKind.Error && errNa.ErrorText == "#N/A", "errNa=" + errNa?.ValueKind + "/" + errNa?.ErrorText);
+
+                // JumpToCell: same filename in FolderA must NOT jump into FolderB!
+                Call(auditCmds, "JumpToCell", "Sheet1", "A1", folderAPath, "Model.xlsx");
+                AssertTrue(selectCalls == 0, "FolderA should not jump, selectCalls=" + selectCalls);
+                // Exact full-path match in FolderB DOES jump!
+                Call(auditCmds, "JumpToCell", "Sheet1", "A1", folderBPath, "Model.xlsx");
+                AssertTrue(selectCalls == 1, "FolderB should jump, selectCalls=" + selectCalls + ", lastNotify=" + UiPrompts.LastNotification);
+
+                // SanitizeSpreadsheetCellText (NUL + vertical tab) & SanitizeClipboardText (tab + leading formula line)
+                Type exporterType = Assemblies["Excel"].GetType("OKO.Excel.Audit.ExcelAuditReportExporter", true);
+                AssertTrue((string)Call(exporterType, "SanitizeSpreadsheetCellText", "\0=1+1") == "'=1+1", "Sanitize NUL");
+                AssertTrue((string)Call(exporterType, "SanitizeSpreadsheetCellText", "\v=1+1") == "'\v=1+1", "Sanitize VT");
+                Type sidePaneType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlSidePaneHost", true);
+                string cleanClip = (string)Call(sidePaneType, "SanitizeClipboardText", "Audit\n=CMD|'calc'!A0\tCol2");
+                AssertTrue(!cleanClip.Contains("\t") && cleanClip.Contains("\n =CMD|'calc'!A0  Col2"), "cleanClip=" + cleanClip);
+
+                // Live compare + OnWorkbookClosing clears BOTH LastBundle and LastDiff
+                string liveCmp = (string)Call(ctrl, "InvokeCommandForAutomation", "CompareOpenXml", "ACTIVE|" + revXlsx);
+                AssertTrue(liveCmp.StartsWith("DIFFS:", StringComparison.Ordinal), "liveCmp=" + liveCmp);
+                var liveDiff = (OKO.Core.Excel.Audit.WorkbookDiffReport)auditCmds.GetType().GetProperty("LastDiff").GetValue(auditCmds);
+                AssertTrue(liveDiff != null, "liveDiff null");
+
+                // Populated UI zero-overlap AND zero-parent-bounds-clipping check (including visible Warnings badge & populated Compare diffs!)
+                bundle.Snapshot.Warnings.Add("Synthetic scan note for badge clipping verification.");
+                liveDiff.Warnings.Add("Synthetic compare note for banner verification.");
+
+                using (var hostInst = (System.Windows.Forms.Control)Activator.CreateInstance(sidePaneType))
+                {
+                    hostInst.CreateControl();
+                    Call(hostInst, "LoadAnalysisBundle", bundle);
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(hostInst, new System.Drawing.Size(420, 680), checkParentClipping: true);
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(hostInst, new System.Drawing.Size(300, 540), checkParentClipping: true);
+                }
+
+                Type visualWinType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlWorkbenchForm", true);
+                using (var visWin = (System.Windows.Forms.Form)Activator.CreateInstance(visualWinType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { auditCmds }, null))
+                {
+                    visWin.CreateControl();
+                    Call(visWin, "LoadAnalysisBundle", bundle);
+                    Call(visWin, "LoadCompareReport", liveDiff);
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(visWin, new System.Drawing.Size(1104, 701), checkParentClipping: true);
+                    VerifyNoVisibleSiblingOverlapsAcrossTabs(visWin, new System.Drawing.Size(860, 560), checkParentClipping: true);
+                }
+
+                // Closing the active workbook must clear BOTH cached audit bundle and live compare diff
+                Call(ctrl, "OnWorkbookClosing", wb);
+                AssertTrue(auditCmds.GetType().GetProperty("LastBundle").GetValue(auditCmds) == null, "LastBundle not cleared");
+                AssertTrue(auditCmds.GetType().GetProperty("LastDiff").GetValue(auditCmds) == null, "LastDiff not cleared");
+                Call(ctrl, "CleanupHostHooks");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static void VerifyNoVisibleSiblingOverlapsAcrossTabs(System.Windows.Forms.Control root, System.Drawing.Size size, bool checkParentClipping = false)
         {
             root.Size = size;
             root.PerformLayout();
@@ -4231,7 +4375,7 @@ namespace OKO.IntegrationTests
             FindControlsOfType(root, tabControls);
             if (tabControls.Count == 0)
             {
-                AssertNoOverlapsRecursive(root, root.GetType().Name + "@" + size.Width + "x" + size.Height);
+                AssertNoOverlapsRecursive(root, root.GetType().Name + "@" + size.Width + "x" + size.Height, checkParentClipping);
                 return;
             }
             foreach (var tc in tabControls)
@@ -4241,7 +4385,7 @@ namespace OKO.IntegrationTests
                     tc.SelectedIndex = i;
                     tc.TabPages[i].PerformLayout();
                     root.PerformLayout();
-                    AssertNoOverlapsRecursive(root, $"{root.GetType().Name}[{tc.TabPages[i].Text}]@{size.Width}x{size.Height}");
+                    AssertNoOverlapsRecursive(root, $"{root.GetType().Name}[{tc.TabPages[i].Text}]@{size.Width}x{size.Height}", checkParentClipping);
                 }
             }
         }
@@ -4255,17 +4399,17 @@ namespace OKO.IntegrationTests
             }
         }
 
-        private static void AssertNoOverlapsRecursive(System.Windows.Forms.Control container, string context)
+        private static void AssertNoOverlapsRecursive(System.Windows.Forms.Control container, string context, bool checkParentClipping)
         {
             if (container is System.Windows.Forms.TabControl tc)
             {
-                if (tc.SelectedTab != null) AssertNoOverlapsRecursive(tc.SelectedTab, context);
+                if (tc.SelectedTab != null) AssertNoOverlapsRecursive(tc.SelectedTab, context, checkParentClipping);
                 return;
             }
             if (container is System.Windows.Forms.SplitContainer sc)
             {
-                AssertNoOverlapsRecursive(sc.Panel1, context);
-                AssertNoOverlapsRecursive(sc.Panel2, context);
+                AssertNoOverlapsRecursive(sc.Panel1, context, checkParentClipping);
+                AssertNoOverlapsRecursive(sc.Panel2, context, checkParentClipping);
                 return;
             }
 
@@ -4275,11 +4419,25 @@ namespace OKO.IntegrationTests
                 if (c.Visible && c.Width > 0 && c.Height > 0) visibleKids.Add(c);
             }
 
+            bool enforceBounds = checkParentClipping &&
+                !(container is System.Windows.Forms.ScrollableControl scroller && scroller.AutoScroll) &&
+                !(container is System.Windows.Forms.ListView) &&
+                !(container is System.Windows.Forms.TreeView) &&
+                !(container is System.Windows.Forms.NumericUpDown) &&
+                container.ClientSize.Width > 0 && container.ClientSize.Height > 0;
+
             for (int i = 0; i < visibleKids.Count; i++)
             {
+                var a = visibleKids[i];
+                if (enforceBounds &&
+                    (a.Right > container.ClientSize.Width + 2 || a.Bottom > container.ClientSize.Height + 2))
+                {
+                    throw new InvalidOperationException(
+                        $"UI clipping detected in {context} inside {container.GetType().Name} (ClientSize={container.ClientSize}): " +
+                        $"{a.GetType().Name}('{a.Text}', Bounds={a.Bounds}) exceeds parent bounds.");
+                }
                 for (int j = i + 1; j < visibleKids.Count; j++)
                 {
-                    var a = visibleKids[i];
                     var b = visibleKids[j];
                     var inter = System.Drawing.Rectangle.Intersect(a.Bounds, b.Bounds);
                     if (inter.Width > 1 && inter.Height > 1)
@@ -4295,7 +4453,7 @@ namespace OKO.IntegrationTests
             {
                 if (kid.HasChildren && !(kid is System.Windows.Forms.NumericUpDown))
                 {
-                    AssertNoOverlapsRecursive(kid, context);
+                    AssertNoOverlapsRecursive(kid, context, checkParentClipping);
                 }
             }
         }

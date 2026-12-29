@@ -25,6 +25,7 @@ namespace OKO.Excel.Audit
     internal sealed class ExcelAuditCommands : IDisposable
     {
         private const int ExcelEditModeHResult = unchecked((int)0x800AC472);
+        private const int RpcCallRejectedHResult = unchecked((int)0x80010001);
         private const string SidePaneProgId = "OKO.ExcelTaskPaneHost";
         private const string SidePaneTitle = "OKO XL — Audit / Trace";
         private const int DefaultSidePaneWidth = 430;
@@ -115,10 +116,23 @@ namespace OKO.Excel.Audit
             }
         }
 
+        public void OnWorkbookActivated()
+        {
+            PruneClosedWindowPanes();
+            try
+            {
+                if (_workbench != null && !_workbench.IsDisposed && _workbench.Visible)
+                {
+                    _workbench.SyncDefaultCompareActiveWorkbook(FormatActiveWorkbookCompareDisplay());
+                }
+            }
+            catch { }
+        }
+
         public void OnWorkbookClosing(object wb)
         {
             PruneClosedWindowPanes();
-            if (_lastBundle?.Snapshot == null || wb == null) return;
+            if (wb == null) return;
             string closingFull = string.Empty;
             string closingName = string.Empty;
             try
@@ -129,21 +143,86 @@ namespace OKO.Excel.Audit
             }
             catch { }
 
-            bool matches =
-                (!string.IsNullOrEmpty(closingFull) && string.Equals(closingFull, _lastBundle.Snapshot.FullPath, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrEmpty(closingName) && string.Equals(closingName, _lastBundle.Snapshot.WorkbookName, StringComparison.OrdinalIgnoreCase));
-
-            if (matches)
+            if (_lastBundle?.Snapshot != null && WorkbookIdentityMatches(closingFull, closingName, _lastBundle.Snapshot.FullPath, _lastBundle.Snapshot.WorkbookName))
             {
                 _lastBundle = null;
                 _isBundleDirty = false;
                 try { _workbench?.ClearAnalysisData(); } catch { }
-                foreach (var entry in _nativeSidePanes.Values)
-                {
-                    try { entry.Control?.ClearAnalysisData(); } catch { }
-                }
-                try { _fallbackSidePaneForm?.SidePaneControl?.ClearAnalysisData(); } catch { }
             }
+
+            // Independently evict closed workbook bundles held by any multi-window side pane (prevents 50-150 MB retention!)
+            foreach (var entry in _nativeSidePanes.Values)
+            {
+                try
+                {
+                    var snap = entry.Control?.CurrentBundle?.Snapshot;
+                    if (snap != null && WorkbookIdentityMatches(closingFull, closingName, snap.FullPath, snap.WorkbookName))
+                    {
+                        entry.Control.ClearAnalysisData();
+                    }
+                }
+                catch { }
+            }
+            try
+            {
+                var fbSnap = _fallbackSidePaneForm?.SidePaneControl?.CurrentBundle?.Snapshot;
+                if (fbSnap != null && WorkbookIdentityMatches(closingFull, closingName, fbSnap.FullPath, fbSnap.WorkbookName))
+                {
+                    _fallbackSidePaneForm.SidePaneControl.ClearAnalysisData();
+                }
+            }
+            catch { }
+
+            // Independently evict _lastDiff and Compare grid when a live-compared workbook closes (memory + client confidentiality!)
+            if (_lastDiff != null)
+            {
+                bool matchesBase = _lastDiff.BaselineIsLiveSession &&
+                    WorkbookIdentityMatches(closingFull, closingName, _lastDiff.BaselinePath, _lastDiff.BaselineWorkbookName);
+                bool matchesRev = _lastDiff.RevisedIsLiveSession &&
+                    WorkbookIdentityMatches(closingFull, closingName, _lastDiff.RevisedPath, _lastDiff.RevisedWorkbookName);
+                if (matchesBase || matchesRev)
+                {
+                    _lastDiff = null;
+                    try { _workbench?.ClearCompareData(); } catch { }
+                }
+            }
+
+            try
+            {
+                if (_workbench != null && !_workbench.IsDisposed)
+                {
+                    // Refresh live label: if closing workbook is the active one, show "(no workbook open)" until another activates
+                    string curActive = TryGetActiveWorkbookName();
+                    string nextDisp = string.Equals(curActive, closingName, StringComparison.OrdinalIgnoreCase)
+                        ? string.Empty
+                        : FormatActiveWorkbookCompareDisplay();
+                    _workbench.SyncDefaultCompareActiveWorkbook(nextDisp);
+                }
+            }
+            catch { }
+        }
+
+        private static bool WorkbookIdentityMatches(string fullA, string nameA, string fullB, string nameB)
+        {
+            bool aRooted = IsQualifiedWorkbookPath(fullA);
+            bool bRooted = IsQualifiedWorkbookPath(fullB);
+            if (aRooted && bRooted)
+            {
+                return string.Equals(fullA.Trim(), fullB.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+            if (!string.IsNullOrEmpty(fullA) && !string.IsNullOrEmpty(fullB) &&
+                string.Equals(fullA.Trim(), fullB.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return !string.IsNullOrEmpty(nameA) && !string.IsNullOrEmpty(nameB) &&
+                   string.Equals(nameA.Trim(), nameB.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsQualifiedWorkbookPath(string pathOrUrl)
+        {
+            if (string.IsNullOrWhiteSpace(pathOrUrl)) return false;
+            return pathOrUrl.IndexOf('\\') >= 0 || pathOrUrl.IndexOf('/') >= 0 || pathOrUrl.IndexOf(':') >= 0;
         }
 
         public void Execute(string tag)
@@ -203,7 +282,15 @@ namespace OKO.Excel.Audit
         public OkoXlAnalysisBundle RunAnalysis(AuditScanScope scope)
         {
             string activeSheet = string.Empty;
-            try { activeSheet = Convert.ToString(_ctrl.App.ActiveSheet?.Name) ?? string.Empty; } catch { }
+            dynamic activeSheetObj = null;
+            try
+            {
+                activeSheetObj = _ctrl.App?.ActiveSheet;
+                if (activeSheetObj != null) activeSheet = Convert.ToString(activeSheetObj.Name) ?? string.Empty;
+            }
+            catch { }
+            finally { ComHelper.SafeRelease((object)activeSheetObj); }
+
             WorkbookAuditOptions opts = _ctrl.BuildAuditOptions(scope, activeSheet);
             WorkbookSnapshot snap = ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts);
 
@@ -278,15 +365,20 @@ namespace OKO.Excel.Audit
 
         public string TryGetActiveWorkbookName()
         {
+            dynamic wb = null;
             try
             {
-                dynamic wb = _ctrl.App?.ActiveWorkbook;
+                wb = _ctrl.App?.ActiveWorkbook;
                 if (wb == null) return string.Empty;
                 return (Convert.ToString(wb.Name) ?? string.Empty).Trim();
             }
             catch
             {
                 return string.Empty;
+            }
+            finally
+            {
+                ComHelper.SafeRelease((object)wb);
             }
         }
 
@@ -298,8 +390,8 @@ namespace OKO.Excel.Audit
 
         public WorkbookDiffReport CompareOpenXmlFiles(string baselinePath, string revisedPath)
         {
-            string baseInput = (baselinePath ?? string.Empty).Trim();
-            string revInput = (revisedPath ?? string.Empty).Trim();
+            string baseInput = StripMatchingQuotes(baselinePath);
+            string revInput = StripMatchingQuotes(revisedPath);
             bool baseActive = IsActiveWorkbookCompareInput(baseInput);
             bool revActive = IsActiveWorkbookCompareInput(revInput);
 
@@ -313,15 +405,26 @@ namespace OKO.Excel.Audit
             }
 
             WorkbookAuditOptions opts = _ctrl.BuildAuditOptions(AuditScanScope.WholeWorkbook, string.Empty);
+            // compareOnly=true skips unused hygiene COM probes, Formula2R1C1 3rd array read, and worksheet comment/table XML streams!
             WorkbookSnapshot bSnap = baseActive
-                ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts)
-                : OpenXmlWorkbookReader.ReadFromFile(baseInput, opts.MaxCellsPerSheet);
+                ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts, compareOnly: true)
+                : OpenXmlWorkbookReader.ReadFromFile(baseInput, opts.MaxCellsPerSheet, compareOnly: true);
             WorkbookSnapshot rSnap = revActive
-                ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts)
-                : OpenXmlWorkbookReader.ReadFromFile(revInput, opts.MaxCellsPerSheet);
+                ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts, compareOnly: true)
+                : OpenXmlWorkbookReader.ReadFromFile(revInput, opts.MaxCellsPerSheet, compareOnly: true);
 
             _lastDiff = WorkbookDiffEngine.Compare(bSnap, rSnap, opts.CompareNumericTolerance);
             return _lastDiff;
+        }
+
+        private static string StripMatchingQuotes(string value)
+        {
+            string s = (value ?? string.Empty).Trim();
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"')
+            {
+                s = s.Substring(1, s.Length - 2).Trim();
+            }
+            return s;
         }
 
         public void RescanIntoHybridUi(AuditScanScope scope)
@@ -453,11 +556,13 @@ namespace OKO.Excel.Audit
 
         public void ExportCompareReportWorkbook(WorkbookDiffReport diff)
         {
+            if (diff == null) return;
             UseWaitCursorOnActiveUi(() =>
             {
                 try
                 {
-                    ExcelAuditReportExporter.ExportCompareReportWorkbook(_ctrl.App, diff);
+                    bool redactHidden = ShouldRedactHiddenSheetsForCompareExport(diff);
+                    ExcelAuditReportExporter.ExportCompareReportWorkbook(_ctrl.App, diff, redactHidden);
                 }
                 catch (Exception ex)
                 {
@@ -505,7 +610,23 @@ namespace OKO.Excel.Audit
                 }
                 else
                 {
-                    string fullOut = Path.GetFullPath(outPath);
+                    string cleanOut = StripMatchingQuotes(outPath).Replace('/', '\\');
+                    if (cleanOut.StartsWith(@"\\", StringComparison.Ordinal) ||
+                        cleanOut.StartsWith(@"\??\", StringComparison.Ordinal))
+                    {
+                        throw new ArgumentException("Network UNC and device paths are not allowed for HTML graph export.");
+                    }
+                    string fullOut = Path.GetFullPath(cleanOut);
+                    if (fullOut.StartsWith(@"\\", StringComparison.Ordinal) ||
+                        (!fullOut.EndsWith(".html", StringComparison.OrdinalIgnoreCase) &&
+                         !fullOut.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        throw new ArgumentException("HTML graph export target must be a local .html or .htm file.");
+                    }
+                    if (File.Exists(fullOut) && (File.GetAttributes(fullOut) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        throw new IOException("Export target is a symbolic link or reparse point; refusing to overwrite.");
+                    }
                     string parent = Path.GetDirectoryName(fullOut);
                     if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
                     File.WriteAllText(fullOut, html, new UTF8Encoding(false));
@@ -549,18 +670,20 @@ namespace OKO.Excel.Audit
 
         public string TryGetActiveWorkbookSavedPath()
         {
+            dynamic wb = null;
             try
             {
-                dynamic wb = _ctrl.App?.ActiveWorkbook;
+                wb = _ctrl.App?.ActiveWorkbook;
                 if (wb == null) return string.Empty;
                 string full = Convert.ToString(wb.FullName) ?? string.Empty;
-                if (!string.IsNullOrWhiteSpace(full) && File.Exists(full) &&
-                    (full.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase) || full.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase)))
+                if (OpenXmlWorkbookReader.TryValidateLocalWorkbookPath(full, requireWorkbookExtension: true, out string safePath) &&
+                    File.Exists(safePath))
                 {
-                    return full;
+                    return safePath;
                 }
             }
             catch { }
+            finally { ComHelper.SafeRelease((object)wb); }
             return string.Empty;
         }
 
@@ -601,8 +724,7 @@ namespace OKO.Excel.Audit
                                 candidate = workbooks[i];
                                 string cFull = Convert.ToString(candidate.FullName) ?? string.Empty;
                                 string cName = Convert.ToString(candidate.Name) ?? string.Empty;
-                                if ((!string.IsNullOrEmpty(wantPath) && string.Equals(cFull, wantPath, StringComparison.OrdinalIgnoreCase)) ||
-                                    (!string.IsNullOrEmpty(wantName) && string.Equals(cName, wantName, StringComparison.OrdinalIgnoreCase)))
+                                if (WorkbookIdentityMatches(wantPath, wantName, cFull, cName))
                                 {
                                     targetWb = candidate;
                                     releaseTargetWb = true;
@@ -629,6 +751,7 @@ namespace OKO.Excel.Audit
                 else
                 {
                     targetWb = _ctrl.App?.ActiveWorkbook;
+                    releaseTargetWb = targetWb != null;
                     if (targetWb == null)
                     {
                         UiPrompts.ShowInfo("OKO XL - Navigate", "No workbook is currently open in Excel.");
@@ -840,29 +963,40 @@ namespace OKO.Excel.Audit
                         dynamic pane = _ctpFactory.CreateCTP(SidePaneProgId, SidePaneTitle, (object)activeWindow);
                         if (pane != null)
                         {
-                            OkoXlSidePaneHost host = pane.ContentControl as OkoXlSidePaneHost;
-                            if (host != null)
+                            bool committed = false;
+                            OkoXlSidePaneHost host = null;
+                            try
                             {
-                                host.AttachCommands(this);
-                                host.SelectTab(targetTab);
-                                try { pane.DockPositionRestrict = (int)MsoCTPDockPositionRestrict.NoHorizontal; } catch { }
-                                try { pane.DockPosition = (int)MsoCTPDockPosition.Right; } catch { }
-                                try { pane.Width = DefaultSidePaneWidth; } catch { }
-                                pane.Visible = true;
-                                try { pane.Width = DefaultSidePaneWidth; } catch { }
-
-                                _nativeSidePanes[hwnd] = new NativeSidePaneEntry
+                                host = pane.ContentControl as OkoXlSidePaneHost;
+                                if (host != null)
                                 {
-                                    WindowHwnd = hwnd,
-                                    TaskPane = pane,
-                                    Control = host
-                                };
-                                return host;
+                                    host.AttachCommands(this);
+                                    host.SelectTab(targetTab);
+                                    try { pane.DockPositionRestrict = (int)MsoCTPDockPositionRestrict.NoHorizontal; } catch { }
+                                    try { pane.DockPosition = (int)MsoCTPDockPosition.Right; } catch { }
+                                    try { pane.Width = DefaultSidePaneWidth; } catch { }
+                                    pane.Visible = true;
+                                    try { pane.Width = DefaultSidePaneWidth; } catch { }
+
+                                    _nativeSidePanes[hwnd] = new NativeSidePaneEntry
+                                    {
+                                        WindowHwnd = hwnd,
+                                        TaskPane = pane,
+                                        Control = host
+                                    };
+                                    committed = true;
+                                    return host;
+                                }
                             }
-                            else
+                            finally
                             {
-                                try { pane.Delete(); } catch { }
-                                ComHelper.SafeRelease((object)pane);
+                                if (!committed)
+                                {
+                                    try { pane.Visible = false; } catch { }
+                                    try { pane.Delete(); } catch { }
+                                    if (host != null) { try { if (!host.IsDisposed) host.Dispose(); } catch { } }
+                                    ComHelper.SafeRelease((object)pane);
+                                }
                             }
                         }
                     }
@@ -991,22 +1125,37 @@ namespace OKO.Excel.Audit
         private bool MatchesActiveWorkbook(OkoXlAnalysisBundle bundle)
         {
             if (bundle?.Snapshot == null) return false;
+            dynamic wb = null;
             try
             {
-                dynamic wb = _ctrl.App?.ActiveWorkbook;
+                wb = _ctrl.App?.ActiveWorkbook;
                 if (wb == null) return false;
                 string activeFull = Convert.ToString(wb.FullName) ?? string.Empty;
                 string activeName = Convert.ToString(wb.Name) ?? string.Empty;
-                if (!string.IsNullOrEmpty(activeFull) && !string.IsNullOrEmpty(bundle.Snapshot.FullPath))
-                {
-                    return string.Equals(activeFull, bundle.Snapshot.FullPath, StringComparison.OrdinalIgnoreCase);
-                }
-                return string.Equals(activeName, bundle.Snapshot.WorkbookName, StringComparison.OrdinalIgnoreCase);
+                return WorkbookIdentityMatches(activeFull, activeName, bundle.Snapshot.FullPath, bundle.Snapshot.WorkbookName);
             }
             catch
             {
                 return false;
             }
+            finally
+            {
+                ComHelper.SafeRelease((object)wb);
+            }
+        }
+
+        private static bool ShouldRedactHiddenSheetsForCompareExport(WorkbookDiffReport diff)
+        {
+            if (diff == null || !diff.HasHiddenSheets || UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null)
+            {
+                return false;
+            }
+            int hiddenCount = diff.SheetSummaries.Count(s =>
+                s.BaselineVisibility != SheetVisibilityKind.Visible || s.RevisedVisibility != SheetVisibilityKind.Visible);
+            return UiPrompts.ShowConfirm("OKO XL - Hidden Worksheets Detected",
+                $"One or both compared workbooks contain {Math.Max(1, hiddenCount)} hidden or very-hidden worksheet(s).\n\n" +
+                $"Click YES to redact hidden/very-hidden sheet formulas/values and strip local folder paths in the exported Compare Report (recommended before external sharing).\n" +
+                $"Click NO to include all hidden-sheet details and full file paths for internal review.");
         }
 
         private static bool ShouldRedactHiddenSheetsForExport(OkoXlAnalysisBundle bundle, string exportLabel)
@@ -1032,15 +1181,21 @@ namespace OKO.Excel.Audit
             }
         }
 
-        private IWin32Window GetExcelOwnerWindow()
+        internal IntPtr TryGetExcelOwnerHwnd()
         {
             try
             {
                 long hwndVal = Convert.ToInt64(_ctrl.App.Hwnd);
-                if (hwndVal != 0) return new ExcelOwnerWindow(new IntPtr(hwndVal));
+                if (hwndVal != 0) return new IntPtr(hwndVal);
             }
             catch { }
-            return null;
+            return IntPtr.Zero;
+        }
+
+        private IWin32Window GetExcelOwnerWindow()
+        {
+            IntPtr hwnd = TryGetExcelOwnerHwnd();
+            return hwnd != IntPtr.Zero ? new ExcelOwnerWindow(hwnd) : null;
         }
 
         private void ShowVisualWindow(OkoXlVisualTabKind tab)
@@ -1092,9 +1247,9 @@ namespace OKO.Excel.Audit
 
         private static string FormatComAwareError(Exception ex)
         {
-            if (ex is COMException comEx && comEx.ErrorCode == ExcelEditModeHResult)
+            if (ex is COMException comEx && (comEx.ErrorCode == ExcelEditModeHResult || comEx.ErrorCode == RpcCallRejectedHResult))
             {
-                return "Excel is currently in cell Edit Mode. Press Esc or Enter in Excel first, then try again.";
+                return "Excel is currently busy or in cell Edit Mode. Press Esc or Enter in Excel first, then try again.";
             }
             return ex?.Message ?? "An unexpected Excel error occurred.";
         }

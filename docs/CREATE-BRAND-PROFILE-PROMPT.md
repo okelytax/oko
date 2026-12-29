@@ -1,6 +1,6 @@
 # Create Your Brand Profile Using Your Work AI / LLM
 
-OKO ships with clean, neutral colours out of the box. In about **3 minutes**, you can ask your workplace AI assistant (such as ChatGPT Enterprise, Microsoft 365 Copilot, Claude, or Gemini) to read your organisation's **brand guidelines**, **writing/style guide**, or **website** and generate a ready-to-import `profile.json` file.
+OKO ships with clean, neutral colours out of the box. You can ask your workplace AI assistant (such as ChatGPT Enterprise, Microsoft 365 Copilot, Claude, or Gemini) to read your organisation's **brand guidelines**, **writing/style guide**, or **website** and generate a ready-to-import `profile.json` file.
 
 Your `profile.json` stays **100% on your own computer** — nothing about your organisation is ever uploaded to GitHub.
 
@@ -124,7 +124,7 @@ If I attached a writing or tone-of-voice guide, also output three short plain-te
 
 ---
 
-## Step 3 — Import `profile.json` into OKO (2 clicks)
+## Step 3 — Import `profile.json` into OKO
 
 1. Double-click **`OKOSetup.exe`**.
 2. Click **Import Brand Profile (.json)...** and select the `profile.json` file you just saved.

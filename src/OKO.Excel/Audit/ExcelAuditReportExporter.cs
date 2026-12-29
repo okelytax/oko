@@ -104,7 +104,9 @@ namespace OKO.Excel.Audit
                     };
                     foreach (var f in bundle.RiskReport.Findings)
                     {
-                        bool redact = redactHiddenFormulas && hiddenSheets.Contains(f.SheetName);
+                        bool redact = redactHiddenFormulas &&
+                            (hiddenSheets.Contains(f.SheetName) ||
+                             ExcelFormulaReferenceParser.FormulaTouchesAnySheet(f.SampleFormula, hiddenSheets));
                         findRows.Add(new object[]
                         {
                             f.Severity.ToString(), f.Category.ToString(), f.RuleId, f.SheetName, f.RangeAddress,
@@ -152,7 +154,10 @@ namespace OKO.Excel.Audit
                         string sm = string.Empty;
                         if (e.Samples.Count > 0)
                         {
-                            bool redact = redactHiddenFormulas && (hiddenSheets.Contains(sLbl) || hiddenSheets.Contains(tLbl));
+                            bool redact = redactHiddenFormulas &&
+                                (hiddenSheets.Contains(sLbl) ||
+                                 hiddenSheets.Contains(tLbl) ||
+                                 ExcelFormulaReferenceParser.FormulaTouchesAnySheet(e.Samples[0].Formula, hiddenSheets));
                             sm = redact
                                 ? "[Formula redacted — hidden sheet]"
                                 : $"{e.Samples[0].TargetSheet}!{e.Samples[0].TargetAddress}: {e.Samples[0].Formula}";
@@ -182,9 +187,10 @@ namespace OKO.Excel.Audit
         {
             if (app == null || bundle == null || bundle.FormulaMaps.Count == 0) return;
 
-            var veryHiddenSheets = new HashSet<string>(
+            // Redact ALL non-visible sheets (Hidden and VeryHidden) when user approves hidden-sheet redaction!
+            var hiddenSheets = new HashSet<string>(
                 (bundle.Snapshot?.Sheets ?? new List<SheetSnapshot>())
-                    .Where(s => s.Visibility == SheetVisibilityKind.VeryHidden)
+                    .Where(s => s.Visibility != SheetVisibilityKind.Visible)
                     .Select(s => s.Name),
                 StringComparer.OrdinalIgnoreCase);
 
@@ -228,9 +234,9 @@ namespace OKO.Excel.Audit
                     foreach (var m in targets)
                     {
                         string note = string.Empty;
-                        if (redactHiddenSheets && veryHiddenSheets.Contains(m.SheetName))
+                        if (redactHiddenSheets && hiddenSheets.Contains(m.SheetName))
                         {
-                            note = "Very Hidden sheet omitted from map export";
+                            note = "Hidden / Very Hidden sheet omitted from map export";
                         }
                         else if (m.MaxRow > MaxMapExportRows || m.MaxCol > MaxMapExportCols)
                         {
@@ -291,7 +297,7 @@ namespace OKO.Excel.Audit
                     foreach (var m in targets)
                     {
                         if (m.MaxRow <= 0 || m.MaxCol <= 0) continue;
-                        if (redactHiddenSheets && veryHiddenSheets.Contains(m.SheetName)) continue;
+                        if (redactHiddenSheets && hiddenSheets.Contains(m.SheetName)) continue;
 
                         dynamic wsMap = worksheets.Add(After: lastSheet);
                         createdSheets.Add((object)wsMap);
@@ -319,6 +325,7 @@ namespace OKO.Excel.Audit
 
                         dynamic targetRange = null;
                         dynamic targetFont = null;
+                        dynamic wsCols = null;
                         dynamic colRng = null;
                         try
                         {
@@ -333,7 +340,8 @@ namespace OKO.Excel.Audit
                                 targetFont = targetRange.Font;
                                 targetFont.Name = "Consolas";
                                 targetFont.Size = 9;
-                                colRng = wsMap.Columns["A:" + ExcelFormulaReferenceParser.ColumnIndexToLetters(cols)];
+                                wsCols = wsMap.Columns;
+                                colRng = wsCols["A:" + ExcelFormulaReferenceParser.ColumnIndexToLetters(cols)];
                                 colRng.ColumnWidth = 3.2;
                             }
                             catch { }
@@ -341,6 +349,7 @@ namespace OKO.Excel.Audit
                         finally
                         {
                             ComHelper.SafeRelease((object)colRng);
+                            ComHelper.SafeRelease((object)wsCols);
                             ComHelper.SafeRelease((object)targetFont);
                             ComHelper.SafeRelease((object)targetRange);
                         }
@@ -367,9 +376,15 @@ namespace OKO.Excel.Audit
             });
         }
 
-        public static void ExportCompareReportWorkbook(dynamic app, WorkbookDiffReport diff)
+        public static void ExportCompareReportWorkbook(dynamic app, WorkbookDiffReport diff, bool redactHiddenSheets = false)
         {
             if (app == null || diff == null) return;
+
+            var hiddenSheets = new HashSet<string>(
+                (diff.SheetSummaries ?? new List<SheetDiffSummary>())
+                    .Where(s => s.BaselineVisibility != SheetVisibilityKind.Visible || s.RevisedVisibility != SheetVisibilityKind.Visible)
+                    .Select(s => s.SheetName),
+                StringComparer.OrdinalIgnoreCase);
 
             WithExcelExportGuard((object)app, () =>
             {
@@ -390,8 +405,10 @@ namespace OKO.Excel.Audit
                     string compareMode = (diff.BaselineIsLiveSession || diff.RevisedIsLiveSession)
                         ? "Open XML File vs Active Live Excel Diff"
                         : "Open XML Offline Diff";
-                    string baseDisp = diff.BaselineIsLiveSession ? $"{diff.BaselinePath} (Active Live Excel)" : diff.BaselinePath;
-                    string revDisp = diff.RevisedIsLiveSession ? $"{diff.RevisedPath} (Active Live Excel)" : diff.RevisedPath;
+                    string baseId = FormatCompareExportWorkbookLabel(diff.BaselinePath, diff.BaselineWorkbookName, redactHiddenSheets);
+                    string revId = FormatCompareExportWorkbookLabel(diff.RevisedPath, diff.RevisedWorkbookName, redactHiddenSheets);
+                    string baseDisp = diff.BaselineIsLiveSession ? $"{baseId} (Active Live Excel)" : baseId;
+                    string revDisp = diff.RevisedIsLiveSession ? $"{revId} (Active Live Excel)" : revId;
 
                     var sumRows = new List<object[]>
                     {
@@ -429,10 +446,17 @@ namespace OKO.Excel.Audit
                     };
                     foreach (var d in diff.CellDiffs)
                     {
+                        bool redact = redactHiddenSheets &&
+                            (hiddenSheets.Contains(d.SheetName) ||
+                             ExcelFormulaReferenceParser.FormulaTouchesAnySheet(d.BaselineFormula, hiddenSheets) ||
+                             ExcelFormulaReferenceParser.FormulaTouchesAnySheet(d.RevisedFormula, hiddenSheets));
                         cellRows.Add(new object[]
                         {
                             d.SheetName, d.BaselineAddress, d.RevisedAddress, d.Kind.ToString(),
-                            d.BaselineFormula, d.RevisedFormula, d.BaselineValue, d.RevisedValue
+                            redact ? "[Formula redacted — hidden sheet]" : d.BaselineFormula,
+                            redact ? "[Formula redacted — hidden sheet]" : d.RevisedFormula,
+                            redact ? "[Value redacted — hidden sheet]" : d.BaselineValue,
+                            redact ? "[Value redacted — hidden sheet]" : d.RevisedValue
                         });
                     }
                     WriteRowsBulk(wsDiffs, cellRows);
@@ -445,8 +469,14 @@ namespace OKO.Excel.Audit
                         wsMeta.Name = "Structure, Names & Links";
                         var metaRows = new List<object[]> { new object[] { "Category", "Difference" } };
                         foreach (string st in diff.StructuralDiffs) metaRows.Add(new object[] { "Workbook Structure", st });
-                        foreach (string n in diff.DefinedNameDiffs) metaRows.Add(new object[] { "Defined Name", n });
-                        foreach (string l in diff.ExternalLinkDiffs) metaRows.Add(new object[] { "External Link", l });
+                        foreach (string n in diff.DefinedNameDiffs)
+                        {
+                            metaRows.Add(new object[] { "Defined Name", redactHiddenSheets && TextMentionsHiddenSheet(n, hiddenSheets) ? "[Defined name redacted — hidden sheet]" : n });
+                        }
+                        foreach (string l in diff.ExternalLinkDiffs)
+                        {
+                            metaRows.Add(new object[] { "External Link", redactHiddenSheets ? SanitizeExternalLinkForShare(l) : l });
+                        }
                         WriteRowsBulk(wsMeta, metaRows);
                         StyleHeaderRow(wsMeta, 1, 2, Color.FromArgb(0x1E, 0x3A, 0x5F), Color.White);
                         AutoFitSheetColumns(wsMeta);
@@ -464,6 +494,41 @@ namespace OKO.Excel.Audit
                     ComHelper.SafeRelease((object)workbooks);
                 }
             });
+        }
+
+        private static string FormatCompareExportWorkbookLabel(string fullPath, string workbookName, bool redactPaths)
+        {
+            if (redactPaths || string.IsNullOrWhiteSpace(fullPath))
+            {
+                return !string.IsNullOrWhiteSpace(workbookName) ? workbookName : ExcelAuditCommands.SafeExtractWorkbookName(fullPath);
+            }
+            string s = fullPath.Trim();
+            int q = s.IndexOf('?');
+            if (q >= 0) s = s.Substring(0, q);
+            return s;
+        }
+
+        private static bool TextMentionsHiddenSheet(string text, HashSet<string> hiddenSheets)
+        {
+            if (string.IsNullOrEmpty(text) || hiddenSheets.Count == 0) return false;
+            foreach (string sh in hiddenSheets)
+            {
+                if (!string.IsNullOrEmpty(sh) && text.IndexOf(sh, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        private static string SanitizeExternalLinkForShare(string linkDiff)
+        {
+            if (string.IsNullOrEmpty(linkDiff)) return string.Empty;
+            int close = linkDiff.IndexOf(']');
+            if (close > 0 && close + 1 < linkDiff.Length)
+            {
+                string tag = linkDiff.Substring(0, close + 1);
+                string rest = linkDiff.Substring(close + 1).Trim();
+                return tag + " " + ExcelAuditCommands.SafeExtractWorkbookName(rest);
+            }
+            return ExcelAuditCommands.SafeExtractWorkbookName(linkDiff);
         }
 
         private static void WithExcelExportGuard(object appObj, Action body)
@@ -597,29 +662,34 @@ namespace OKO.Excel.Audit
 
         /// <summary>
         /// Neutralizes any untrusted text string so Excel NEVER evaluates it as a live formula or DDE
-        /// command when written via <c>Range.Value2</c> (even if preceded by spaces, tabs, CR, LF, or <c>'</c>),
-        /// and caps length below Excel's 32,767-character cell limit.
+        /// command when written via <c>Range.Value2</c> (skipping leading whitespace and C0/Unicode control chars,
+        /// stripping NUL bytes, and guarding leading <c>'</c>), with zero substring allocation on the common path.
         /// </summary>
         internal static string SanitizeSpreadsheetCellText(string value)
         {
             if (string.IsNullOrEmpty(value)) return string.Empty;
-            string s = value.Length > MaxExcelCellStringChars
-                ? value.Substring(0, MaxExcelCellStringChars) + "..."
-                : value;
-
-            string trimmedStart = s.TrimStart(' ', '\t', '\r', '\n');
-            if (trimmedStart.Length > 0)
+            string s = value.IndexOf('\0') >= 0 ? value.Replace("\0", string.Empty) : value;
+            if (s.Length == 0) return string.Empty;
+            if (s.Length > MaxExcelCellStringChars)
             {
-                char lead = trimmedStart[0];
+                s = s.Substring(0, MaxExcelCellStringChars) + "...";
+            }
+
+            char first = s[0];
+            if (first == '\'' || char.IsControl(first))
+            {
+                return "'" + s;
+            }
+
+            int idx = 0;
+            while (idx < s.Length && (char.IsWhiteSpace(s[idx]) || char.IsControl(s[idx]))) idx++;
+            if (idx < s.Length)
+            {
+                char lead = s[idx];
                 if (lead == '=' || lead == '+' || lead == '-' || lead == '@' || lead == '|')
                 {
                     return "'" + s;
                 }
-            }
-            char first = s[0];
-            if (first == '\t' || first == '\r' || first == '\n' || first == '\'')
-            {
-                return "'" + s;
             }
             return s;
         }

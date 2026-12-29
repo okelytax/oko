@@ -2,7 +2,7 @@
 
 I built **OKO** as a free, open-source Windows formatting and productivity add-in suite for **Microsoft Excel**, **Microsoft Word**, **Microsoft PowerPoint**, and **Classic Microsoft Outlook**.
 
-It runs **100% locally on your Windows PC**, needs **no administrator rights**, makes **no internet or telemetry calls**, and adds one clean **OKO** tab to each desktop Office app (plus an optional dedicated **OKO XL** spreadsheet-checking & visualisation tab in Excel).
+It runs locally on Windows, needs no administrator rights, makes no internet or telemetry calls, and adds one **OKO** tab to each desktop Office app (plus an optional **OKO XL** audit and visualisation tab in Excel).
 
 ---
 
@@ -10,22 +10,22 @@ It runs **100% locally on your Windows PC**, needs **no administrator rights**, 
 
 ### Excel — `OKO XL` Audit, Visualisation, Tracing & Compare (Optional Tab)
 
-`OKO XL` is off by default (tick **Enable Excel audit & visualisation** during install or toggle **OKO > Tools > Advanced > Show OKO XL tab** anytime). It is strictly read-only on your open model and pairs a **native dockable Excel Side Pane** for side-by-side editing with a **wide Visualise & Compare window** for diagrams and diffs:
+`OKO XL` is off by default (tick **Enable Excel audit & visualisation** during install or toggle **OKO > Tools > Advanced > Show OKO XL tab** anytime). It is strictly read-only on your open workbook and pairs a **dockable Excel Side Pane** with a **wide Visualise & Compare window**:
 
 ![Live Microsoft Excel showing the OKO XL ribbon, P&L model with circular reference and error indicators, and the native docked OKO XL Audit Side Pane](docs/images/excel-oko-xl-live.png)
 
-#### 1. Native Dockable Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
-Docks beside your worksheet so you can double-click any risk, upstream/downstream formula node, or pre-share hygiene warning (very-hidden sheets, broken `#REF!` names, external links, hidden rows, comments) and jump straight to the cell while editing:
+#### 1. Dockable Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
+Docks beside your sheet so you can double-click any risk, upstream/downstream formula node, or hygiene check (very-hidden sheets, broken `#REF!` names, external links, hidden rows, comments) and jump straight to the cell:
 
 ![OKO XL Dockable Side Pane showing Risks & Sheet Matrix, Multi-Level Precedent Tracer, and Pre-Share Hygiene](docs/images/oko-xl-side-pane-trio.png)
 
 #### 2. Interactive 2D Formula Map
-Instantly spot copied row/column consistency (`>`, `v`, `+`), hardcodes (`C`), cross-sheet links (`L`), formula errors (`E`), and broken-pattern anomalies (`!`) across an entire sheet — or export a standalone 1:1 colour-coded Excel Map Book:
+Spot copied row/column consistency (`>`, `v`, `+`), hardcodes (`C`), cross-sheet links (`L`), formula errors (`E`), and broken-pattern anomalies (`!`) across a sheet — or export a standalone 1:1 colour-coded Excel Map Book:
 
 ![OKO XL Interactive 2D Formula Map highlighting an inconsistent formula anomaly in P&L!E6](docs/images/oko-xl-formula-map.png)
 
-#### 3. Workbook Dependency Graph & 100%-Offline HTML5/SVG Export
-Visualise `Input → Calculation → Output` worksheet flows, external workbooks, isolated/very-hidden sheets, and red risk badges — click any arrow inside Excel to drill down into every linking formula, or export a self-contained offline HTML5/SVG map with drag, zoom, search, and SVG/PNG download:
+#### 3. Workbook Dependency Graph & Offline HTML5/SVG Export
+Visualise `Input → Calculation → Output` worksheet flows, external workbooks, hidden sheets, and risk badges — click any arrow inside Excel to inspect linking formulas, or export a self-contained offline HTML5/SVG map:
 
 ![OKO XL Offline Interactive HTML5/SVG Dependency Map with sheet summary and risk badges](docs/images/oko-xl-html-graph.png)
 
@@ -37,49 +37,60 @@ Visualise `Input → Calculation → Output` worksheet flows, external workbooks
 </details>
 
 #### 4. Workbook Compare (File vs Active Excel, or Two Saved Files)
-Compare any saved `.xlsx` / `.xlsm` file directly against your **currently open Excel workbook** (including unsaved edits, `Book1`, and OneDrive/SharePoint cloud files — in either direction via `⇄ Swap`), or compare any two closed files offline, with automatic row/column insert & delete shift alignment, formula/value/name/link diffs, and `vbaProject.bin` SHA-256 macro checks:
+Compare a saved `.xlsx` or `.xlsm` file directly against your **currently open Excel workbook** (including unsaved edits, `Book1`, and OneDrive/SharePoint files, in either direction via `⇄ Swap`), or compare two saved files offline with automatic row/column shift alignment, formula/value/name/link diffs, and `vbaProject.bin` SHA-256 macro checks:
 
-![OKO XL Open XML Workbook Compare showing row-insert alignment, defined-name additions, and formula/value diffs](docs/images/oko-xl-compare.png)
+![OKO XL Workbook Compare showing live Excel vs saved file comparison, row-insert alignment, defined-name additions, and formula/value diffs](docs/images/oko-xl-compare.png)
 
 ---
 
 ### Excel — `Home` Shortcuts & Dedicated `OKO` Tab
 
-Fast accounting/finance number formatting (`k`/`m`/`b`/`bn`/`t`, `%`, `()`, DR/CR, arrows, bps), silent `Ctrl+1` number formats or `__*` styles, WCAG-checked model styles, one-shot `Cell Fill` / `Fill + Text` painters, 5-step sign-anchored conditional formats, and a 29-entry `LAMBDA` library:
+Accounting and finance number formatting (`k`/`m`/`b`/`bn`/`t`, `%`, `()`, DR/CR, arrows, bps), silent `Ctrl+1` number formats or `__*` styles, WCAG-checked model styles, one-shot `Cell Fill` / `Fill + Text` painters, 5-step sign-anchored conditional formats, and a 29-entry `LAMBDA` library:
 
-**Excel `Home` tab (`OKO Formats` right after Number + `OKO Tools` on the right):**
-![Real Microsoft Excel Home tab showing OKO Formats and OKO Tools](docs/images/excel-home-ribbon.png)
+**Excel `Home` tab (`OKO Formats` after Number + `OKO Tools` on the right):**
+![Microsoft Excel Home tab showing OKO Formats and OKO Tools](docs/images/excel-home-ribbon.png)
 
 **Excel dedicated `OKO` tab:**
-![Real Microsoft Excel OKO tab showing Formats, Model Styles, Headings, Model Roles, Alignment, Cell Paint, Conditional Formats, Lambda Library, and Tools](docs/images/excel-oko-ribbon.png)
+![Microsoft Excel OKO tab showing Formats, Model Styles, Headings, Model Roles, Alignment, Cell Paint, Conditional Formats, Lambda Library, and Tools](docs/images/excel-oko-ribbon.png)
 
 ---
 
 ### Word, PowerPoint & Cross-Host Table Formats
 
-Unified bullet ruler and cell/shape margins, one-click **`Apply Default`** right on the ribbon face, smart **`Set Default`** (sniffs the selected table and assigns it as default for **All programs** or individual Word/PowerPoint/Classic Outlook apps in a single dialog), cross-host `Copy Format` / `Paste Format`, saved toolbar `Table Presets`, and single-cell `Cell Fill` / `Fill + Text` painters:
+Unified bullet ruler and cell/shape margins, one-click **`Apply Default`** on the ribbon face, **`Set Default`** (sniffs the selected table and sets it as default for **All programs** or individual Word, PowerPoint, and Classic Outlook hosts), cross-host `Copy Format` / `Paste Format`, saved `Table Presets`, and single-cell `Cell Fill` / `Fill + Text` painters:
 
 **Microsoft Word (`OKO` tab):**
-![Real Microsoft Word OKO tab showing Paragraph & Alignment, Margins, Bullets, revamped Table Formats with prominent Apply Default and Set Default, and Tools](docs/images/word-oko-ribbon.png)
+![Microsoft Word OKO tab showing Paragraph & Alignment, Margins, Bullets, Table Formats with Apply Default and Set Default, and Tools](docs/images/word-oko-ribbon.png)
 
 **Microsoft PowerPoint (`OKO` tab):**
-![Real Microsoft PowerPoint OKO tab showing Margins, Bullets, Paragraph & Alignment, revamped Table Formats, and Tools](docs/images/ppt-oko-ribbon.png)
+![Microsoft PowerPoint OKO tab showing Margins, Bullets, Paragraph & Alignment, Table Formats, and Tools](docs/images/ppt-oko-ribbon.png)
 
-**Smart `Set Default Table` dialog (sniffs the selected table and sets All / per-app defaults in one step):**
+**`Set Default Table` dialog (sniffs the selected table and sets All or per-app defaults):**
 ![OKO Set Default Table dialog sniffing the selected table with formatting options and per-program default checkboxes](docs/images/table-set-default-dialog.png)
 
-> Want the full control-by-control visual breakdown (including Classic Outlook ribbons and controls)? See **[Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)**.
+---
+
+### Classic Outlook
+
+Context-specific ribbons for **Mail Compose**, **Mail Read**, **Main Window (Explorer & Inline Replies)**, and **Calendar / Appointments**:
+
+- **Draft Formatting:** `Paste & Format`, `Paste Overwrite`, `Format Selection` (single spacing, smart table styling & numeric alignment, preserves lists, links, and signatures; works on unsaved compose drafts while blocking Outbox and submitted mail), plus cross-host Table Formats and one-shot Cell Colour Painters.
+- **Safe Review Drafts:** `Approval` (unsent review draft with blank `To`/`Cc`, mandatory `donotsend` `Bcc` guard, current user removed from proposed `Cc`, and inline attachments preserved) and `Safe Reply All` (keeps original `To`/`Cc` with the `donotsend` `Bcc` guard; never auto-sends).
+- **AI Prompt Exports & Archiving:** `Respond`, `Review draft`, and `Change draft` export standalone Unicode `.msg` briefs with an untrusted-source security boundary and in-Outlook `.txt`/`.md` **Load Prompts**; `Save Email` exports timestamped `.msg` files via the standard Windows folder picker.
+- **Copy Details & Taskbar Badge:** Store-aware `Email/Meeting time` and `Sender/Organiser` timestamps in your configured local time zone + GMT, plus a stateless `Clear Taskbar Badge` button for stuck unread-mail taskbar overlays.
+
+> For the complete control-by-control matrix across all four apps, see **[Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)**.
 
 ---
 
 ## Easy Install
 
-You do **not** need Git, Visual Studio, PowerShell, or administrator rights to install OKO.
+You do not need Git, Visual Studio, PowerShell, or administrator rights to install OKO.
 
 ### 1. Download the Installer
-Go to the **[Releases](https://github.com/okelytax/oko/releases)** page on GitHub and download **`OKOSetup.exe`** from the latest release.
+Go to the **[Releases](https://github.com/okelytax/oko/releases)** page and download **`OKOSetup.exe`** from the latest release.
 
-> **Using a work laptop?** Because `OKOSetup.exe` is an unsigned open-source installer, Windows SmartScreen or your IT endpoint policy may warn or block it. If SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway** (or ask your IT team to review my source code and `SHA256SUMS.txt` first; never bypass corporate security policies).
+> **Work laptop note:** Because `OKOSetup.exe` is an unsigned open-source installer, Windows SmartScreen or endpoint policy may prompt or block it. If SmartScreen appears, click **More info → Run anyway** (or have your IT team review my source code and `SHA256SUMS.txt` first; never bypass corporate security controls).
 
 ### 2. Close Microsoft Office
 Close all open windows of **Excel**, **Word**, **PowerPoint**, and **Classic Outlook**.
@@ -89,79 +100,74 @@ Close all open windows of **Excel**, **Word**, **PowerPoint**, and **Classic Out
 ![OKO Per-User Desktop Installer showing desktop app selection, optional OKO XL audit toggle, and automatic time zone setting](docs/images/oko-setup-installer.png)
 
 1. Double-click **`OKOSetup.exe`**.
-2. Leave the default install folder and host checkboxes as they are (or untick any Office app you do not want).
-3. *(Optional)* Tick **Enable Excel audit & visualisation (OKO XL tab)** if you want Excel risk checks, formula maps, dependency graphs, tracing, hygiene, and workbook comparison enabled right away (**off by default**; you can also toggle it anytime inside Excel under **OKO > Tools > Advanced > Show OKO XL tab**).
-4. Under **Time zone**, leave **`Follow Windows system time zone (Automatic)`** selected (or pick a pinned Windows time zone and optional short display label for timestamps and Outlook Copy Details).
-5. Click **Install** (if upgrading from a prior installation, `OKOSetup.exe` automatically cleans up prior per-user registrations to prevent duplicate Ribbons and migrates your existing profile, settings, and custom prompts).
-6. Wait for `[OK] Mutation journal committed cleanly.` in the log box, then close the installer.
+2. Leave the default install folder and host checkboxes as they are (or untick any app you do not need).
+3. *(Optional)* Tick **Enable Excel audit & visualisation (OKO XL tab)** if you want Excel risk checks, formula maps, dependency graphs, tracing, hygiene, and workbook comparison enabled right away (off by default; toggleable anytime in Excel under **OKO > Tools > Advanced > Show OKO XL tab**).
+4. Under **Time zone**, leave **`Follow Windows system time zone (Automatic)`** selected, or pick a pinned Windows time zone and optional display label.
+5. Click **Install** and wait for `[OK] Mutation journal committed cleanly.` in the log box, then close the installer.
 
 ### 4. Reopen Office
-Open Excel, Word, PowerPoint, or Classic Outlook. You will see the new **OKO** tab on the Ribbon!
+Open Excel, Word, PowerPoint, or Classic Outlook to see the **OKO** tab on the Ribbon.
 
 ---
 
 ## Optional customisation with your brand's Colours & Writing Style
 
-By default, OKO uses a clean **Neutral** colour palette and hides Brand Colour buttons so it stays completely generic.
+By default, OKO uses a **Neutral** colour palette and hides Brand Colour buttons. To match your organisation's palette, fonts, bullet spacing, and writing style:
 
-Want OKO to match your organisation's brand palette, fonts, bullet spacing, and writing style?
+1. Open my **[Work AI / LLM Brand Profile Prompt](docs/CREATE-BRAND-PROFILE-PROMPT.md)**.
+2. Paste it into your **work AI assistant** (ChatGPT Enterprise, Copilot, Claude, or Gemini) alongside your brand guidelines, writing guide, or website.
+3. Save the output as **`profile.json`**.
+4. Open **`OKOSetup.exe`**, click **Import Brand Profile (.json)...**, pick `profile.json`, and restart Office.
 
-1. Open my ready-to-use **[Work AI / LLM Brand Profile Prompt](docs/CREATE-BRAND-PROFILE-PROMPT.md)**.
-2. Copy the prompt into your **work AI assistant** (ChatGPT Enterprise, Copilot, Claude, or Gemini) and attach your brand guidelines, writing guide, or company website.
-3. Save the generated JSON as **`profile.json`**.
-4. Open **`OKOSetup.exe`**, click **Import Brand Profile (.json)...**, pick your `profile.json`, and restart Office!
-
-You can also inspect [docs/profile.example.json](docs/profile.example.json) to edit a profile by hand (legacy roaming `OfficeProfile.ini` with `Schema=1` is also supported). Your profile stays strictly local on your computer (`%LOCALAPPDATA%\OKO\profile.json`) and is never uploaded to GitHub.
-
-**Reinstalling an existing setup?** External profiles and customised prompts are preserved. A valid existing profile can automatically restore your organisation's colour labels and swatches after reinstalling the generic suite. A computer without a valid external profile uses the neutral defaults. See [profile discovery and clean reinstalls](docs/WINDOWS-CUTOVER.md#external-profiles-and-clean-reinstalls).
+You can also edit [docs/profile.example.json](docs/profile.example.json) by hand (legacy roaming `OfficeProfile.ini` with `Schema=1` is also supported). Your profile stays local (`%LOCALAPPDATA%\OKO\profile.json`) and is preserved across upgrades and reinstalls — see [profile discovery and clean reinstalls](docs/ARCHITECTURE.md#external-profiles-and-clean-reinstalls).
 
 ---
 
 ## Customise Classic Outlook AI Prompts (`.txt` or `.md`)
 
-Classic Outlook's **Respond**, **Review draft**, and **Change draft** buttons export a standalone `.msg` brief with an untrusted-source security boundary for your AI assistant. By default, OKO uses built-in neutral prompts — and you can load your own `.txt` or `.md` prompt files directly inside Outlook:
+Classic Outlook's **Respond**, **Review draft**, and **Change draft** buttons use built-in neutral prompts by default. To load your own `.txt` or `.md` files:
 
-1. In Classic Outlook, open the **OKO** tab (in the main window, Reading window, or Mail Drafting window) — or the **Message** tab while drafting an email — and click **Load Prompts**.
-2. Click **Load .txt / .md...** next to **Respond**, **Review draft**, or **Change draft** and choose your prompt file.
-3. Click **Reset** at any time to fall back to the built-in default prompt.
+1. Click **Load Prompts** on the **OKO** tab in Classic Outlook (or on the **Message** tab while drafting an email).
+2. Click **Load .txt / .md...** next to **Respond**, **Review draft**, or **Change draft** and choose your file.
+3. Click **Reset** anytime to revert to the built-in default.
 
-Loaded files are copied locally into `%LOCALAPPDATA%\OKO\Prompts\` (surviving updates and never uploaded anywhere). See my full **[Custom Outlook AI Prompts Guide](docs/OUTLOOK-CUSTOM-PROMPTS.md)** for formatting tips and a ready-to-paste Work AI prompt to generate all three files from your writing guide.
+Files are stored locally in `%LOCALAPPDATA%\OKO\Prompts\` and survive updates. See **[Customise Classic Outlook AI Prompts](docs/OUTLOOK-CUSTOM-PROMPTS.md)** for details and a prompt template.
 
 ---
 
 ## How to Uninstall or Reset
 
-- **Remove your custom brand profile:** Open `OKOSetup.exe` → click **Reset Brand Profile to Neutral** → restart Office.
-- **Uninstall OKO completely:** Close Office, then either open `OKOSetup.exe` → click **Uninstall**, or go to **Windows Settings → Apps → Installed apps → OKO → Uninstall**.
+- **Remove your brand profile:** Open `OKOSetup.exe` → **Reset Brand Profile to Neutral** → restart Office.
+- **Uninstall OKO:** Close Office, then run `OKOSetup.exe` → **Uninstall** (or use **Windows Settings → Apps → Installed apps → OKO → Uninstall**).
 
-Uninstalling removes only OKO's own files and per-user (`HKCU`) registrations; your documents, emails, Office settings, and other add-ins are never touched.
+Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your documents, emails, and other add-ins are untouched.
 
 ---
 
 ## System Requirements
 
-- **Windows 10 (1903 or later)** or **Windows 11** (64-bit or 32-bit; `.NET Framework 4.8` is already built into Windows).
+- **Windows 10 (1903+)** or **Windows 11** (64-bit or 32-bit; `.NET Framework 4.8` is built into Windows).
 - **Desktop Microsoft Office for Windows:** Microsoft 365 Apps, Office 2024, Office 2021, or Office 2019.
-- **Outlook features require Classic Outlook (`OUTLOOK.EXE`).** Microsoft's web-based *New Outlook* does not support desktop COM add-ins or `WordEditor`.
+- **Classic Outlook (`OUTLOOK.EXE`)** is required for Outlook features (Microsoft's web-based *New Outlook* does not support desktop COM add-ins or `WordEditor`).
 - **Excel `LAMBDA` Library** requires Microsoft 365 Excel (`LAMBDA`, `LET`, `MAP`, `BYROW`, `BYCOL`, `XLOOKUP`, `XMATCH`, `TEXTSPLIT`).
 
 ---
 
 ## Privacy, License, AI Disclosure & Credits
 
-- **License:** Released under the **[MIT License](LICENSE)**.
-- **AI, Open-Source & Creator Credits:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for full disclosure of LLM/AI assistance, confirmation of **zero third-party runtime dependencies**, credits to the open-source spreadsheet-engineering developers & researchers (`ExceLint`, TU Delft `XLParser`, `workbook-trace`, `daff`, `git-xl`, and more) behind `OKO XL`'s concepts, Excel community educators (including **Mark Proctor / Excel Off The Grid**) who inspired several `OKO_*` `LAMBDA` patterns, credited Microsoft/ECMA/W3C specifications, and my clean-room IP boundary.
-- **Local-only & Safe by Design:** Zero network calls, zero telemetry, zero automatic email sending (`donotsend` Bcc guard on Approval and Safe Reply All drafts, fail-closed Outbox/submitted-message protection), and zero macro-enabled templates (`.xlam`/`.dotm`/`.ppam`).
+- **License:** [MIT License](LICENSE).
+- **AI, Open-Source & Creator Credits:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for LLM assistance disclosure, zero third-party runtime dependency confirmation, open-source spreadsheet-engineering credits (`ExceLint`, TU Delft `XLParser`, `workbook-trace`, `daff`, `git-xl`, and others), Excel community educator credits (including **Mark Proctor / Excel Off The Grid**), credited platform specifications, and my clean-room IP boundary.
+- **Local-only & Safe by Design:** Zero network calls, zero telemetry, mandatory `donotsend` `Bcc` guard on Approval and Safe Reply All drafts, fail-closed Outbox/submitted-message protection, and zero macro-enabled templates (`.xlam`/`.dotm`/`.ppam`).
 
 ---
 
 ## For Developers & IT Administrators
 
-I built OKO as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure Office-independent core library (`OKO.Core`) and a single-file transactional installer (`OKOSetup.exe`).
+OKO is built as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure core library (`OKO.Core`) and a transactional single-file installer (`OKOSetup.exe`).
 
 ### Build, Test, and Audit from Source
 
-Prerequisites: Windows, `.NET Framework 4.8`, Visual Studio Build Tools / MSBuild (or a .NET SDK via `-DotNetPath`), and **PowerShell 7 (`pwsh`)** for running the full validator regression suite.
+Prerequisites: Windows, `.NET Framework 4.8`, Visual Studio Build Tools / MSBuild (or a .NET SDK via `-DotNetPath`), and **PowerShell 7 (`pwsh`)**.
 
 ```powershell
 # 1. Build all 4 COM add-ins, tests, portable ZIP, manifest.json, and OKOSetup.exe
@@ -170,7 +176,7 @@ pwsh -NoProfile -File .\scripts\build.ps1
 # 2. Run unit tests + safe adapter/package regressions + validator regressions (no install or Office startup)
 pwsh -NoProfile -File .\scripts\test.ps1 -Integration
 
-# 3. Run read-only installer validation and clean-room audit (source, binaries, ZIP, embedded installer payload)
+# 3. Run read-only installer validation and clean-room audit
 .\dist\OKOSetup.exe --validate
 pwsh -NoProfile -File .\scripts\validate.ps1
 ```
@@ -178,25 +184,24 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 ### Installer CLI Options
 
 ```powershell
-.\dist\OKOSetup.exe --validate                           # Read-only pre-flight (zero file/registry writes)
+.\dist\OKOSetup.exe --validate                           # Read-only pre-flight (zero writes)
 .\dist\OKOSetup.exe --install                            # Per-user HKCU install into %LOCALAPPDATA%\OKO\bin
-.\dist\OKOSetup.exe --install --hosts excel,outlook      # Limit install to selected desktop Office hosts
-.\dist\OKOSetup.exe --install --enable-excel-audit       # Opt in to the Excel OKO XL audit tab on install (off by default)
-.\dist\OKOSetup.exe --disable-excel-audit                # Hide the Excel OKO XL audit tab
+.\dist\OKOSetup.exe --install --hosts excel,outlook      # Install selected Office hosts only
+.\dist\OKOSetup.exe --install --enable-excel-audit       # Enable the Excel OKO XL tab on install (default off)
+.\dist\OKOSetup.exe --disable-excel-audit                # Hide the Excel OKO XL tab
 .\dist\OKOSetup.exe --install --timezone system          # Follow Windows system time zone (or pass a Windows TZ ID)
 .\dist\OKOSetup.exe --timezone "AUS Eastern Standard Time" --timezone-label "Sydney"
-.\dist\OKOSetup.exe --status                             # Show registered hosts, OKO XL state, Brand Profile, and time zone
+.\dist\OKOSetup.exe --status                             # Show hosts, OKO XL state, brand profile, and time zone
 .\dist\OKOSetup.exe --import-profile profile.json        # Validate & import a brand profile JSON/INI
 .\dist\OKOSetup.exe --remove-profile                     # Remove local profile.json
-.\dist\OKOSetup.exe --uninstall [--purge-settings]       # Clean removal of OKO files and HKCU keys only
+.\dist\OKOSetup.exe --uninstall [--purge-settings]       # Remove OKO files and HKCU keys only
 ```
 
 ### Technical Documentation
 
 - [Create Your Brand Profile Using Your Work AI](docs/CREATE-BRAND-PROFILE-PROMPT.md)
 - [Customise Classic Outlook AI Prompts (.txt / .md)](docs/OUTLOOK-CUSTOM-PROMPTS.md)
-- [Architecture & COM Design](docs/ARCHITECTURE.md)
+- [Architecture, Profile Discovery & IT Notes](docs/ARCHITECTURE.md)
 - [Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)
-- [Testing Modes, Safe Regressions & Live Acceptance](docs/TESTING.md)
-- [Windows Cutover & Rollback Runbook](docs/WINDOWS-CUTOVER.md)
+- [Testing, Verification & Clean-Room Audit](docs/TESTING.md)
 - [Acknowledgments, AI Disclosure & Third-Party Notices](ACKNOWLEDGMENTS.md)

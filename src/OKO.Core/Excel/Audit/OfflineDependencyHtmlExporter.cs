@@ -489,7 +489,9 @@ namespace OKO.Core.Excel.Audit
                 {
                     var sm = e.Samples[j];
                     bool shouldRedact = redactHiddenFormulas &&
-                        (hiddenSheets.Contains(sm.TargetSheet) || hiddenSheets.Contains(sm.SourceSheet));
+                        (hiddenSheets.Contains(sm.TargetSheet) ||
+                         hiddenSheets.Contains(sm.SourceSheet) ||
+                         ExcelFormulaReferenceParser.FormulaTouchesAnySheet(sm.Formula, hiddenSheets));
                     if (j > 0) sb.Append(',');
                     sb.Append('{')
                       .Append("\"targetSheet\":").Append(JsString(sm.TargetSheet)).Append(',')
