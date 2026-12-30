@@ -116,7 +116,7 @@ If you prefer not to run an `.exe` installer, you can load OKO directly through 
 
 > **Switching cleanly:** Switching later between `OKOSetup.exe` and the native COM shims automatically cleans up prior per-user registrations so you never get duplicate Ribbons.
 >
-> **Work laptop & SmartScreen note:** Check **[SECURITY.md](SECURITY.md)** for the current code-signing status and `SHA256SUMS.txt` verification guidance. Never bypass corporate security controls — if SmartScreen or endpoint policy blocks an unsigned build, have your IT team review my source code and checksums first.
+> **Code signing & SmartScreen:** Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (see **[SECURITY.md](SECURITY.md)** for my Code Signing Policy, current signing status, and `SHA256SUMS.txt` verification guidance). Never bypass corporate security controls — if SmartScreen or endpoint policy blocks a release, have your IT team review my source code and checksums first.
 
 ---
 
