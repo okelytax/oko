@@ -177,6 +177,8 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 
 OKO is built as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure core library (`OKO.Core`), thin static-CRT native C++ COM shims (`OKO.ComShim`, `x64` + `x86`), and a transactional single-file installer (`OKOSetup.exe`).
 
+> **Need IT / InfoSec sign-off?** Send your IT or security team the **[1-Page IT & InfoSec Summary](docs/IT-SECURITY-SUMMARY.md)** (covers MIT licence, zero telemetry/network calls, zero third-party packages, `HKCU`-only footprint, zero-`.exe` COM shims, `SHA256SUMS.txt`, and `scripts/validate.ps1`).
+
 ### Build, Test, and Audit from Source
 
 Prerequisites: Windows, `.NET Framework 4.8`, Visual Studio Build Tools (MSBuild + C++ `x64`/`x86` build tools), and **PowerShell 7 (`pwsh`)**.
@@ -213,6 +215,7 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 
 - [Create Your Brand Profile Using Your Work AI](docs/CREATE-BRAND-PROFILE-PROMPT.md)
 - [Customise Classic Outlook AI Prompts (.txt / .md)](docs/OUTLOOK-CUSTOM-PROMPTS.md)
+- [IT & InfoSec One-Page Summary](docs/IT-SECURITY-SUMMARY.md)
 - [Architecture, Profile Discovery & IT Notes](docs/ARCHITECTURE.md)
 - [Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)
 - [Testing, Verification & Clean-Room Audit](docs/TESTING.md)
