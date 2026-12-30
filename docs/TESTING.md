@@ -13,10 +13,10 @@ Use **PowerShell 7 (`pwsh`)** for `test.ps1 -Integration` and `validate.ps1` (th
 
 ## Current Automated Baseline
 
-- **Unit tests (`OKO.Tests`):** **74 passed, 0 failed**
-- **Safe adapter & package integration tests (`OKO.IntegrationTests`):** **43 passed, 0 failed, 0 skipped**
+- **Unit tests (`OKO.Tests`):** **76 passed, 0 failed**
+- **Safe adapter & package integration tests (`OKO.IntegrationTests`):** **45 passed, 0 failed, 0 skipped**
 - **Validator regressions (`ValidateRegression.ps1`):** **4 passed, 0 failed** (source, packaged/embedded binaries, neutral package, missing artefact)
-- **Installer pre-flight & clean-room audit:** `OKOSetup.exe --validate` (all embedded payloads verified) and `validate.ps1` (**0 findings**)
+- **Installer pre-flight & clean-room audit:** `OKOSetup.exe --validate` (all embedded payloads verified) and `validate.ps1` (**0 findings**, including `src/OKO.ComShim` C++ sources and all 8 native COM shim DLLs)
 
 These safe tests extract a temporary installer payload in `%TEMP%`, load unregistered adapter objects, and inject deterministic faults. They never install/uninstall, alter `HKCU` registrations, start Office, or touch a mailbox.
 
@@ -31,7 +31,7 @@ These safe tests extract a temporary installer payload in `%TEMP%`, load unregis
   - Host integration (`ExcelWorkbookSnapshotter` Edit Mode `0x800AC472` abort, literal `"#N/A"` text vs `VT_ERROR` HRESULTs, `JumpToCell` full-path folder isolation, `OnWorkbookClosing` cache eviction, central `SanitizeSpreadsheetCellText` / `SanitizeClipboardText`, `PasteRefToComment`, `OKO.ExcelTaskPaneHost` COM/ActiveX manifest contract, and programmatic **zero-overlap & zero-parent-clipping** WinForms checks on populated `OkoXlSidePaneHost` and `OkoXlWorkbenchForm` across default and minimum widths).
 - **Word, PowerPoint & cross-host tools:** Template-free `WordOpenXmlTableSniffer`, `TableZoneAnalyzer` (Total Row & First Column detection), `Apply Default` / smart `Set Default`, atomic `TablePresetStore`, one-shot `Cell Fill` / `Fill + Text` painters across all 4 hosts (with COM event sink `IDispatch` verification), field-protected Word currency conversion, story-safe table cleanup, alignment cycles, and PowerPoint selected-paragraph bullet offsets.
 - **Classic Outlook guards & exports:** Fail-closed `MailOutboxGuard` regressions (transient unsaved compose drafts without Save/Move/Send, post-save Drafts transition, persisted/shared/localised Outbox blocking, `Submitted=True` blocking, unreadable/conflicting state, wrong-window isolation, Explorer folder pre-guard without touching `Selection` or `ActiveInlineResponse`, and mid-flight state-change aborts), `Approval` (current-user `Cc` removal + `donotsend` `Bcc` guard), `Safe Reply All`, `Paste Overwrite`, UTF-8 detached prompt `.msg` read-back verification, in-Outlook `.txt`/`.md` **Load Prompts**, `WindowsFolderPicker` (`IFileOpenDialog`), and stateless `OutlookTaskbarBadgeCleaner`.
-- **Ribbon XML & clean-room security:** All host RibbonX schemas, unique control IDs, XML 1.0 control-char stripping, `OKO_HEADLESS` isolation gates, atomic store locking, and redacted external denylist detection in source, portable ZIP, and embedded installer payloads.
+- **Ribbon XML, in-Ribbon `OKO Settings`, native COM shims & clean-room security:** All host RibbonX schemas, unique control IDs, XML 1.0 control-char stripping, `OKO_HEADLESS` isolation gates, atomic store locking, in-Ribbon `OKO Settings` live Brand Profile import/reset & Time Zone reload with `IRibbonUI.Invalidate()` across all 4 hosts, portable ZIP native COM shim verification (PE machine headers `0x8664`/`0x014C`, ASLR/DEP/CFG flags, all 4 COM exports, embedded `LoadTypeLibEx`, and live in-process `IDTExtensibility2` COM activation), two-stage CI `-StageUnsignedDllsDir` / `-SignedDllsDir` repacking, and redacted external denylist detection in source, portable ZIP, and embedded installer payloads.
 
 ## Disposable Office API Tests (`-DirectOffice`)
 

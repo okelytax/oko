@@ -85,6 +85,7 @@
           <button id="btnPptTime" getLabel="GetTimeButtonLabel" imageMso="TimeInsert" onAction="OnToolAction" tag="Time" screentip="Copy timestamp" supertip="Copy the current ISO-8601 timestamp in your configured time zone to the clipboard." />
           <button id="btnPptPane" label="Format Pane" imageMso="StylesPane" onAction="OnToolAction" tag="Pane" screentip="Format Shape Pane" supertip="Open the PowerPoint Format Shape task pane." />
           <button id="btnPptInspect" label="Inspect" imageMso="Info" onAction="OnToolAction" tag="Inspect" screentip="Inspect selection" supertip="Inspect current selection formatting details." />
+          <button id="btnPptSettings" label="Settings" imageMso="ControlsGallery" onAction="OnToolAction" tag="OkoSettings" screentip="OKO Settings" supertip="Import or reset a local Brand Profile (.json / .ini) and configure your civil time zone with immediate Ribbon refresh." />
           <button id="btnPptBuildInfo" label="Build info" imageMso="Info" onAction="OnToolAction" tag="BuildInfo" screentip="OKO Build Info" supertip="Show installed OKO version, build date, and Office host compatibility details." />
         </group>
       </tab>

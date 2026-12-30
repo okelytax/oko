@@ -127,6 +127,7 @@
           <button id="btnExpTime" getLabel="GetTimeButtonLabel" imageMso="TimeInsert" onAction="OnTimeAction" tag="Time" screentip="Copy timestamp" supertip="Copy the current ISO-8601 timestamp in your configured time zone to the clipboard." />
           <button id="btnExpUtcFixed" label="UTC" imageMso="TimeInsert" onAction="OnTimeAction" tag="UtcFixed" screentip="Copy UTC timestamp" supertip="Copy the current ISO-8601 timestamp in UTC (Z) regardless of your Zulu toggle." />
           <checkBox id="tglExpZulu" label="Zulu (UTC)" getPressed="GetZuluPressed" onAction="OnZuluToggle" screentip="Include UTC (Zulu)" supertip="Append GMT/UTC timestamps when copying sender or meeting details." />
+          <button id="btnExpSettings" label="Settings" imageMso="ControlsGallery" onAction="OnTimeAction" tag="OkoSettings" screentip="OKO Settings" supertip="Import or reset a local Brand Profile (.json / .ini) and configure your civil time zone with immediate Ribbon refresh." />
           <button id="btnExpBuildInfo" label="Build info" imageMso="Info" onAction="OnTimeAction" tag="BuildInfo" screentip="OKO Build Info" supertip="Show installed OKO version, build date, and Office host compatibility details." />
         </group>
       </tab>

@@ -12,6 +12,7 @@ OKO is built as four **application-level native COM Add-ins** (`IDTExtensibility
 | `OKO.Word` | Application-level Word COM add-in (`OKO.WordAddIn`, no `.dotm` template) | Late-bound Word COM |
 | `OKO.PowerPoint` | PowerPoint COM add-in (`OKO.PowerPointAddIn`) | Late-bound PowerPoint COM |
 | `OKO.Outlook` | Classic Outlook COM add-in (`OKO.OutlookAddIn`) | Late-bound Outlook + WordEditor COM |
+| `OKO.ComShim` | Thin static-CRT (`/MT`) native C++ COM shims (`4 x64 + 4 x86`, embedded TypeLibs, `HKCU`-only `DllRegisterServer`) for zero-`.exe` installation via Office **COM Add-ins → Add…** | Win32 / COM (`mscoree.dll` via `LOAD_LIBRARY_SEARCH_SYSTEM32`) |
 | `OKO.Setup` | Single-file per-user Windows installer (`OKOSetup.exe`) embedding `Payload.zip` and SHA-256 `manifest.json` | None |
 
 ### Key Capabilities by Layer
@@ -20,10 +21,11 @@ OKO is built as four **application-level native COM Add-ins** (`IDTExtensibility
   - *Excel formatting & modeling:* Multi-section number-format parser/transformer, 49-format Finance Silent (`Ctrl+1`) catalog, 26 `__` finance & 27 `_` model style catalogs, 12-slot `Page Layout > Colors` theme mapper, 29-entry `LAMBDA` defined-name catalog, and range-link / Threaded Comment reference formatter.
   - *`OKO XL` audit & compare engines:* Unified sheet-aware `ExcelFormulaReferenceParser`, `WorkbookRiskAnalyzer` (smart R1C1 bundling + iterative Tarjan circular-path detection), `FormulaMapBuilder`, `DependencyGraphBuilder`, `PrecedentDependentTracer`, `WorkbookHygieneAnalyzer`, CSP-hardened `OfflineDependencyHtmlExporter`, streaming DTD/ZIP-bomb-hardened `OpenXmlWorkbookReader` (canonical OPC uniqueness, dynamic-array `XLDAPR` awareness, `date1904`, `vbaProject.bin` SHA-256), and shift-aware `WorkbookDiffEngine` (Myers `O((M+N)D)` + linear-space Hirschberg LCS).
   - *Shared & Outlook core:* Configurable civil-time/UTC service, JSON/`OfficeProfile.ini` loader (UNC-blocked), WCAG contrast engine, cm-to-pt & bullet geometry, alignment state machines, currency-amount converter, cross-host table sniffer & atomic preset store (`WordOpenXmlTableSniffer`, `TableZoneAnalyzer`, `TablePresetStore`), one-shot `CellColorPainterState`, fail-closed `MailOutboxGuard`, Outlook draft formatter planner, and editable `.txt`/`.md` prompt templates with untrusted-source boundaries.
-- **`OKO.ComInterop`:** Zero-PIA COM definitions (`IDTExtensibility2`, `IRibbonExtensibility`, `ICustomTaskPaneConsumer`), `ComEventSubscription`, transient `WordSelectionEventsSink` (advised only while cell painter is armed), Win32 `HWND_MESSAGE` Unicode clipboard helper, `SHGetKnownFolderPath(FOLDERID_Downloads)`, native Windows `IFileOpenDialog` (`FOS_PICKFOLDERS`) folder picker, shared `WordTableFormatBridge`, and high-DPI WinForms dialogs.
+- **`OKO.ComInterop`:** Zero-PIA COM definitions (`IDTExtensibility2`, `IRibbonExtensibility`, `ICustomTaskPaneConsumer`), `ComEventSubscription`, transient `WordSelectionEventsSink` (advised only while cell painter is armed), Win32 `HWND_MESSAGE` Unicode clipboard helper, `SHGetKnownFolderPath(FOLDERID_Downloads)`, native Windows `IFileOpenDialog` (`FOS_PICKFOLDERS`) folder picker, shared `WordTableFormatBridge`, and high-DPI WinForms dialogs (including the shared in-Ribbon `OkoSettingsDialog` for Brand Profile & Time Zone management).
 - **`OKO.Excel`:** Compact `Home` shortcuts + full `OKO` tab + opt-in `OKO XL` tab (pairing the dockable `OkoXlSidePaneHost` with the wide `OkoXlWorkbenchForm` for Formula Map, Dependency Graph, and Live-Excel/File Compare), 9 native `<contextMenus>`, chunked read-only `ExcelWorkbookSnapshotter`, and formula-injection-sanitised `ExcelAuditReportExporter`.
 - **`OKO.Word` / `OKO.PowerPoint` / `OKO.Outlook`:** Late-bound RibbonX controllers sharing `OKO.Core` and `OKO.ComInterop`. Classic Outlook hosts four context-specific Ribbons (`Mail.Compose`, `Explorer`, `Mail.Read`, `Appointment`), detached `.oft`/`.msg` Approval and Prompt exports, and stateless on-demand `OutlookTaskbarBadgeCleaner` (`ITaskbarList3::SetOverlayIcon`).
-- **`OKO.Setup`:** Transactional `MutationJournal` file and `HKCU` registry backup/rollback, legacy registration cleanup & user data migration, optional `OKO XL` opt-in toggle (off by default), configurable Windows time zone, and full GUI + CLI.
+- **`OKO.ComShim`:** Compiles 4 `x64` (`OKO.<App>.x64.dll`) and 4 `x86` (`x86\OKO.<App>.x86.dll`) native COM shim DLLs packaged inside `OKO-<version>-portable.zip`. Each shim statically links the CRT (`/MT`, zero VC++ redistributable), enables `/GS`, `/guard:cf`, `/DYNAMICBASE`, `/NXCOMPAT`, `/BREPRO`, and `/DEBUG:NONE`, embeds a per-host `1 TYPELIB` for Office's **COM Add-ins → Add…** picker, registers strictly under `HKCU` (including Excel's `OKO.ExcelTaskPaneHost` ActiveX control), and loads `System32\mscoree.dll` explicitly via `LOAD_LIBRARY_SEARCH_SYSTEM32` to activate the matching managed add-in using the exact same `CLSID` and `ProgID` as `OKOSetup.exe` (preventing duplicate Ribbons when switching install methods).
+- **`OKO.Setup`:** Transactional `MutationJournal` file and `HKCU` registry backup/rollback, legacy and native-shim TypeLib cleanup, user data migration, optional `OKO XL` opt-in toggle (off by default), configurable Windows time zone, and full GUI + CLI.
 
 ## 2. Why Native `.NET Framework 4.8` COM Add-ins
 
@@ -41,7 +43,7 @@ OKO is built as four **application-level native COM Add-ins** (`IDTExtensibility
 
 1. **Windows 10 (1903+)** or **Windows 11** (includes `.NET Framework 4.8`).
 2. **Desktop Microsoft Office for Windows** (Microsoft 365, Office 2024, 2021, or 2019 — 64-bit or 32-bit; Classic Outlook for Outlook features).
-3. Run **`OKOSetup.exe`** per user (no administrator elevation required).
+3. Install via **`OKOSetup.exe`** per user (no administrator elevation required) — or load the matching native COM shim (`OKO.<App>.x64.dll` / `x86\OKO.<App>.x86.dll`) from `OKO-<version>-portable.zip` directly via Office's **COM Add-ins → Add…** dialog.
 
 ## 4. Clean-Room & Security Controls
 
@@ -55,7 +57,7 @@ OKO is built as four **application-level native COM Add-ins** (`IDTExtensibility
 ### External Profiles and Clean Reinstalls
 At startup, OKO resolves branding in strict order:
 1. `OKO_PROFILE_PATH` environment variable (if set).
-2. `%LOCALAPPDATA%\OKO\profile.json` (imported via `OKOSetup.exe`).
+2. `%LOCALAPPDATA%\OKO\profile.json` (imported via in-Ribbon **OKO Settings** or `OKOSetup.exe`).
 3. `%LOCALAPPDATA%\OKO\OfficeProfile.ini` or legacy roaming `%APPDATA%\Okely\OfficeFormaters\OfficeProfile.ini` (`Schema=1`).
 4. Built-in **Neutral** defaults (Brand Colour controls hidden).
 
@@ -63,5 +65,5 @@ Reinstalling or upgrading via `OKOSetup.exe` preserves existing profiles, `setti
 
 ### Managed Enterprise Endpoints
 - **Per-user `HKCU` scope:** Installation writes only to `%LOCALAPPDATA%\OKO\bin` and `HKCU\Software\Classes` / `HKCU\Software\Microsoft\Office\*\Addins` (both 64-bit and 32-bit registry views). No `HKLM` keys or admin privileges are required.
-- **Endpoint controls (SmartScreen / WDAC / AppLocker / Trust Center):** `OKOSetup.exe` and the six shipping DLLs are unsigned open-source binaries. On managed corporate endpoints, IT teams can verify `SHA256SUMS.txt` or review and sign binaries from source under internal policy. If Office Trust Center enforces *Require Application Add-ins to be signed by Trusted Publisher*, unsigned add-ins will not load until signed internally.
+- **Endpoint controls & code signing (SmartScreen / WDAC / AppLocker / Trust Center):** See [SECURITY.md](../SECURITY.md) for the SignPath Foundation two-stage CI signing pipeline (`OKO.*.dll`, native shims, and `OKOSetup.exe`) and current release signing status. On managed corporate endpoints, IT teams can verify `SHA256SUMS.txt` or review and sign binaries from source under internal policy. If Office Trust Center enforces *Require Application Add-ins to be signed by Trusted Publisher*, unsigned builds will not load until signed.
 - **Outlook Resiliency:** Check Windows Event Viewer (`Application` log, source `Outlook`, Event ID `45`) and `HKCU\Software\Microsoft\Office\16.0\Outlook\Resiliency` if Classic Outlook ever disables or slows down an add-in on startup.

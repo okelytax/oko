@@ -6,7 +6,9 @@ param(
     [string]$Version = '2026-12-15',
     [ValidatePattern('^\d{4}-\d{2}-\d{2}$')]
     [string]$BuildDate = ([DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd')),
-    [string]$DotNetPath = ''
+    [string]$DotNetPath = '',
+    [string]$StageUnsignedDllsDir = '',
+    [string]$SignedDllsDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,37 +28,81 @@ function Find-MSBuild {
     throw 'MSBuild.exe not found. Install Visual Studio Build Tools or Visual Studio with MSBuild.'
 }
 
+function Write-ZipFromEntries {
+    param(
+        [string]$ZipPath,
+        [hashtable[]]$Entries
+    )
+    if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
+    $fs = [System.IO.File]::Open($ZipPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite)
+    $zip = $null
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+        foreach ($item in $Entries) {
+            $entryName = ([string]$item.EntryName).Replace('\', '/')
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip,
+                [string]$item.SourcePath,
+                $entryName,
+                [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    } finally {
+        if ($null -ne $zip) { $zip.Dispose() }
+        $fs.Dispose()
+    }
+}
+
 $msbuild = Find-MSBuild
 [string[]]$buildPrefix = if ([IO.Path]::GetFileNameWithoutExtension($msbuild) -eq 'dotnet') { @('msbuild') } else { @() }
 Write-Host "Using MSBuild: $msbuild"
 
-# 1. Build core libraries, all 4 desktop Office add-ins, and test projects
-$projects = @(
-    'src\OKO.Core\OKO.Core.csproj',
-    'src\OKO.ComInterop\OKO.ComInterop.csproj',
-    'src\OKO.Excel\OKO.Excel.csproj',
-    'src\OKO.Word\OKO.Word.csproj',
-    'src\OKO.PowerPoint\OKO.PowerPoint.csproj',
-    'src\OKO.Outlook\OKO.Outlook.csproj',
-    'tests\OKO.Tests\OKO.Tests.csproj',
-    'tests\OKO.IntegrationTests\OKO.IntegrationTests.csproj'
-)
+$useSignedDlls = -not [string]::IsNullOrWhiteSpace($SignedDllsDir)
 
-foreach ($proj in $projects) {
-    $fullProj = Join-Path $RepoRoot $proj
-    Write-Host "Building $proj ($Configuration)..."
-    & $msbuild @buildPrefix $fullProj /p:Configuration=$Configuration /p:OkoVersion=$Version /p:OkoBuildDate=$BuildDate /nologo /v:minimal
-    if ($LASTEXITCODE -ne 0) {
-        throw "MSBuild failed for $proj with exit code $LASTEXITCODE."
+if (-not $useSignedDlls) {
+    # 1. Build core libraries, all 4 desktop Office add-ins, and test projects
+    $projects = @(
+        'src\OKO.Core\OKO.Core.csproj',
+        'src\OKO.ComInterop\OKO.ComInterop.csproj',
+        'src\OKO.Excel\OKO.Excel.csproj',
+        'src\OKO.Word\OKO.Word.csproj',
+        'src\OKO.PowerPoint\OKO.PowerPoint.csproj',
+        'src\OKO.Outlook\OKO.Outlook.csproj',
+        'tests\OKO.Tests\OKO.Tests.csproj',
+        'tests\OKO.IntegrationTests\OKO.IntegrationTests.csproj'
+    )
+
+    foreach ($proj in $projects) {
+        $fullProj = Join-Path $RepoRoot $proj
+        Write-Host "Building $proj ($Configuration)..."
+        & $msbuild @buildPrefix $fullProj /p:Configuration=$Configuration /p:OkoVersion=$Version /p:OkoBuildDate=$BuildDate /nologo /v:minimal
+        if ($LASTEXITCODE -ne 0) {
+            throw "MSBuild failed for $proj with exit code $LASTEXITCODE."
+        }
     }
+
+    # 1b. Build native C++ per-host COM shims (x64 + x86) for zero-.exe Office COM Add-ins installation
+    $shimScript = Join-Path $PSScriptRoot 'build-shims.ps1'
+    Write-Host "Building native COM shims ($Configuration, x64 + x86)..."
+    & $shimScript -Configuration $Configuration -Version $Version
+    if ($LASTEXITCODE -ne 0) {
+        throw "Native COM shim build failed with exit code $LASTEXITCODE."
+    }
+} else {
+    $resolvedSignedDir = [IO.Path]::GetFullPath($SignedDllsDir)
+    if (-not (Test-Path -LiteralPath $resolvedSignedDir -PathType Container)) {
+        throw "SignedDllsDir not found: $resolvedSignedDir"
+    }
+    Write-Host "Repacking release artefacts using pre-signed DLLs from: $resolvedSignedDir"
 }
 
-# 2. Stage clean release payload + deterministic manifest.json + Payload.zip
+# 2. Stage clean release payload + deterministic manifest.json + Payload.zip + portable ZIP (with native COM shims)
 $distDir = Join-Path $RepoRoot 'dist'
 $stageDir = Join-Path $distDir 'stage'
+$portableStageDir = Join-Path $distDir 'stage-portable'
 $setupPayloadDir = Join-Path $RepoRoot 'src\OKO.Setup\Payload'
 
-foreach ($target in @($stageDir, $setupPayloadDir)) {
+foreach ($target in @($stageDir, $portableStageDir, $setupPayloadDir)) {
     $resolvedTarget = [IO.Path]::GetFullPath($target)
     if (-not $resolvedTarget.StartsWith([IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Build cleanup target is outside the repository.'
@@ -66,136 +112,242 @@ foreach ($target in @($stageDir, $setupPayloadDir)) {
     }
 }
 
-if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
-if (Test-Path -LiteralPath $setupPayloadDir) { Remove-Item -LiteralPath $setupPayloadDir -Recurse -Force }
-New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-New-Item -ItemType Directory -Path $setupPayloadDir -Force | Out-Null
+foreach ($dir in @($stageDir, $portableStageDir, $setupPayloadDir)) {
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+}
+New-Item -ItemType Directory -Path $distDir, $stageDir, $portableStageDir, (Join-Path $portableStageDir 'x86'), $setupPayloadDir -Force | Out-Null
 
 try {
-$payloadSources = @(
-    "src\OKO.Core\bin\$Configuration\OKO.Core.dll",
-    "src\OKO.ComInterop\bin\$Configuration\OKO.ComInterop.dll",
-    "src\OKO.Excel\bin\$Configuration\OKO.Excel.dll",
-    "src\OKO.Word\bin\$Configuration\OKO.Word.dll",
-    "src\OKO.PowerPoint\bin\$Configuration\OKO.PowerPoint.dll",
-    "src\OKO.Outlook\bin\$Configuration\OKO.Outlook.dll",
-    "src\OKO.Outlook\Prompts\Prompt_Email.txt",
-    "src\OKO.Outlook\Prompts\Prompt_Review_Draft.txt",
-    "src\OKO.Outlook\Prompts\Prompt_Change_Draft.txt"
-)
-
-$fileEntries = @()
-foreach ($rel in $payloadSources) {
-    $srcPath = Join-Path $RepoRoot $rel
-    $name = Split-Path -Leaf $srcPath
-    $destPath = Join-Path $stageDir $name
-    Copy-Item $srcPath $destPath -Force
-    $hash = (Get-FileHash $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $len = (Get-Item $destPath).Length
-    $fileEntries += [ordered]@{
-        FileName  = $name
-        SizeBytes = $len
-        Sha256    = $hash
-    }
-}
-
-function Get-AsmFullName([string]$dllName) {
-    return [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $stageDir $dllName)).FullName
-}
-
-$manifest = [ordered]@{
-    ProductName    = 'OKO'
-    Version        = $Version
-    BuildDate      = $BuildDate
-    RuntimeVersion = 'v4.0.30319'
-    Files          = $fileEntries
-    AddIns         = @(
-        [ordered]@{
-            HostKey      = 'Excel'
-            OfficeSubKey = 'Software\Microsoft\Office\Excel\Addins\OKO.ExcelAddIn'
-            ProgId       = 'OKO.ExcelAddIn'
-            Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000100000001}'
-            ClassName    = 'OKO.Excel.ExcelAddIn'
-            AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
-            DllFileName  = 'OKO.Excel.dll'
-            FriendlyName = 'OKO for Excel'
-            Description  = 'Formatting, model styles, finance formats, OKO XL audit/visualisation, and Lambda library tools for desktop Excel.'
-            ComControls  = @(
-                [ordered]@{
-                    ProgId       = 'OKO.ExcelTaskPaneHost'
-                    Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000100000011}'
-                    ClassName    = 'OKO.Excel.Audit.OkoXlSidePaneHost'
-                    AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
-                    DllFileName  = 'OKO.Excel.dll'
-                }
-            )
-        },
-        [ordered]@{
-            HostKey      = 'Word'
-            OfficeSubKey = 'Software\Microsoft\Office\Word\Addins\OKO.WordAddIn'
-            ProgId       = 'OKO.WordAddIn'
-            Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000200000002}'
-            ClassName    = 'OKO.Word.WordAddIn'
-            AssemblyName = (Get-AsmFullName 'OKO.Word.dll')
-            DllFileName  = 'OKO.Word.dll'
-            FriendlyName = 'OKO for Word'
-            Description  = 'Application-level formatting, bullet geometry, and table cleanup add-in for desktop Word.'
-        },
-        [ordered]@{
-            HostKey      = 'PowerPoint'
-            OfficeSubKey = 'Software\Microsoft\Office\PowerPoint\Addins\OKO.PowerPointAddIn'
-            ProgId       = 'OKO.PowerPointAddIn'
-            Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000300000003}'
-            ClassName    = 'OKO.PowerPoint.PowerPointAddIn'
-            AssemblyName = (Get-AsmFullName 'OKO.PowerPoint.dll')
-            DllFileName  = 'OKO.PowerPoint.dll'
-            FriendlyName = 'OKO for PowerPoint'
-            Description  = 'Margins, bullets, alignment, and table cleanup add-in for desktop PowerPoint.'
-        },
-        [ordered]@{
-            HostKey      = 'Outlook'
-            OfficeSubKey = 'Software\Microsoft\Office\Outlook\Addins\OKO.OutlookAddIn'
-            ProgId       = 'OKO.OutlookAddIn'
-            Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000400000004}'
-            ClassName    = 'OKO.Outlook.OutlookAddIn'
-            AssemblyName = (Get-AsmFullName 'OKO.Outlook.dll')
-            DllFileName  = 'OKO.Outlook.dll'
-            FriendlyName = 'OKO for Classic Outlook'
-            Description  = 'Draft formatting, table styling, export, approval draft, and time copy tools for classic Outlook.'
-        }
+    $managedDlls = @(
+        @{ Name = 'OKO.Core.dll';       BuildRel = "src\OKO.Core\bin\$Configuration\OKO.Core.dll" },
+        @{ Name = 'OKO.ComInterop.dll'; BuildRel = "src\OKO.ComInterop\bin\$Configuration\OKO.ComInterop.dll" },
+        @{ Name = 'OKO.Excel.dll';      BuildRel = "src\OKO.Excel\bin\$Configuration\OKO.Excel.dll" },
+        @{ Name = 'OKO.Word.dll';       BuildRel = "src\OKO.Word\bin\$Configuration\OKO.Word.dll" },
+        @{ Name = 'OKO.PowerPoint.dll'; BuildRel = "src\OKO.PowerPoint\bin\$Configuration\OKO.PowerPoint.dll" },
+        @{ Name = 'OKO.Outlook.dll';    BuildRel = "src\OKO.Outlook\bin\$Configuration\OKO.Outlook.dll" }
     )
-}
+    $promptFiles = @(
+        'src\OKO.Outlook\Prompts\Prompt_Email.txt',
+        'src\OKO.Outlook\Prompts\Prompt_Review_Draft.txt',
+        'src\OKO.Outlook\Prompts\Prompt_Change_Draft.txt'
+    )
+    $nativeShims = @(
+        @{ Entry = 'OKO.Excel.x64.dll';          BuildRel = "src\OKO.ComShim\bin\$Configuration\x64\OKO.Excel.x64.dll";      SignedRel = 'OKO.Excel.x64.dll' },
+        @{ Entry = 'OKO.Word.x64.dll';           BuildRel = "src\OKO.ComShim\bin\$Configuration\x64\OKO.Word.x64.dll";       SignedRel = 'OKO.Word.x64.dll' },
+        @{ Entry = 'OKO.PowerPoint.x64.dll';     BuildRel = "src\OKO.ComShim\bin\$Configuration\x64\OKO.PowerPoint.x64.dll"; SignedRel = 'OKO.PowerPoint.x64.dll' },
+        @{ Entry = 'OKO.Outlook.x64.dll';        BuildRel = "src\OKO.ComShim\bin\$Configuration\x64\OKO.Outlook.x64.dll";    SignedRel = 'OKO.Outlook.x64.dll' },
+        @{ Entry = 'x86/OKO.Excel.x86.dll';      BuildRel = "src\OKO.ComShim\bin\$Configuration\x86\OKO.Excel.x86.dll";      SignedRel = 'x86\OKO.Excel.x86.dll' },
+        @{ Entry = 'x86/OKO.Word.x86.dll';       BuildRel = "src\OKO.ComShim\bin\$Configuration\x86\OKO.Word.x86.dll";       SignedRel = 'x86\OKO.Word.x86.dll' },
+        @{ Entry = 'x86/OKO.PowerPoint.x86.dll'; BuildRel = "src\OKO.ComShim\bin\$Configuration\x86\OKO.PowerPoint.x86.dll"; SignedRel = 'x86\OKO.PowerPoint.x86.dll' },
+        @{ Entry = 'x86/OKO.Outlook.x86.dll';    BuildRel = "src\OKO.ComShim\bin\$Configuration\x86\OKO.Outlook.x86.dll";    SignedRel = 'x86\OKO.Outlook.x86.dll' }
+    )
 
-$manifestJson = $manifest | ConvertTo-Json -Depth 6
-$manifestPath = Join-Path $setupPayloadDir 'manifest.json'
-[System.IO.File]::WriteAllText($manifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
-Copy-Item $manifestPath (Join-Path $distDir 'manifest.json') -Force
+    $fileEntries = @()
+    $payloadZipEntries = @()
+    $portableZipEntries = @()
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$payloadZip = Join-Path $setupPayloadDir 'Payload.zip'
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    foreach ($dll in $managedDlls) {
+        $srcPath = if ($useSignedDlls) { Join-Path $resolvedSignedDir $dll.Name } else { Join-Path $RepoRoot $dll.BuildRel }
+        if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+            throw "Required managed DLL not found: $srcPath"
+        }
+        $destPath = Join-Path $stageDir $dll.Name
+        Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+        $hash = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $len = (Get-Item -LiteralPath $destPath).Length
+        $fileEntries += [ordered]@{
+            FileName  = $dll.Name
+            SizeBytes = $len
+            Sha256    = $hash
+        }
+        $payloadZipEntries += @{ EntryName = $dll.Name; SourcePath = $destPath }
+        $portableZipEntries += @{ EntryName = $dll.Name; SourcePath = $destPath }
+    }
 
-Get-ChildItem -LiteralPath $distDir -Filter 'OKO-*-portable.zip' -File -ErrorAction SilentlyContinue | Remove-Item -Force
-$portableZip = Join-Path $distDir "OKO-$Version-portable.zip"
-Copy-Item (Join-Path $distDir 'manifest.json') (Join-Path $stageDir 'manifest.json') -Force
-[System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $portableZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    foreach ($rel in $promptFiles) {
+        $srcPath = Join-Path $RepoRoot $rel
+        $name = Split-Path -Leaf $srcPath
+        $destPath = Join-Path $stageDir $name
+        Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+        $hash = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $len = (Get-Item -LiteralPath $destPath).Length
+        $fileEntries += [ordered]@{
+            FileName  = $name
+            SizeBytes = $len
+            Sha256    = $hash
+        }
+        $payloadZipEntries += @{ EntryName = $name; SourcePath = $destPath }
+        $portableZipEntries += @{ EntryName = $name; SourcePath = $destPath }
+    }
 
-# 3. Compile single-file Windows installer OKOSetup.exe with embedded Payload.zip & manifest.json
-$setupProj = Join-Path $RepoRoot 'src\OKO.Setup\OKO.Setup.csproj'
-Write-Host "Building single-file Windows installer OKOSetup.exe ($Configuration)..."
-& $msbuild @buildPrefix $setupProj /t:Rebuild /p:Configuration=$Configuration /p:OkoVersion=$Version /p:OkoBuildDate=$BuildDate /nologo /v:minimal
-if ($LASTEXITCODE -ne 0) {
-    throw "MSBuild failed for OKO.Setup with exit code $LASTEXITCODE."
-}
+    $portableFileEntries = @()
+    foreach ($shim in $nativeShims) {
+        $srcPath = if ($useSignedDlls) { Join-Path $resolvedSignedDir $shim.SignedRel } else { Join-Path $RepoRoot $shim.BuildRel }
+        if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+            throw "Required native COM shim DLL not found: $srcPath"
+        }
+        $destPath = Join-Path $portableStageDir ($shim.Entry.Replace('/', '\'))
+        Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+        $hash = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $len = (Get-Item -LiteralPath $destPath).Length
+        $portableFileEntries += [ordered]@{
+            FileName  = $shim.Entry
+            SizeBytes = $len
+            Sha256    = $hash
+        }
+        $portableZipEntries += @{ EntryName = $shim.Entry; SourcePath = $destPath }
+    }
 
-$setupOut = Join-Path $RepoRoot "src\OKO.Setup\bin\$Configuration\OKOSetup.exe"
-$distSetup = Join-Path $distDir 'OKOSetup.exe'
-Copy-Item -LiteralPath $setupOut -Destination $distSetup -Force
+    # Include concise zero-.exe install instructions inside the portable ZIP
+    $readmePortablePath = Join-Path $portableStageDir 'README-PORTABLE.txt'
+    $readmePortableLines = @(
+        "OKO $Version - Portable & Zero-.exe COM Add-in Package",
+        "======================================================",
+        "",
+        "Option A: Install without running any .exe (via Office COM Add-ins)",
+        "1. Right-click the downloaded ZIP -> Properties -> tick Unblock -> OK.",
+        "2. Extract all files into a permanent local folder (e.g. %LOCALAPPDATA%\OKO\portable).",
+        "   Keep all DLLs together in that folder - do not delete or move it after adding.",
+        "3. Open Excel, Word, PowerPoint, or Classic Outlook (64-bit Office is default):",
+        "   File -> Options -> Add-ins -> Manage: COM Add-ins -> Go... -> Add...",
+        "   Select the matching shim DLL for that app:",
+        "     - Excel:      OKO.Excel.x64.dll",
+        "     - Word:       OKO.Word.x64.dll",
+        "     - PowerPoint: OKO.PowerPoint.x64.dll",
+        "     - Outlook:    OKO.Outlook.x64.dll",
+        "   (If you use 32-bit Office, pick the matching DLL from the x86\ subfolder instead.)",
+        "4. Click OK. The OKO tab appears immediately.",
+        "",
+        "Customising Brand Profile, Time Zone, or OKO XL inside Office",
+        "- Brand Profile & Time Zone: click Settings (or Advanced -> OKO Settings... in Excel)",
+        "  on the OKO tab. Changes apply immediately.",
+        "- OKO XL audit tab (Excel): OKO tab -> Tools -> Advanced -> Show OKO XL tab.",
+        "",
+        "To remove: File -> Options -> Add-ins -> Manage: COM Add-ins -> Go... -> select OKO -> Remove."
+    )
+    [System.IO.File]::WriteAllLines($readmePortablePath, $readmePortableLines, (New-Object System.Text.UTF8Encoding($false)))
+    $portableFileEntries += [ordered]@{
+        FileName  = 'README-PORTABLE.txt'
+        SizeBytes = (Get-Item -LiteralPath $readmePortablePath).Length
+        Sha256    = (Get-FileHash -LiteralPath $readmePortablePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $portableZipEntries += @{ EntryName = 'README-PORTABLE.txt'; SourcePath = $readmePortablePath }
+
+    # Optionally export all 14 signable DLLs (6 managed + 4 x64 shims + 4 x86 shims) for Stage 1 CI signing
+    if (-not [string]::IsNullOrWhiteSpace($StageUnsignedDllsDir)) {
+        $resolvedStageOut = [IO.Path]::GetFullPath($StageUnsignedDllsDir)
+        if (Test-Path -LiteralPath $resolvedStageOut) { Remove-Item -LiteralPath $resolvedStageOut -Recurse -Force }
+        New-Item -ItemType Directory -Path $resolvedStageOut, (Join-Path $resolvedStageOut 'x86') -Force | Out-Null
+        foreach ($dll in $managedDlls) {
+            Copy-Item -LiteralPath (Join-Path $stageDir $dll.Name) -Destination (Join-Path $resolvedStageOut $dll.Name) -Force
+        }
+        foreach ($shim in $nativeShims) {
+            $srcStaged = Join-Path $portableStageDir ($shim.Entry.Replace('/', '\'))
+            $dstStaged = Join-Path $resolvedStageOut $shim.SignedRel
+            Copy-Item -LiteralPath $srcStaged -Destination $dstStaged -Force
+        }
+        Write-Host "Staged 14 unsigned DLLs for code signing at: $resolvedStageOut"
+    }
+
+    function Get-AsmFullName([string]$dllName) {
+        return [System.Reflection.AssemblyName]::GetAssemblyName((Join-Path $stageDir $dllName)).FullName
+    }
+
+    $manifest = [ordered]@{
+        ProductName    = 'OKO'
+        Version        = $Version
+        BuildDate      = $BuildDate
+        RuntimeVersion = 'v4.0.30319'
+        Files          = $fileEntries
+        PortableFiles  = $portableFileEntries
+        AddIns         = @(
+            [ordered]@{
+                HostKey      = 'Excel'
+                OfficeSubKey = 'Software\Microsoft\Office\Excel\Addins\OKO.ExcelAddIn'
+                ProgId       = 'OKO.ExcelAddIn'
+                Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000100000001}'
+                ClassName    = 'OKO.Excel.ExcelAddIn'
+                AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
+                DllFileName  = 'OKO.Excel.dll'
+                FriendlyName = 'OKO for Excel'
+                Description  = 'Formatting, model styles, finance formats, OKO XL audit/visualisation, and Lambda library tools for desktop Excel.'
+                ComControls  = @(
+                    [ordered]@{
+                        ProgId       = 'OKO.ExcelTaskPaneHost'
+                        Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000100000011}'
+                        ClassName    = 'OKO.Excel.Audit.OkoXlSidePaneHost'
+                        AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
+                        DllFileName  = 'OKO.Excel.dll'
+                    }
+                )
+            },
+            [ordered]@{
+                HostKey      = 'Word'
+                OfficeSubKey = 'Software\Microsoft\Office\Word\Addins\OKO.WordAddIn'
+                ProgId       = 'OKO.WordAddIn'
+                Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000200000002}'
+                ClassName    = 'OKO.Word.WordAddIn'
+                AssemblyName = (Get-AsmFullName 'OKO.Word.dll')
+                DllFileName  = 'OKO.Word.dll'
+                FriendlyName = 'OKO for Word'
+                Description  = 'Application-level formatting, bullet geometry, and table cleanup add-in for desktop Word.'
+            },
+            [ordered]@{
+                HostKey      = 'PowerPoint'
+                OfficeSubKey = 'Software\Microsoft\Office\PowerPoint\Addins\OKO.PowerPointAddIn'
+                ProgId       = 'OKO.PowerPointAddIn'
+                Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000300000003}'
+                ClassName    = 'OKO.PowerPoint.PowerPointAddIn'
+                AssemblyName = (Get-AsmFullName 'OKO.PowerPoint.dll')
+                DllFileName  = 'OKO.PowerPoint.dll'
+                FriendlyName = 'OKO for PowerPoint'
+                Description  = 'Margins, bullets, alignment, and table cleanup add-in for desktop PowerPoint.'
+            },
+            [ordered]@{
+                HostKey      = 'Outlook'
+                OfficeSubKey = 'Software\Microsoft\Office\Outlook\Addins\OKO.OutlookAddIn'
+                ProgId       = 'OKO.OutlookAddIn'
+                Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000400000004}'
+                ClassName    = 'OKO.Outlook.OutlookAddIn'
+                AssemblyName = (Get-AsmFullName 'OKO.Outlook.dll')
+                DllFileName  = 'OKO.Outlook.dll'
+                FriendlyName = 'OKO for Classic Outlook'
+                Description  = 'Draft formatting, table styling, export, approval draft, and time copy tools for classic Outlook.'
+            }
+        )
+    }
+
+    $manifestJson = $manifest | ConvertTo-Json -Depth 6
+    $manifestPath = Join-Path $setupPayloadDir 'manifest.json'
+    [System.IO.File]::WriteAllText($manifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+    $distManifestPath = Join-Path $distDir 'manifest.json'
+    Copy-Item -LiteralPath $manifestPath -Destination $distManifestPath -Force
+
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $payloadZip = Join-Path $setupPayloadDir 'Payload.zip'
+    Write-ZipFromEntries -ZipPath $payloadZip -Entries $payloadZipEntries
+
+    Get-ChildItem -LiteralPath $distDir -Filter 'OKO-*-portable.zip' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+    $portableZip = Join-Path $distDir "OKO-$Version-portable.zip"
+    $portableZipEntries += @{ EntryName = 'manifest.json'; SourcePath = $distManifestPath }
+    Write-ZipFromEntries -ZipPath $portableZip -Entries $portableZipEntries
+
+    # 3. Compile single-file Windows installer OKOSetup.exe with embedded Payload.zip & manifest.json
+    $setupProj = Join-Path $RepoRoot 'src\OKO.Setup\OKO.Setup.csproj'
+    Write-Host "Building single-file Windows installer OKOSetup.exe ($Configuration)..."
+    & $msbuild @buildPrefix $setupProj /t:Rebuild /p:Configuration=$Configuration /p:OkoVersion=$Version /p:OkoBuildDate=$BuildDate /nologo /v:minimal
+    if ($LASTEXITCODE -ne 0) {
+        throw "MSBuild failed for OKO.Setup with exit code $LASTEXITCODE."
+    }
+
+    $setupOut = Join-Path $RepoRoot "src\OKO.Setup\bin\$Configuration\OKOSetup.exe"
+    $distSetup = Join-Path $distDir 'OKOSetup.exe'
+    Copy-Item -LiteralPath $setupOut -Destination $distSetup -Force
 } finally {
-    # Always clean transient staging directory and embedded build artifacts from src/ even on failure
-    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
-    if (Test-Path -LiteralPath $setupPayloadDir) { Remove-Item -LiteralPath $setupPayloadDir -Recurse -Force }
+    # Always clean transient staging directories and embedded build artifacts from src/ even on failure
+    foreach ($dir in @($stageDir, $portableStageDir, $setupPayloadDir)) {
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    }
 }
 
 Write-Host ""

@@ -25,8 +25,8 @@ namespace OKO.Outlook
     {
         private readonly dynamic _app;
         private readonly SettingsStore _settingsStore;
-        private readonly OkoSettings _settings;
-        private readonly ProfileConfig _profile;
+        private OkoSettings _settings;
+        private ProfileConfig _profile;
         private readonly TablePresetStore _tablePresets;
         private readonly List<IRibbonUI> _ribbons = new List<IRibbonUI>();
         private readonly OutlookDraftFormatter _draftFormatter;
@@ -950,11 +950,32 @@ namespace OKO.Outlook
                 case "UtcFixed":
                     CopyText(TimeService.FormatUtcTimestamp(TimeService.NowUtc));
                     break;
+                case "OkoSettings":
+                    ShowOkoSettings();
+                    break;
                 case "BuildInfo":
                     UiPrompts.ShowInfo("OKO - Build Info",
                         BuildMetadata.FormatBuildInfoText("Classic Microsoft Outlook (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019 (Classic Outlook)"));
                     break;
             }
+        }
+
+        public void ShowOkoSettings()
+        {
+            OkoSettingsDialogResult res = OkoSettingsDialog.Show(_settingsStore, _profile, _settings);
+            if (res != null && res.Changed)
+            {
+                _settings = res.Settings ?? _settingsStore.Load();
+                _profile = res.ActiveProfile ?? _settingsStore.LoadActiveProfile(_settings);
+                InvalidateAllRibbons();
+            }
+        }
+
+        public void ReloadProfileAndSettings()
+        {
+            _settings = _settingsStore.Load();
+            _profile = _settingsStore.LoadActiveProfile(_settings);
+            InvalidateAllRibbons();
         }
 
         private static void CopyText(string text)
@@ -1030,6 +1051,7 @@ namespace OKO.Outlook
                             return _exportCommands.LoadExternalOrDefaultPrompt(kind);
                         }
                     case "Time": ExecuteTimeOrAboutAction(arg); return "OK";
+                    case "ReloadSettings": ReloadProfileAndSettings(); return "OK";
                     default: return "UNKNOWN:" + commandId;
                 }
             }

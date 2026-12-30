@@ -16,12 +16,14 @@ All requirements, behavioural boundaries, security/Outbox guards, and acceptance
 
 OKO ships with **zero third-party open-source runtime packages or NuGet dependencies**.
 
-All six shipping assemblies (`OKO.Core.dll`, `OKO.ComInterop.dll`, `OKO.Excel.dll`, `OKO.Word.dll`, `OKO.PowerPoint.dll`, `OKO.Outlook.dll`) and the single-file installer (`OKOSetup.exe`) compile strictly against standard **Microsoft .NET Framework 4.8** Base Class Library assemblies included with Windows 10 and Windows 11:
+All six managed assemblies (`OKO.Core.dll`, `OKO.ComInterop.dll`, `OKO.Excel.dll`, `OKO.Word.dll`, `OKO.PowerPoint.dll`, `OKO.Outlook.dll`) and the single-file installer (`OKOSetup.exe`) compile strictly against standard **Microsoft .NET Framework 4.8** Base Class Library assemblies included with Windows 10 and Windows 11:
 
 - `Microsoft.CSharp`
 - `System`, `System.Core`, `System.Drawing`, `System.IO.Compression`, `System.IO.Compression.FileSystem`, `System.Runtime.Serialization`, `System.Web.Extensions`, `System.Windows.Forms`, `System.Xml`, `System.Xml.Linq`
 
-GitHub Actions automation (`.github/workflows/build-and-release.yml`) uses official GitHub-maintained actions (`actions/checkout`, `actions/upload-artifact`) and the GitHub CLI (`gh`) on `windows-latest`.
+The eight optional native COM shims (`src/OKO.ComShim`, `OKO.<App>.x64.dll` and `x86/OKO.<App>.x86.dll`) compile with static MSVC CRT (`/MT`, zero VC++ redistributable) strictly against standard Windows SDK COM/Win32 libraries (`advapi32`, `ole32`, `oleaut32`, `shlwapi`).
+
+GitHub Actions automation (`.github/workflows/build-and-release.yml`) uses official GitHub-maintained actions (`actions/checkout`, `actions/upload-artifact`), the GitHub CLI (`gh`), and optional open-source code signing via `signpath/github-action-submit-signing-request` ([SignPath.io](https://signpath.io/) / [SignPath Foundation](https://signpath.org/) — see [SECURITY.md](SECURITY.md)) on `windows-latest`.
 
 ## 3. Open-Source Projects, Academic Research & Community Educators
 
@@ -54,7 +56,7 @@ Rather than copying third-party source code or bundling Primary Interop Assembli
 
 | Area | Public Specification / Standard Credited | Where Used |
 |---|---|---|
-| Office Add-in Extensibility & RibbonX | Microsoft Office `IDTExtensibility2`, `IRibbonExtensibility`, `IRibbonUI`, `IRibbonControl`, `ICustomTaskPaneConsumer` / `ICTPFactory`, and Office `2009/07/customui` RibbonX XML schema | `src/OKO.ComInterop/OfficeComInterfaces.cs`, `src/OKO.*/Ribbon/*.xml`, `src/OKO.Excel/Audit/OkoXlSidePaneHost.cs` |
+| Office Add-in Extensibility, Native CLR Hosting & RibbonX | Microsoft Office `IDTExtensibility2`, `IRibbonExtensibility`, `IRibbonUI`, `IRibbonControl`, `ICustomTaskPaneConsumer` / `ICTPFactory`, Office `2009/07/customui` RibbonX XML schema, and Windows `.NET Framework 4` Unmanaged Hosting API (`CLRCreateInstance`, `ICLRMetaHost`, `ICLRRuntimeInfo`, `ICorRuntimeHost`, `RegisterTypeLibForUser`) | `src/OKO.ComInterop/OfficeComInterfaces.cs`, `src/OKO.ComShim/OkoComShim.cpp`, `src/OKO.*/Ribbon/*.xml`, `src/OKO.Excel/Audit/OkoXlSidePaneHost.cs` |
 | Office COM Connection Points | Microsoft Excel `AppEvents`, Word / Classic Outlook `WordEditor` `ApplicationEvents4` (`WindowSelectionChange`), PowerPoint `EApplication` (`WindowSelectionChange`), and Classic Outlook `ExplorersEvents` / `ExplorerEvents_10` DispIDs and `IConnectionPointContainer` / `IConnectionPoint` | `src/OKO.ComInterop/ComEventSink.cs`, `src/OKO.ComInterop/WordSelectionEventsSink.cs`, `src/OKO.Excel/ExcelAppEventsSink.cs`, `src/OKO.PowerPoint/PowerPointAppEventsSink.cs`, `src/OKO.Outlook/OutlookExplorerEventsSink.cs` |
 | MAPI Message Timestamps & Detached Item Snapshots | Microsoft Open Specifications `[MS-OXPROPS]` (`PR_CLIENT_SUBMIT_TIME` `0x00390040`, `PR_MESSAGE_DELIVERY_TIME` `0x0E060040`) and Classic Outlook Object Model `.oft` (`CreateItemFromTemplate`), `.msg` (`OpenSharedItem`), and `Forward()` inline-CID preservation | `src/OKO.Outlook/OutlookCopyDetailsCommands.cs`, `src/OKO.Outlook/OutlookExportAndApprovalCommands.cs` |
 | Office Open XML (OOXML) | ECMA-376 / ISO/IEC 29500 `WordprocessingML` Flat OPC table sniffing, `SpreadsheetML` package parsing (`workbook.xml`, `sharedStrings.xml`, worksheet shared formulas `<f t="shared"/>`, defined names, external links, and `vbaProject.bin` SHA-256 hashing), `DrawingML` `<a:clrScheme>` theme colours, and Excel `_xlfn.` / `_xlpm.` future-function formula prefixes | `src/OKO.Core/WordOpenXmlTableSniffer.cs`, `src/OKO.Core/Excel/Audit/OpenXmlWorkbookReader.cs`, `src/OKO.Core/Excel/WorkbookThemeColors.cs`, `src/OKO.Core/Excel/DefinedNameCatalog.cs` |

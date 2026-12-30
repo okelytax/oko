@@ -35,6 +35,7 @@
     <Compile Include="Dialogs\WindowsFolderPicker.cs" />
     <Compile Include="Dialogs\UiPrompts.cs" />
     <Compile Include="Dialogs\TablePresetDialogs.cs" />
+    <Compile Include="Dialogs\OkoSettingsDialog.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

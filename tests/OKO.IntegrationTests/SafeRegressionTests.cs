@@ -95,6 +95,8 @@ namespace OKO.IntegrationTests
                 Check(ctx, "Outlook", "Clear Taskbar Badge runs statelessly on demand with zero background hooks, tray icons, settings changes, or mailbox access", OutlookClearTaskbarBadgeIsStatelessAndNeverTouchesMailbox);
                 Check(ctx, "Outlook", "Prompt MSG writer enforces UTF-8, flushes detached copy before SaveAs, verifies read-back, and deletes corrupt exports", PromptMsgWriterSyncsUtf8SavesDetachedCopyAndVerifiesReadBack);
                 Check(ctx, "Outlook", "Session export folder uses Windows IFileOpenDialog folder picker, opens at current folder, preserves cancel, and supports Reset to Downloads", OutlookSaveFolderUsesModernWindowsFolderPickerAndPreservesCancelAndReset);
+                Check(ctx, "AllHosts", "In-Ribbon OKO Settings controls, live Brand Profile import/reset, and Time Zone reload invalidate Ribbons across all 4 Office apps", OkoSettingsRibbonControlsAndLiveReloadWorkAcrossAllFourHosts);
+                Check(ctx, "Portable", "Portable ZIP ships hardened x64/x86 native COM shims with embedded TypeLibs, exact PE exports, and live in-process COM activation", () => PortableZipContainsValidNativeComShimsWithTypeLibsAndLiveComActivation(setup));
                 UiPrompts.ClearLastNotification();
                 if (directOffice)
                 {
@@ -132,6 +134,7 @@ namespace OKO.IntegrationTests
             return type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance).Invoke(target is Type ? null : target, args);
         }
         private static void Require(bool value) { if (!value) throw new InvalidOperationException("Regression assertion failed."); }
+        private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message ?? "Regression assertion failed."); }
         private static void Check(IntegrationContext ctx, string host, string name, Action action)
         {
             try { UiPrompts.ClearLastNotification(); action(); ctx.Pass(host, name); }
@@ -4455,6 +4458,295 @@ namespace OKO.IntegrationTests
                 {
                     AssertNoOverlapsRecursive(kid, context, checkParentClipping);
                 }
+            }
+        }
+
+        private static void OkoSettingsRibbonControlsAndLiveReloadWorkAcrossAllFourHosts()
+        {
+            XNamespace ns = "http://schemas.microsoft.com/office/2009/07/customui";
+
+            // 1. Validate Ribbon XML controls for OKO Settings in all 4 hosts
+            var excelDoc = XDocument.Parse((string)Call(Create("Excel", "ExcelAddIn"), "GetRibbonXml"));
+            var excelBtn = excelDoc.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnOkoSettings");
+            Require((string)excelBtn.Attribute("tag") == "OkoSettings" && (string)excelBtn.Attribute("onAction") == "OnToolAction");
+
+            var wordDoc = XDocument.Parse((string)Call(Create("Word", "WordAddIn"), "GetRibbonXml"));
+            var wordBtn = wordDoc.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnWordSettings");
+            Require((string)wordBtn.Attribute("tag") == "OkoSettings" && (string)wordBtn.Attribute("onAction") == "OnToolAction");
+
+            var pptDoc = XDocument.Parse((string)Call(Create("PowerPoint", "PowerPointAddIn"), "GetRibbonXml"));
+            var pptBtn = pptDoc.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnPptSettings");
+            Require((string)pptBtn.Attribute("tag") == "OkoSettings" && (string)pptBtn.Attribute("onAction") == "OnToolAction");
+
+            var olAddIn = Create("Outlook", "OutlookAddIn");
+            string olExpXml = (string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Explorer");
+            IntegrationContext.ValidateRibbonXml(olExpXml);
+            var olDoc = XDocument.Parse(olExpXml);
+            var olBtn = olDoc.Descendants(ns + "button").Single(b => (string)b.Attribute("id") == "btnExpSettings");
+            Require((string)olBtn.Attribute("tag") == "OkoSettings" && (string)olBtn.Attribute("onAction") == "OnTimeAction");
+
+            // 2. Verify live profile import + time zone reload + Ribbon invalidation across all 4 controllers
+            string tempRoot = Path.Combine(Path.GetTempPath(), "OKO_LiveSettings_" + Guid.NewGuid().ToString("N"));
+            string dataDir = Path.Combine(tempRoot, "data");
+            Directory.CreateDirectory(dataDir);
+            string prevDataDir = Environment.GetEnvironmentVariable("OKO_DATA_DIR");
+            try
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", dataDir);
+                var store = new SettingsStore(dataDir);
+
+                object xlCtrl = Create("Excel", "ExcelController", new object[] { null });
+                object wdCtrl = Create("Word", "WordController", new object[] { null });
+                object pptCtrl = Create("PowerPoint", "PowerPointController", new object[] { null });
+                object olCtrl = Create("Outlook", "OutlookController", new object[] { null });
+
+                var xlSpy = new RibbonSpy(); Call(xlCtrl, "OnRibbonLoad", xlSpy);
+                var wdSpy = new RibbonSpy(); Call(wdCtrl, "OnRibbonLoad", wdSpy);
+                var pptSpy = new RibbonSpy(); Call(pptCtrl, "OnRibbonLoad", pptSpy);
+                var olSpy = new RibbonSpy(); Call(olCtrl, "OnRibbonLoad", olSpy);
+
+                Require(!(bool)xlCtrl.GetType().GetProperty("HasBrandProfile").GetValue(xlCtrl));
+                Require(!(bool)wdCtrl.GetType().GetProperty("HasBrandProfile").GetValue(wdCtrl));
+                Require(!(bool)pptCtrl.GetType().GetProperty("HasBrandProfile").GetValue(pptCtrl));
+                Require(!(bool)olCtrl.GetType().GetProperty("HasBrandProfile").GetValue(olCtrl));
+
+                string profPath = Path.Combine(tempRoot, "live-team.json");
+                File.WriteAllText(profPath, @"{ ""label"": ""Ribbon Live Team"", ""palette"": { ""primary"": ""#123456"", ""accent"": ""#234567"" } }");
+                Require(store.ImportProfileFile(profPath).Success);
+                Require(store.SaveTimeZonePreference("GMT Standard Time", "London").TimeZoneLabel == "London");
+
+                Call(xlCtrl, "ReloadProfileAndSettings");
+                Call(wdCtrl, "ReloadProfileAndSettings");
+                Call(pptCtrl, "ReloadProfileAndSettings");
+                Call(olCtrl, "ReloadProfileAndSettings");
+
+                Require((bool)xlCtrl.GetType().GetProperty("HasBrandProfile").GetValue(xlCtrl));
+                Require((string)Call(xlCtrl, "GetProfileGroupLabel") == "Ribbon Live Team");
+                Require((string)Call(xlCtrl, "GetCopyTimeLabel") == "Time (London)");
+                Require(xlSpy.FullInvalidations == 1);
+
+                Require((bool)wdCtrl.GetType().GetProperty("HasBrandProfile").GetValue(wdCtrl));
+                Require((string)Call(wdCtrl, "GetProfileGroupLabel") == "Ribbon Live Team");
+                Require((string)Call(wdCtrl, "GetTimeButtonLabel") == "Time (London)");
+                Require(wdSpy.FullInvalidations == 1);
+
+                Require((bool)pptCtrl.GetType().GetProperty("HasBrandProfile").GetValue(pptCtrl));
+                Require((string)Call(pptCtrl, "GetProfileGroupLabel") == "Ribbon Live Team");
+                Require((string)Call(pptCtrl, "GetTimeButtonLabel") == "Time (London)");
+                Require(pptSpy.FullInvalidations == 1);
+
+                Require((bool)olCtrl.GetType().GetProperty("HasBrandProfile").GetValue(olCtrl));
+                Require((string)Call(olCtrl, "GetProfileGroupLabel") == "Ribbon Live Team");
+                Require((string)Call(olCtrl, "GetTimeButtonLabel") == "Time (London)");
+                Require(olSpy.FullInvalidations == 1);
+
+                // Reset back to neutral + system time zone and confirm live reload again
+                Require(store.ResetProfileToNeutral().Success);
+                Require(store.SaveTimeZonePreference("SYSTEM", string.Empty).TimeZoneId == string.Empty);
+
+                Call(xlCtrl, "ReloadProfileAndSettings");
+                Call(wdCtrl, "ReloadProfileAndSettings");
+                Call(pptCtrl, "ReloadProfileAndSettings");
+                Call(olCtrl, "ReloadProfileAndSettings");
+
+                Require(!(bool)xlCtrl.GetType().GetProperty("HasBrandProfile").GetValue(xlCtrl) && xlSpy.FullInvalidations == 2);
+                Require(!(bool)wdCtrl.GetType().GetProperty("HasBrandProfile").GetValue(wdCtrl) && wdSpy.FullInvalidations == 2);
+                Require(!(bool)pptCtrl.GetType().GetProperty("HasBrandProfile").GetValue(pptCtrl) && pptSpy.FullInvalidations == 2);
+                Require(!(bool)olCtrl.GetType().GetProperty("HasBrandProfile").GetValue(olCtrl) && olSpy.FullInvalidations == 2);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevDataDir);
+                try { Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+
+        [ComImport]
+        [Guid("00000001-0000-0000-C000-000000000046")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface INativeComClassFactory
+        {
+            [PreserveSig]
+            int CreateInstance(IntPtr pUnkOuter, ref Guid riid, out IntPtr ppvObject);
+            [PreserveSig]
+            int LockServer([MarshalAs(UnmanagedType.Bool)] bool fLock);
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int DllGetClassObjectDelegate(ref Guid rclsid, ref Guid riid, out IntPtr ppv);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        private delegate int DllCanUnloadNowDelegate();
+
+        [DllImport("oleaut32.dll", CharSet = CharSet.Unicode)]
+        private static extern int LoadTypeLibEx(string szFile, int regkind, out IntPtr pptlib);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryW(string lpLibFileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string lpProcName);
+
+        private static void PortableZipContainsValidNativeComShimsWithTypeLibsAndLiveComActivation(string setupExePath)
+        {
+            string distDir = Path.GetDirectoryName(Path.GetFullPath(setupExePath));
+            string[] portableZips = Directory.GetFiles(distDir, "OKO-*-portable.zip");
+            Require(portableZips.Length == 1);
+
+            string unpackDir = Path.Combine(Path.GetTempPath(), "OKO_ShimTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(unpackDir);
+            try
+            {
+                var expectedShims = new[]
+                {
+                    Tuple.Create("OKO.Excel.x64.dll", (ushort)0x8664, new Guid("E220D4B2-8C3E-4D9F-8B22-000100000001")),
+                    Tuple.Create("OKO.Word.x64.dll", (ushort)0x8664, new Guid("E220D4B2-8C3E-4D9F-8B22-000200000002")),
+                    Tuple.Create("OKO.PowerPoint.x64.dll", (ushort)0x8664, new Guid("E220D4B2-8C3E-4D9F-8B22-000300000003")),
+                    Tuple.Create("OKO.Outlook.x64.dll", (ushort)0x8664, new Guid("E220D4B2-8C3E-4D9F-8B22-000400000004")),
+                    Tuple.Create("x86/OKO.Excel.x86.dll", (ushort)0x014C, new Guid("E220D4B2-8C3E-4D9F-8B22-000100000001")),
+                    Tuple.Create("x86/OKO.Word.x86.dll", (ushort)0x014C, new Guid("E220D4B2-8C3E-4D9F-8B22-000200000002")),
+                    Tuple.Create("x86/OKO.PowerPoint.x86.dll", (ushort)0x014C, new Guid("E220D4B2-8C3E-4D9F-8B22-000300000003")),
+                    Tuple.Create("x86/OKO.Outlook.x86.dll", (ushort)0x014C, new Guid("E220D4B2-8C3E-4D9F-8B22-000400000004"))
+                };
+
+                using (var zfs = File.OpenRead(portableZips[0]))
+                using (var zip = new ZipArchive(zfs, ZipArchiveMode.Read))
+                {
+                    Require(zip.GetEntry("README-PORTABLE.txt") != null);
+                    foreach (var entry in zip.Entries)
+                    {
+                        if (entry.FullName.EndsWith("/", StringComparison.Ordinal)) continue;
+                        Require(!entry.FullName.Contains("\\") && !entry.FullName.Contains(".."));
+                        string dst = Path.Combine(unpackDir, entry.FullName.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                        using (var inp = entry.Open())
+                        using (var outp = File.Create(dst))
+                        {
+                            inp.CopyTo(outp);
+                        }
+                    }
+
+                    foreach (var spec in expectedShims)
+                    {
+                        var entry = zip.GetEntry(spec.Item1);
+                        Require(entry != null);
+                        byte[] bytes;
+                        using (var ms = new MemoryStream())
+                        using (var s = entry.Open())
+                        {
+                            s.CopyTo(ms);
+                            bytes = ms.ToArray();
+                        }
+                        VerifyPeShimHeadersAndExports(bytes, spec.Item2);
+                    }
+                }
+
+                // Live in-process TypeLib + COM activation for all 4 shims matching current process bitness
+                ushort currentArch = IntPtr.Size == 8 ? (ushort)0x8664 : (ushort)0x014C;
+                Guid iidClassFactory = new Guid("00000001-0000-0000-C000-000000000046");
+                Guid iidExt = new Guid("B65AD801-ABAF-11D0-BB8B-00A0C90F2744");
+                foreach (var spec in expectedShims.Where(s => s.Item2 == currentArch))
+                {
+                    string dllPath = Path.Combine(unpackDir, spec.Item1.Replace('/', Path.DirectorySeparatorChar));
+                    int hrTlb = LoadTypeLibEx(dllPath, 2 /* REGKIND_NONE */, out IntPtr pTlb);
+                    Require(hrTlb == 0 && pTlb != IntPtr.Zero);
+                    Marshal.Release(pTlb);
+
+                    IntPtr hMod = LoadLibraryW(dllPath);
+                    Require(hMod != IntPtr.Zero, "LoadLibraryW failed for " + spec.Item1);
+                    IntPtr pGetObj = GetProcAddress(hMod, "DllGetClassObject");
+                    IntPtr pCanUnload = GetProcAddress(hMod, "DllCanUnloadNow");
+                    Require(pGetObj != IntPtr.Zero && pCanUnload != IntPtr.Zero, "Missing exports in " + spec.Item1);
+
+                    var getClassObj = (DllGetClassObjectDelegate)Marshal.GetDelegateForFunctionPointer(pGetObj, typeof(DllGetClassObjectDelegate));
+                    var canUnload = (DllCanUnloadNowDelegate)Marshal.GetDelegateForFunctionPointer(pCanUnload, typeof(DllCanUnloadNowDelegate));
+                    Require(canUnload() == 0, "Fresh shim should report S_OK from DllCanUnloadNow before activation: " + spec.Item1);
+
+                    Guid clsid = spec.Item3;
+                    int hrFactory = getClassObj(ref clsid, ref iidClassFactory, out IntPtr pFactory);
+                    Require(hrFactory == 0 && pFactory != IntPtr.Zero, $"DllGetClassObject failed for {spec.Item1}: hr=0x{hrFactory:X8}");
+                    Require(canUnload() == 1, "Active factory must hold module lock (S_FALSE): " + spec.Item1);
+
+                    var factory = (INativeComClassFactory)Marshal.GetObjectForIUnknown(pFactory);
+                    Marshal.Release(pFactory);
+                    try
+                    {
+                        int hrCreate = factory.CreateInstance(IntPtr.Zero, ref iidExt, out IntPtr pExt);
+                        Require(hrCreate == 0 && pExt != IntPtr.Zero, $"CreateInstance(IDTExtensibility2) failed for {spec.Item1}: hr=0x{hrCreate:X8}");
+                        Marshal.Release(pExt);
+                    }
+                    finally
+                    {
+                        Marshal.FinalReleaseComObject(factory);
+                    }
+                    // After CLR activation, shim intentionally returns S_FALSE to protect pinned CLR host lifetime until process exit
+                    Require(canUnload() == 1, "Shim must stay pinned (S_FALSE) after CLR activation: " + spec.Item1);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(unpackDir, true); } catch { }
+            }
+        }
+
+        private static void VerifyPeShimHeadersAndExports(byte[] pe, ushort expectedMachine)
+        {
+            Require(pe.Length > 512 && pe[0] == (byte)'M' && pe[1] == (byte)'Z');
+            int peOff = BitConverter.ToInt32(pe, 0x3C);
+            Require(peOff > 0 && peOff + 24 < pe.Length);
+            Require(BitConverter.ToUInt32(pe, peOff) == 0x00004550u); // PE\0\0
+            ushort machine = BitConverter.ToUInt16(pe, peOff + 4);
+            Require(machine == expectedMachine);
+            ushort numSections = BitConverter.ToUInt16(pe, peOff + 6);
+            ushort optSize = BitConverter.ToUInt16(pe, peOff + 20);
+            int optOff = peOff + 24;
+            ushort magic = BitConverter.ToUInt16(pe, optOff);
+            bool isPe32Plus = magic == 0x020B;
+            Require(isPe32Plus == (expectedMachine == 0x8664));
+
+            ushort dllChars = BitConverter.ToUInt16(pe, optOff + 70);
+            // DYNAMIC_BASE (0x0040) | NX_COMPAT (0x0100) | GUARD_CF (0x4000)
+            Require((dllChars & 0x4140) == 0x4140);
+
+            uint exportRva = BitConverter.ToUInt32(pe, optOff + (isPe32Plus ? 112 : 96));
+            Require(exportRva > 0);
+            int secTableOff = optOff + optSize;
+
+            Func<uint, int> rvaToFileOffset = rva =>
+            {
+                for (int i = 0; i < numSections; i++)
+                {
+                    int s = secTableOff + i * 40;
+                    uint virtSize = BitConverter.ToUInt32(pe, s + 8);
+                    uint virtAddr = BitConverter.ToUInt32(pe, s + 12);
+                    uint rawSize = BitConverter.ToUInt32(pe, s + 16);
+                    uint rawPtr = BitConverter.ToUInt32(pe, s + 20);
+                    uint span = Math.Max(virtSize, rawSize);
+                    if (rva >= virtAddr && rva < virtAddr + span)
+                    {
+                        return (int)(rawPtr + (rva - virtAddr));
+                    }
+                }
+                throw new InvalidOperationException("RVA outside PE sections: 0x" + rva.ToString("X"));
+            };
+
+            int expOff = rvaToFileOffset(exportRva);
+            uint numNames = BitConverter.ToUInt32(pe, expOff + 24);
+            uint namesRva = BitConverter.ToUInt32(pe, expOff + 32);
+            int namesOff = rvaToFileOffset(namesRva);
+
+            var exports = new HashSet<string>(StringComparer.Ordinal);
+            for (uint i = 0; i < numNames; i++)
+            {
+                uint nameRva = BitConverter.ToUInt32(pe, namesOff + (int)(i * 4));
+                int nameOff = rvaToFileOffset(nameRva);
+                int end = nameOff;
+                while (end < pe.Length && pe[end] != 0) end++;
+                exports.Add(System.Text.Encoding.ASCII.GetString(pe, nameOff, end - nameOff));
+            }
+            foreach (string requiredExport in new[] { "DllCanUnloadNow", "DllGetClassObject", "DllRegisterServer", "DllUnregisterServer" })
+            {
+                Require(exports.Contains(requiredExport));
             }
         }
 

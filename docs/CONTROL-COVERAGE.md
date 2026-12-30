@@ -9,7 +9,8 @@ This guide maps every section and control I built across **Excel** (`OKO` and `O
 | Selection & invoking-window isolation | Excel, Word, PowerPoint, Classic Outlook | Unit + Integration |
 | Host Undo / `UndoRecord` grouping | Word (`UndoRecord`), PowerPoint (`StartNewUndoEntry`), Outlook (`WordEditor.Application.UndoRecord`); Excel warns + writes a workbook backup sheet before COM mutations that clear Undo | Integration |
 | Profile colours (`Text` & `Fill` toggles + 9 swatches: `Primary`, `Accent`, `Highlight`, `Dark accent`, `Light accent`, `Bright accent`, `Positive`, `Negative`, `Ink`) | Excel (`OKO` + `Home`), Word (`OKO`), PowerPoint (`OKO` + `Home`), Classic Outlook (Compose + Inline Reply); hidden until a valid external brand profile is loaded | `ProfileAndColorTests` + Integration |
-| Configurable civil time & UTC | Defaults to Windows system time zone (configurable in `OKOSetup.exe` with optional short label); `Date` & `Time (<zone>)` on all 4 hosts; `Zulu (UTC)` on Excel; `UTC` & `Zulu (UTC)` on Classic Outlook | `TimeServiceTests` + `SafeRegressionTests` |
+| Configurable civil time & UTC | Defaults to Windows system time zone (configurable via in-Ribbon **OKO Settings** or `OKOSetup.exe` with optional short label); `Date` & `Time (<zone>)` on all 4 hosts; `Zulu (UTC)` on Excel; `UTC` & `Zulu (UTC)` on Classic Outlook | `TimeServiceTests` + `ProfileAndColorTests` + `SafeRegressionTests` |
+| In-Ribbon `OKO Settings` | Brand Profile (`.json` / Schema=1 `.ini`) import/reset and civil Time Zone configuration directly inside Office with instant Ribbon refresh (no `.exe` required) | Excel (`OKO > Tools > Advanced > OKO Settings…`), Word (`Tools > Settings`), PowerPoint (`Tools > Settings`), Classic Outlook (`Explorer > Current Time & About > Settings`) | `ProfileAndColorTests` + `SafeRegressionTests` |
 | Template-free Cross-Host Table Formats (`Apply Default`, smart `Set Default` sniffer for All or per-app defaults, `Copy Format`, `Paste Format`, dynamic `Table Presets`; sniffs distinct Total Row & First Column) | Word, PowerPoint, Classic Outlook (`Mail.Compose` + `Explorer` inline reply); stored in `%LOCALAPPDATA%\OKO\table-presets.json` | `TableFormatTests` + `SafeRegressionTests` |
 | One-shot Cell Colour Painter (`Cell Fill` and `Fill + Text` toggles; sniffs effective fill/No-Fill and text colour, pastes on next click, and auto-disarms) | Excel (`OKO > Cell Paint` + `Home > More`), Word (`Table Formats`), PowerPoint (`Table Formats`), Classic Outlook (`Table Tools` + `Table & Padding`) | `CellColorPainterTests` + `SafeRegressionTests` |
 | Unicode clipboard copy & `Build info` | All hosts (`ClipboardHelper`) | Unit + Integration |
@@ -37,7 +38,7 @@ Key `Home` & style behaviours:
 | Cell Paint | One-shot `Cell Fill` and `Fill + Text` painters (`DisplayFormat` sniffing + auto-paste on next cell click) | `OKO` (`Cell Paint`) + `Home` (`More`) | `CellColorPainterTests` + `SafeRegressionTests` |
 | Profile Colours | `Text` / `Fill` toggles + 9 swatches (hidden unless brand profile loaded) | `OKO` tab + `Home` (after `Styles`) | `ProfileAndColorTests` |
 | Conditional Formats | `Flags` (5-step sign cycle: `+Green/-Red` → `+Green/-Green` → `+Red/-Red` → `+Red/-Green` → `Off`; `0`/blanks unflagged), `Colour Scale` (matching 5-step sign-anchored fills + text movement rules), `Clear All` | `OKO` tab + `Home` (`OKO Tools`) | `ExcelCoreTests` + `ExcelIntegrationTests` |
-| Tools & Right-Click | `Inspect`, `Prepare and Save`, `Zulu (UTC)`, `Gridlines`, `Breaks`, `Date`, `Time (<zone>)`, `Workbook palette`, `Copy sheet and cell reference` (single, multi-area, and grouped sheets), `Copy sheet and cell reference & link` (OneDrive/SharePoint `CopyLinkToRange` or local `file:///`), `Copy formula reference`, `Paste reference & link to comment` (Threaded Comments/replies + safe legacy-Note confirmation), `Single quotes around sheet name`, `Show OKO XL tab`, `Build info` | `OKO` (`Tools` + `Advanced`), `OKO XL` (`Ref to Comment`), all 9 native `<contextMenus>` | `ExcelCoreTests` + `ExcelAuditCoreTests` + `SafeRegressionTests` + `ExcelIntegrationTests` |
+| Tools & Right-Click | `Inspect`, `Prepare and Save`, `Zulu (UTC)`, `Gridlines`, `Breaks`, `Date`, `Time (<zone>)`, `Workbook palette`, `Copy sheet and cell reference` (single, multi-area, and grouped sheets), `Copy sheet and cell reference & link` (OneDrive/SharePoint `CopyLinkToRange` or local `file:///`), `Copy formula reference`, `Paste reference & link to comment` (Threaded Comments/replies + safe legacy-Note confirmation), `Single quotes around sheet name`, `Show OKO XL tab`, `OKO Settings…`, `Build info` | `OKO` (`Tools` + `Advanced`), `OKO XL` (`Ref to Comment`), all 9 native `<contextMenus>` | `ExcelCoreTests` + `ExcelAuditCoreTests` + `SafeRegressionTests` + `ExcelIntegrationTests` |
 | Lambda Library (29) | `Add Names` (5 constants + 24 `LAMBDA` functions with rollback), `Show Names`, `Remove Names`, `Remove "OKO"`, `Embed Names` (preview + `OKO_Embedded_Backup`) | `OKO` tab (Microsoft 365 Excel) | `ExcelCoreTests` + `ExcelIntegrationTests` |
 
 ## 2b. Excel Audit & Visualisation (`OKO XL` Tab — Opt-In)
@@ -84,7 +85,7 @@ Clicking **`Set Default`** inside a table sniffs its applied formatting (includi
 | Bullets | `Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off` (retains indents), `Profile default` (brand profile only) | Active paragraphs / text boxes | `GeometryAndAlignmentTests` + `WordIntegrationTests` |
 | Profile Colours | `Text` / `Fill` toggles + 9 swatches | Selected text, table cells, text boxes | `ProfileAndColorTests` |
 | Table Formats | `Apply Default`, `Set Default` (sniffs selected table or picks saved preset; sets All or per-host default), `Copy Format`, `Paste Format`, `Table Presets`, `Clean Table`, plus one-shot `Cell Fill` and `Fill + Text` painters | Active Word tables | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `WordIntegrationTests` |
-| Tools | `Convert` (field-protected currency conversion with preview, single `UndoRecord`), `Date`, `Time (<zone>)`, `Format Pane`, `Inspect`, `Build info` | Active Word document | `TableCleanupAndCurrencyTests` + `SafeRegressionTests` + `WordIntegrationTests` |
+| Tools | `Convert` (field-protected currency conversion with preview, single `UndoRecord`), `Date`, `Time (<zone>)`, `Format Pane`, `Inspect`, `Settings`, `Build info` | Active Word document | `TableCleanupAndCurrencyTests` + `SafeRegressionTests` + `WordIntegrationTests` |
 
 ## 4. PowerPoint (`OKO.PowerPoint`)
 
@@ -97,7 +98,7 @@ Clicking **`Set Default`** inside a table sniffs its applied formatting (includi
 | Paragraph & Alignment | `Spacing 0`, `Top Left` (T→M→B), `Centre` (M→B→T), `Top Right` (T→M→B) | Text boxes, cells, whole tables | `GeometryAndAlignmentTests` + `PowerPointIntegrationTests` |
 | Profile Colours | `Text` / `Fill` toggles + 9 swatches | `OKO` tab + `TabHome` | `ProfileAndColorTests` + `PowerPointIntegrationTests` |
 | Table Formats | `Apply Default`, `Set Default`, `Copy Format`, `Paste Format`, `Table Presets`, `Clean Table` (1..Rows × 1..Cols), plus one-shot `Cell Fill` and `Fill + Text` painters | Selected slide tables | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `PowerPointIntegrationTests` |
-| Tools | `Date`, `Time (<zone>)`, `Format Pane`, `Inspect`, `Build info` | Active slide selection | `SafeRegressionTests` + `PowerPointIntegrationTests` |
+| Tools | `Date`, `Time (<zone>)`, `Format Pane`, `Inspect`, `Settings`, `Build info` | Active slide selection | `SafeRegressionTests` + `PowerPointIntegrationTests` |
 
 ## 5. Classic Outlook (`OKO.Outlook`)
 
@@ -113,9 +114,11 @@ Clicking **`Set Default`** inside a table sniffs its applied formatting (includi
 | Prompts | `Respond`, `Review draft`, `Change draft` (detached Unicode `.msg` with untrusted-source boundary & attachments) + `Load Prompts` (`.txt`/`.md` loader with fallback to built-in defaults) | `Mail.Compose`, `Mail.Read`, `Explorer` (`Load Prompts` omitted from Explorer Home tab) | `OutlookCoreTests` + `SafeRegressionTests` |
 | Save Email | `Save Email` (single or multi-select Unicode `.msg`), `Subject` (filename-only override), `Save Folder` (session-only; defaults to Downloads; uses standard Windows `IFileOpenDialog` picker with `Reset to Downloads`) | `Mail.Compose`, `Mail.Read`, `Explorer` | `OutlookCoreTests` + `SafeRegressionTests` |
 | Copy Details | `Email time / Meeting time` (store-aware Sent vs Received; local zone + GMT), `Sender/Organiser + day`, `Sender/Organiser + time` | `Mail.Read`, `Explorer` (Mail + Calendar), `Appointment` | `OutlookCoreTests` |
-| Taskbar Badge & Time | `Clear Taskbar Badge` (stateless `ITaskbarList3::SetOverlayIcon` reset; zero background hooks or mailbox access); `Date`, `Time (<zone>)`, `UTC`, `Zulu (UTC)`, `Build info` | `Explorer` (`Clear Taskbar Badge`); all Ribbons (Time/About) | `TimeServiceTests` + `SafeRegressionTests` |
+| Taskbar Badge & Time | `Clear Taskbar Badge` (stateless `ITaskbarList3::SetOverlayIcon` reset; zero background hooks or mailbox access); `Date`, `Time (<zone>)`, `UTC`, `Zulu (UTC)`, `Settings`, `Build info` | `Explorer` (`Clear Taskbar Badge`, `Settings`); all Ribbons (Time/About) | `TimeServiceTests` + `SafeRegressionTests` |
 
-## 6. Per-User Desktop Installer (`OKOSetup.exe`)
+## 6. Per-User Desktop Installer (`OKOSetup.exe`) & Zero-`.exe` COM Shims
+
+Install via **`OKOSetup.exe`** (GUI or CLI) or directly inside Office via **File → Options → Add-ins → Manage: COM Add-ins → Go… → Add…** using the matching native COM shim (`OKO.<App>.x64.dll` or `x86\OKO.<App>.x86.dll`) from `OKO-<version>-portable.zip`.
 
 ![OKO Per-User Desktop Installer](images/oko-setup-installer.png)
 

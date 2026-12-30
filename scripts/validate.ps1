@@ -130,7 +130,7 @@ foreach ($profPath in ($profilePathsToCheck | Where-Object { $_ -and (Test-Path 
 foreach ($term in ($privateTerms | Select-Object -Unique)) { $textPatterns += @{ Name='PrivateIdentifier'; Regex=('(?i)' + [Regex]::Escape($term)) } }
 
 # 2. Audit tracked/workspace text source files (exclude .git, bin, obj, dist)
-$textExts = @('.cs', '.csproj', '.sln', '.props', '.xml', '.json', '.ps1', '.md', '.txt', '.config', '.yml', '.yaml', '.ini')
+$textExts = @('.cs', '.csproj', '.sln', '.props', '.xml', '.json', '.ps1', '.md', '.txt', '.config', '.yml', '.yaml', '.ini', '.cpp', '.h', '.idl', '.def', '.rc')
 $sourceFiles = Get-ChildItem -Path $RepoRoot -Recurse -File | Where-Object {
     $rel = $_.FullName.Substring($RepoRoot.Length + 1)
     -not ($rel -match '^(?:\.git|dist|bin|obj)\\' -or $rel -match '\\(?:bin|obj)\\') -and
@@ -431,14 +431,15 @@ if (-not $SourceOnly -and (Test-Path $distDir)) {
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         $zip = [System.IO.Compression.ZipFile]::OpenRead($portableZip.FullName)
         try {
-            $expectedFiles = @($manifest.Files | ForEach-Object { $_.FileName }) + @('manifest.json')
+            $portableExtras = if ($manifest.PSObject.Properties['PortableFiles'] -and $manifest.PortableFiles) { @($manifest.PortableFiles) } else { @() }
+            $expectedFiles = @($manifest.Files | ForEach-Object { $_.FileName }) + @($portableExtras | ForEach-Object { $_.FileName }) + @('manifest.json')
             $actualFiles = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith('/') } | ForEach-Object { $_.FullName })
             $diff = Compare-Object ($expectedFiles | Sort-Object) ($actualFiles | Sort-Object)
             if ($diff) {
                 Add-Finding $portableZip.Name 'ManifestInventoryMismatch' 'Portable ZIP file inventory differs from manifest.json.'
             }
 
-            foreach ($rec in $manifest.Files) {
+            foreach ($rec in (@($manifest.Files) + @($portableExtras))) {
                 $entry = $zip.GetEntry($rec.FileName)
                 if ($null -eq $entry) {
                     Add-Finding $portableZip.Name 'MissingPayloadFile' "Missing manifest file $($rec.FileName)"
@@ -461,7 +462,7 @@ if (-not $SourceOnly -and (Test-Path $distDir)) {
                     }
                 }
             }
-            Write-Host "[OK] Manifest SHA-256, portable ZIP inventory ($($manifest.Files.Count) payloads), and Prompt_*.txt parity verified."
+            Write-Host "[OK] Manifest SHA-256, portable ZIP inventory ($($manifest.Files.Count) core + $($portableExtras.Count) portable files), and Prompt_*.txt parity verified."
         } finally {
             $zip.Dispose()
         }

@@ -27,6 +27,14 @@ namespace OKO.Setup
         private const string DotNetCategoryGuid = "{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}";
         private const string ActiveXControlCategoryGuid = "{40FC6ED4-2438-11CF-A3DB-080036F12502}";
 
+        private static readonly Dictionary<string, string> NativeShimTypeLibIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Excel", "{E220D4B2-8C3E-4D9F-8B22-100100000001}" },
+            { "Word", "{E220D4B2-8C3E-4D9F-8B22-100200000002}" },
+            { "PowerPoint", "{E220D4B2-8C3E-4D9F-8B22-100300000003}" },
+            { "Outlook", "{E220D4B2-8C3E-4D9F-8B22-100400000004}" }
+        };
+
         public static IReadOnlyList<LegacyAddInKeySpec> LegacyAddInEntries { get; } = new[]
         {
             new LegacyAddInKeySpec
@@ -64,6 +72,9 @@ namespace OKO.Setup
             string dllPath = Path.Combine(installDir, entry.DllFileName);
             string codeBase = new Uri(dllPath).AbsoluteUri;
 
+            // Remove any prior native COM shim TypeLib or stale CLSID subkeys before writing clean mscoree registration
+            CleanupNativeShimTypeLib(entry.HostKey);
+
             // Register in both 64-bit and 32-bit HKCU registry views so AnyCPU works for both x64 and x86 Office!
             RegisterComInView(RegistryView.Registry64, entry, codeBase, runtimeVersion);
             if (Environment.Is64BitOperatingSystem)
@@ -99,6 +110,7 @@ namespace OKO.Setup
 
         public static void UnregisterAddIn(AddInRegistrationEntry entry)
         {
+            CleanupNativeShimTypeLib(entry.HostKey);
             UnregisterComInView(RegistryView.Registry64, entry.ProgId, entry.Clsid);
             if (Environment.Is64BitOperatingSystem)
             {
@@ -250,6 +262,7 @@ namespace OKO.Setup
                 }
 
                 string clsidRoot = @"Software\Classes\CLSID\" + entry.Clsid;
+                hkcu.DeleteSubKeyTree(clsidRoot, throwOnMissingSubKey: false);
                 using (RegistryKey clsidKey = hkcu.CreateSubKey(clsidRoot, writable: true))
                 {
                     clsidKey.SetValue(string.Empty, entry.ClassName, RegistryValueKind.String);
@@ -315,6 +328,22 @@ namespace OKO.Setup
                         inproc.SetValue("RuntimeVersion", runtimeVersion, RegistryValueKind.String);
                         inproc.SetValue("CodeBase", codeBase, RegistryValueKind.String);
                     }
+                }
+            }
+        }
+
+        private static void CleanupNativeShimTypeLib(string hostKey)
+        {
+            if (string.IsNullOrEmpty(hostKey) || !NativeShimTypeLibIds.TryGetValue(hostKey, out string libId)) return;
+            using (RegistryKey hkcu64 = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+            {
+                hkcu64.DeleteSubKeyTree(@"Software\Classes\TypeLib\" + libId, throwOnMissingSubKey: false);
+            }
+            if (Environment.Is64BitOperatingSystem)
+            {
+                using (RegistryKey hkcu32 = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry32))
+                {
+                    hkcu32.DeleteSubKeyTree(@"Software\Classes\TypeLib\" + libId, throwOnMissingSubKey: false);
                 }
             }
         }

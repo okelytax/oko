@@ -18,8 +18,8 @@ namespace OKO.Word
     {
         private readonly dynamic _app;
         private readonly SettingsStore _settingsStore;
-        private readonly OkoSettings _settings;
-        private readonly ProfileConfig _profile;
+        private OkoSettings _settings;
+        private ProfileConfig _profile;
         private readonly TablePresetStore _tablePresets;
         private readonly AlignmentCycleEngine _alignmentCycle = new AlignmentCycleEngine(OfficeHostKind.Word);
         private readonly WordTableAndBulletCommands _tableAndBullet;
@@ -542,6 +542,9 @@ namespace OKO.Word
                 case "Inspect":
                     _tableAndBullet.InspectSelection();
                     break;
+                case "OkoSettings":
+                    ShowOkoSettings();
+                    break;
                 case "BuildInfo":
                     UiPrompts.ShowInfo("OKO - Build Info",
                         BuildMetadata.FormatBuildInfoText("Microsoft Word (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
@@ -848,6 +851,24 @@ namespace OKO.Word
         public string GetTablePresetsMenuXml(string idPrefix) =>
             WordTableFormatBridge.BuildTablePresetsMenuXml(_tablePresets, TableHostKind.Word, "OnTablePresetAction", idPrefix);
 
+        public void ShowOkoSettings()
+        {
+            OkoSettingsDialogResult res = OkoSettingsDialog.Show(_settingsStore, _profile, _settings);
+            if (res != null && res.Changed)
+            {
+                _settings = res.Settings ?? _settingsStore.Load();
+                _profile = res.ActiveProfile ?? _settingsStore.LoadActiveProfile(_settings);
+                InvalidateRibbon();
+            }
+        }
+
+        public void ReloadProfileAndSettings()
+        {
+            _settings = _settingsStore.Load();
+            _profile = _settingsStore.LoadActiveProfile(_settings);
+            InvalidateRibbon();
+        }
+
         // ---- Automation bridge for desktop integration tests ----
 
         public string InvokeCommandForAutomation(string commandId, string arg)
@@ -867,6 +888,7 @@ namespace OKO.Word
                         return "OK";
                     case "Swatch": ApplySwatch(arg); return "OK";
                     case "Tool": ExecuteToolAction(arg); return "OK";
+                    case "ReloadSettings": ReloadProfileAndSettings(); return "OK";
                     case "TablePreset": ExecuteTablePresetAction(arg); return "OK";
                     case "GetTableMenu": return GetTablePresetsMenuXml(string.IsNullOrEmpty(arg) ? "autoWd" : arg);
                     case "PaintCellFill":

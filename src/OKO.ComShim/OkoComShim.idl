@@ -1,0 +1,118 @@
+import "oaidl.idl";
+import "ocidl.idl";
+
+// Standard Microsoft Office Add-in Extensibility interface (IDTExtensibility2)
+// Declared cleanly for embedded TypeLib metadata used by Office's COM Add-ins "Add..." picker.
+typedef enum ext_ConnectMode
+{
+    ext_cm_AfterStartup = 0,
+    ext_cm_Startup = 1,
+    ext_cm_External = 2,
+    ext_cm_CommandLine = 3,
+    ext_cm_Solution = 4,
+    ext_cm_UISetup = 5
+} ext_ConnectMode;
+
+typedef enum ext_DisconnectMode
+{
+    ext_dm_HostShutdown = 0,
+    ext_dm_UserClosed = 1,
+    ext_dm_UISetupComplete = 2,
+    ext_dm_SolutionClosed = 3
+} ext_DisconnectMode;
+
+[
+    object,
+    uuid(B65AD801-ABAF-11D0-BB8B-00A0C90F2744),
+    dual,
+    nonextensible,
+    pointer_default(unique)
+]
+interface IDTExtensibility2 : IDispatch
+{
+    [id(1)] HRESULT OnConnection([in] IDispatch* Application, [in] ext_ConnectMode ConnectMode, [in] IDispatch* AddInInst, [in] SAFEARRAY(VARIANT)* custom);
+    [id(2)] HRESULT OnDisconnection([in] ext_DisconnectMode RemoveMode, [in] SAFEARRAY(VARIANT)* custom);
+    [id(3)] HRESULT OnAddInsUpdate([in] SAFEARRAY(VARIANT)* custom);
+    [id(4)] HRESULT OnStartupComplete([in] SAFEARRAY(VARIANT)* custom);
+    [id(5)] HRESULT OnBeginShutdown([in] SAFEARRAY(VARIANT)* custom);
+};
+
+#if defined(OKO_HOST_EXCEL)
+[
+    uuid(E220D4B2-8C3E-4D9F-8B22-100100000001),
+    version(1.0),
+    helpstring("OKO for Excel COM Add-in Shim")
+]
+library OkoExcelShimLib
+{
+    importlib("stdole2.tlb");
+
+    [
+        uuid(E220D4B2-8C3E-4D9F-8B22-000100000001),
+        helpstring("OKO for Excel")
+    ]
+    coclass ExcelAddIn
+    {
+        [default] interface IDTExtensibility2;
+    };
+};
+#elif defined(OKO_HOST_WORD)
+[
+    uuid(E220D4B2-8C3E-4D9F-8B22-100200000002),
+    version(1.0),
+    helpstring("OKO for Word COM Add-in Shim")
+]
+library OkoWordShimLib
+{
+    importlib("stdole2.tlb");
+
+    [
+        uuid(E220D4B2-8C3E-4D9F-8B22-000200000002),
+        helpstring("OKO for Word")
+    ]
+    coclass WordAddIn
+    {
+        [default] interface IDTExtensibility2;
+    };
+};
+#elif defined(OKO_HOST_POWERPOINT)
+[
+    uuid(E220D4B2-8C3E-4D9F-8B22-100300000003),
+    version(1.0),
+    helpstring("OKO for PowerPoint COM Add-in Shim")
+]
+library OkoPowerPointShimLib
+{
+    importlib("stdole2.tlb");
+
+    [
+        uuid(E220D4B2-8C3E-4D9F-8B22-000300000003),
+        helpstring("OKO for PowerPoint")
+    ]
+    coclass PowerPointAddIn
+    {
+        [default] interface IDTExtensibility2;
+    };
+};
+#elif defined(OKO_HOST_OUTLOOK)
+[
+    uuid(E220D4B2-8C3E-4D9F-8B22-100400000004),
+    version(1.0),
+    helpstring("OKO for Classic Outlook COM Add-in Shim")
+]
+library OkoOutlookShimLib
+{
+    importlib("stdole2.tlb");
+
+    [
+        uuid(E220D4B2-8C3E-4D9F-8B22-000400000004),
+        helpstring("OKO for Classic Outlook")
+    ]
+    coclass OutlookAddIn
+    {
+        [default] interface IDTExtensibility2;
+    };
+};
+#else
+#error Define one of OKO_HOST_EXCEL, OKO_HOST_WORD, OKO_HOST_POWERPOINT, or OKO_HOST_OUTLOOK.
+#endif

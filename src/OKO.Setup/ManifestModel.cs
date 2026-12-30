@@ -41,6 +41,7 @@ namespace OKO.Setup
         public string BuildDate { get; set; }
         public string RuntimeVersion { get; set; } = "v4.0.30319";
         public List<PayloadFileEntry> Files { get; set; } = new List<PayloadFileEntry>();
+        public List<PayloadFileEntry> PortableFiles { get; set; } = new List<PayloadFileEntry>();
         public List<AddInRegistrationEntry> AddIns { get; set; } = new List<AddInRegistrationEntry>();
 
         public static PackageManifest Deserialize(string json)

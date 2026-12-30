@@ -19,14 +19,21 @@ permissions:
 jobs:
   build-and-validate:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      sign_enabled: ${{ steps.meta.outputs.sign_enabled }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine version and build date
+      - name: Determine version, build date, and signing mode
         id: meta
         shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
         run: |
           $ver = '2026-12-15'
           if ($env:GITHUB_REF -like 'refs/tags/v*') {
@@ -35,14 +42,23 @@ jobs:
             $ver = '${{ github.event.inputs.version }}'
           }
           $date = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd')
+          $isTag = $env:GITHUB_REF -like 'refs/tags/v*'
+          $hasSignPath = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
+          $signEnabled = if ($isTag -and $hasSignPath) { 'true' } else { 'false' }
+
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "build_date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Building OKO $ver ($date)"
+          "sign_enabled=$signEnabled" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Building OKO $ver ($date) | SignPath 2-stage signing: $signEnabled"
 
-      - name: Build Release suite and single-file installer
+      - name: Build Release suite, native COM shims, and single-file installer
         shell: pwsh
         run: |
-          .\scripts\build.ps1 -Configuration Release -Version '${{ steps.meta.outputs.version }}' -BuildDate '${{ steps.meta.outputs.build_date }}'
+          $stageArgs = @{}
+          if ('${{ steps.meta.outputs.sign_enabled }}' -eq 'true') {
+            $stageArgs['StageUnsignedDllsDir'] = (Join-Path $env:RUNNER_TEMP 'unsigned-dlls')
+          }
+          .\scripts\build.ps1 -Configuration Release -Version '${{ steps.meta.outputs.version }}' -BuildDate '${{ steps.meta.outputs.build_date }}' @stageArgs
 
       - name: Run unit tests, safe adapter/package regressions, and validator regressions
         shell: pwsh
@@ -55,7 +71,16 @@ jobs:
           .\dist\OKOSetup.exe --validate
           .\scripts\validate.ps1
 
-      - name: Generate SHA-256 checksums for release assets
+      - name: Upload unsigned DLLs for Stage 1 SignPath signing
+        if: steps.meta.outputs.sign_enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-dlls
+          path: ${{ runner.temp }}/unsigned-dlls
+          if-no-files-found: error
+
+      - name: Generate SHA-256 checksums for unsigned release assets
+        if: steps.meta.outputs.sign_enabled != 'true'
         shell: pwsh
         run: |
           $assets = @(
@@ -70,7 +95,8 @@ jobs:
           [IO.File]::WriteAllLines((Join-Path $PWD 'dist\SHA256SUMS.txt'), $lines, (New-Object Text.UTF8Encoding($false)))
           Get-Content .\dist\SHA256SUMS.txt
 
-      - name: Upload build artefacts
+      - name: Upload build artefacts (unsigned / PR / branch)
+        if: steps.meta.outputs.sign_enabled != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: OKO-${{ steps.meta.outputs.version }}
@@ -81,8 +107,8 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish unsigned GitHub Release on version tag (when SignPath secrets are not configured)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.sign_enabled != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -92,17 +118,161 @@ jobs:
           $notes = @(
             "## OKO $ver",
             '',
-            '### Simple Windows Install (No Coding Required)',
+            '### Option 1: Single-File Installer (`OKOSetup.exe`)',
             '1. Download **`OKOSetup.exe`** from the assets below.',
             '2. Close **Excel**, **Word**, **PowerPoint**, and **Classic Outlook**.',
             '3. Double-click **`OKOSetup.exe`** and click **Install** (per-user install; no administrator rights required).',
             '4. Reopen Office to see the **OKO** tab.',
             '',
-            '### Optional: Customise with Your Organisation''s Brand Colours',
-            'Follow `docs/CREATE-BRAND-PROFILE-PROMPT.md` with your work AI/LLM to generate a `profile.json`, then click **Import Brand Profile (.json)...** inside `OKOSetup.exe`.',
+            "### Option 2: Zero-`.exe` Install (Office COM Add-ins)",
+            "1. Download **`OKO-$ver-portable.zip`**, right-click -> **Properties** -> **Unblock**, and extract to a permanent local folder.",
+            '2. In each Office app: **File -> Options -> Add-ins -> Manage: COM Add-ins -> Go... -> Add...** and select the matching `OKO.<App>.x64.dll` (or `x86\OKO.<App>.x86.dll` on 32-bit Office).',
+            '3. Use **Settings** on the **OKO** tab (or **Advanced -> OKO Settings...** in Excel) to import a Brand Profile or set your time zone.',
             '',
             '### Verification',
             'All builds are verified by automated unit tests, safe adapter/package regressions, `OKOSetup.exe --validate`, and `scripts/validate.ps1` clean-room auditing. Verify downloads against `SHA256SUMS.txt`.'
+          ) -join "`n"
+          gh release create $tag `
+            "dist/OKOSetup.exe" `
+            "dist/OKO-$ver-portable.zip" `
+            "dist/manifest.json" `
+            "dist/SHA256SUMS.txt" `
+            --title "OKO $tag" `
+            --notes $notes
+
+  sign-and-release:
+    needs: build-and-validate
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-and-validate.outputs.sign_enabled == 'true'
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stage 1 — Sign all 14 managed and native COM shim DLLs via SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: 'oko'
+          signing-policy-slug: 'release-signing'
+          artifact-configuration-slug: 'oko-dlls'
+          github-artifact-name: 'unsigned-dlls'
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-dlls-raw
+
+      - name: Prepare signed DLLs directory and repack signed portable ZIP + OKOSetup.exe
+        shell: pwsh
+        run: |
+          $rawDir = Join-Path $env:RUNNER_TEMP 'signed-dlls-raw'
+          $signedDir = Join-Path $env:RUNNER_TEMP 'signed-dlls'
+          if (Test-Path -LiteralPath $signedDir) { Remove-Item -LiteralPath $signedDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $signedDir -Force | Out-Null
+
+          $zips = @(Get-ChildItem -LiteralPath $rawDir -Filter '*.zip' -File)
+          if ($zips.Count -eq 1) {
+            Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $signedDir -Force
+          } else {
+            Copy-Item -Path (Join-Path $rawDir '*') -Destination $signedDir -Recurse -Force
+          }
+
+          .\scripts\build.ps1 -Configuration Release -Version '${{ needs.build-and-validate.outputs.version }}' -BuildDate '${{ needs.build-and-validate.outputs.build_date }}' -SignedDllsDir $signedDir
+
+      - name: Upload unsigned OKOSetup.exe (containing signed inner DLLs) for Stage 2 signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: dist/OKOSetup.exe
+          if-no-files-found: error
+
+      - name: Stage 2 — Sign OKOSetup.exe via SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: 'oko'
+          signing-policy-slug: 'release-signing'
+          artifact-configuration-slug: 'oko-installer'
+          github-artifact-name: 'unsigned-installer'
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-installer-raw
+
+      - name: Replace dist/OKOSetup.exe with signed installer and verify all signatures
+        shell: pwsh
+        run: |
+          $rawDir = Join-Path $env:RUNNER_TEMP 'signed-installer-raw'
+          $signedExe = Get-ChildItem -LiteralPath $rawDir -Filter 'OKOSetup.exe' -Recurse -File | Select-Object -First 1
+          if (-not $signedExe) {
+            $zip = Get-ChildItem -LiteralPath $rawDir -Filter '*.zip' -File | Select-Object -First 1
+            if ($zip) {
+              $unpack = Join-Path $env:RUNNER_TEMP 'signed-installer-unpacked'
+              Expand-Archive -LiteralPath $zip.FullName -DestinationPath $unpack -Force
+              $signedExe = Get-ChildItem -LiteralPath $unpack -Filter 'OKOSetup.exe' -Recurse -File | Select-Object -First 1
+            }
+          }
+          if (-not $signedExe) { throw 'Signed OKOSetup.exe not found in SignPath output.' }
+          Copy-Item -LiteralPath $signedExe.FullName -Destination 'dist\OKOSetup.exe' -Force
+
+          $sig = Get-AuthenticodeSignature -FilePath 'dist\OKOSetup.exe'
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed OKOSetup.exe failed Authenticode verification: $($sig.Status) ($($sig.StatusMessage))"
+          }
+          Write-Host "[OK] Verified Authenticode signature on OKOSetup.exe: $($sig.SignerCertificate.Subject)"
+
+          .\dist\OKOSetup.exe --validate
+          .\scripts\validate.ps1
+
+      - name: Generate SHA-256 checksums for signed release assets
+        shell: pwsh
+        run: |
+          $assets = @(
+            'dist\OKOSetup.exe',
+            "dist\OKO-${{ needs.build-and-validate.outputs.version }}-portable.zip",
+            'dist\manifest.json'
+          )
+          $lines = foreach ($path in $assets) {
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $path)"
+          }
+          [IO.File]::WriteAllLines((Join-Path $PWD 'dist\SHA256SUMS.txt'), $lines, (New-Object Text.UTF8Encoding($false)))
+          Get-Content .\dist\SHA256SUMS.txt
+
+      - name: Upload signed release artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OKO-${{ needs.build-and-validate.outputs.version }}-signed
+          path: |
+            dist/OKOSetup.exe
+            dist/OKO-${{ needs.build-and-validate.outputs.version }}-portable.zip
+            dist/manifest.json
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish signed GitHub Release on version tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = '${{ needs.build-and-validate.outputs.version }}'
+          $notes = @(
+            "## OKO $ver (Code Signed)",
+            '',
+            'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).',
+            '',
+            '### Option 1: Single-File Installer (`OKOSetup.exe`)',
+            '1. Download **`OKOSetup.exe`** from the assets below.',
+            '2. Close **Excel**, **Word**, **PowerPoint**, and **Classic Outlook**.',
+            '3. Double-click **`OKOSetup.exe`** and click **Install** (per-user install; no administrator rights required).',
+            '4. Reopen Office to see the **OKO** tab.',
+            '',
+            "### Option 2: Zero-`.exe` Install (Office COM Add-ins)",
+            "1. Download **`OKO-$ver-portable.zip`**, right-click -> **Properties** -> **Unblock**, and extract to a permanent local folder.",
+            '2. In each Office app: **File -> Options -> Add-ins -> Manage: COM Add-ins -> Go... -> Add...** and select the matching `OKO.<App>.x64.dll` (or `x86\OKO.<App>.x86.dll` on 32-bit Office).',
+            '3. Use **Settings** on the **OKO** tab (or **Advanced -> OKO Settings...** in Excel) to import a Brand Profile or set your time zone.',
+            '',
+            '### Verification',
+            'All managed DLLs, native COM shim DLLs, and `OKOSetup.exe` are Authenticode-signed and verified against `SHA256SUMS.txt`.'
           ) -join "`n"
           gh release create $tag `
             "dist/OKOSetup.exe" `

@@ -324,5 +324,115 @@ ApprovalGreeting=Hello team
                 Assert.IsTrue(ColorPalette.ContrastRatio(fg, bg) >= 4.5, $"{def.CompactName} fails WCAG AA 4.5:1");
             }
         }
+
+        [Test]
+        public static void SettingsStoreImportsValidJsonAndIniProtectsExistingProfileOnErrorAndResets()
+        {
+            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "OKO_ProfStore_" + Guid.NewGuid().ToString("N"));
+            string srcDir = System.IO.Path.Combine(tempDir, "src");
+            string dataDir = System.IO.Path.Combine(tempDir, "data");
+            string prevProfEnv = Environment.GetEnvironmentVariable("OKO_PROFILE_PATH");
+            System.IO.Directory.CreateDirectory(srcDir);
+            System.IO.Directory.CreateDirectory(dataDir);
+            try
+            {
+                Environment.SetEnvironmentVariable("OKO_PROFILE_PATH", System.IO.Path.Combine(tempDir, "missing.ini"));
+                var store = new SettingsStore(dataDir);
+
+                // 1. Valid JSON import
+                string validJsonPath = System.IO.Path.Combine(srcDir, "team.json");
+                System.IO.File.WriteAllText(validJsonPath, @"{ ""label"": ""Sample Team"", ""palette"": { ""primary"": ""#123456"", ""accent"": ""#234567"" } }");
+                ProfileImportResult okJson = store.ImportProfileFile(validJsonPath);
+                Assert.IsTrue(okJson.Success, okJson.Message);
+                Assert.IsTrue(okJson.Profile.HasBrandProfile);
+                Assert.AreEqual("Sample Team", okJson.Profile.Label);
+                Assert.IsTrue(System.IO.File.Exists(System.IO.Path.Combine(dataDir, "profile.json")));
+
+                // 2. Invalid JSON fails safely and preserves the previously imported profile
+                string badJsonPath = System.IO.Path.Combine(srcDir, "bad.json");
+                System.IO.File.WriteAllText(badJsonPath, @"{ ""palette"": { ""primary"": ""not-a-hex"" } }");
+                ProfileImportResult badJson = store.ImportProfileFile(badJsonPath);
+                Assert.IsFalse(badJson.Success);
+                ProfileConfig stillValid = store.LoadActiveProfile();
+                Assert.IsTrue(stillValid.HasBrandProfile);
+                Assert.AreEqual("Sample Team", stillValid.Label);
+
+                // 3. UNC network path rejected before read
+                ProfileImportResult uncRes = store.ImportProfileFile(@"\\untrusted-server\share\profile.json");
+                Assert.IsFalse(uncRes.Success);
+
+                // 4. Valid Schema=1 INI import supersedes profile.json cleanly
+                string validIniPath = System.IO.Path.Combine(srcDir, "OfficeProfile.ini");
+                System.IO.File.WriteAllText(validIniPath, "Schema=1\r\nProfileLabel=Ini Team\r\nColour.primary=#224466\r\n");
+                ProfileImportResult okIni = store.ImportProfileFile(validIniPath);
+                Assert.IsTrue(okIni.Success, okIni.Message);
+                Assert.IsTrue(okIni.Profile.HasBrandProfile);
+                Assert.AreEqual("Ini Team", okIni.Profile.Label);
+                Assert.IsFalse(System.IO.File.Exists(System.IO.Path.Combine(dataDir, "profile.json")));
+                Assert.IsTrue(System.IO.File.Exists(System.IO.Path.Combine(dataDir, "OfficeProfile.ini")));
+
+                // 5. Reset removes stored files and reverts to neutral default
+                ProfileImportResult reset = store.ResetProfileToNeutral();
+                Assert.IsTrue(reset.Success);
+                Assert.IsFalse(reset.Profile.HasBrandProfile);
+                Assert.IsFalse(System.IO.File.Exists(System.IO.Path.Combine(dataDir, "profile.json")));
+                Assert.IsFalse(System.IO.File.Exists(System.IO.Path.Combine(dataDir, "OfficeProfile.ini")));
+                Assert.IsFalse(store.LoadActiveProfile().HasBrandProfile);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_PROFILE_PATH", prevProfEnv);
+                try { System.IO.Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Test]
+        public static void SettingsStoreSavesAutoPinnedAndSanitizedTimeZonePreferences()
+        {
+            string dataDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "OKO_TzStore_" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(dataDir);
+            try
+            {
+                var store = new SettingsStore(dataDir);
+                OkoSettings initial = store.Load();
+                initial.ExcelShowOkoXlTab = true;
+                store.Save(initial);
+
+                // Pinned Windows time zone + label preserves unrelated settings
+                OkoSettings pinned = store.SaveTimeZonePreference("GMT Standard Time", "London");
+                Assert.AreEqual("GMT Standard Time", pinned.TimeZoneId);
+                Assert.AreEqual("London", pinned.TimeZoneLabel);
+                Assert.IsTrue(pinned.ExcelShowOkoXlTab, "Unrelated ExcelShowOkoXlTab must be preserved.");
+
+                // Control characters stripped and label capped at 24 characters
+                OkoSettings sanitized = store.SaveTimeZonePreference("GMT Standard Time", "  Lon\tdon\r\nVeryLongTimeZoneLabelExceedingLimit  ");
+                Assert.IsTrue(sanitized.TimeZoneLabel.Length <= 24);
+                Assert.DoesNotContain("\t", sanitized.TimeZoneLabel);
+                Assert.DoesNotContain("\r", sanitized.TimeZoneLabel);
+                Assert.DoesNotContain("\n", sanitized.TimeZoneLabel);
+
+                // SYSTEM resets to automatic Windows time zone
+                OkoSettings auto = store.SaveTimeZonePreference("SYSTEM", "");
+                Assert.AreEqual(string.Empty, auto.TimeZoneId);
+                Assert.AreEqual(string.Empty, auto.TimeZoneLabel);
+
+                // Unknown time zone ID throws without corrupting persisted settings
+                bool threw = false;
+                try
+                {
+                    store.SaveTimeZonePreference("Not/A_Valid_Windows_Zone", "Fake");
+                }
+                catch (TimeZoneNotFoundException)
+                {
+                    threw = true;
+                }
+                Assert.IsTrue(threw, "Invalid Windows time zone ID must throw TimeZoneNotFoundException.");
+                Assert.AreEqual(string.Empty, store.Load().TimeZoneId);
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(dataDir, true); } catch { }
+            }
+        }
     }
 }

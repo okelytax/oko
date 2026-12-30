@@ -85,28 +85,38 @@ Context-specific ribbons for **Mail Compose**, **Mail Read**, **Main Window (Exp
 
 ## Easy Install
 
-You do not need Git, Visual Studio, PowerShell, or administrator rights to install OKO.
+You do not need Git, Visual Studio, PowerShell, or administrator rights to install OKO. Choose whichever option fits your environment:
 
-### 1. Download the Installer
-Go to the **[Releases](https://github.com/okelytax/oko/releases)** page and download **`OKOSetup.exe`** from the latest release.
+### Option 1: Single-File Installer (`OKOSetup.exe`) — Recommended
 
-> **Work laptop note:** Because `OKOSetup.exe` is an unsigned open-source installer, Windows SmartScreen or endpoint policy may prompt or block it. If SmartScreen appears, click **More info → Run anyway** (or have your IT team review my source code and `SHA256SUMS.txt` first; never bypass corporate security controls).
-
-### 2. Close Microsoft Office
-Close all open windows of **Excel**, **Word**, **PowerPoint**, and **Classic Outlook**.
-
-### 3. Run the Installer
+1. Go to the **[Releases](https://github.com/okelytax/oko/releases)** page and download **`OKOSetup.exe`** from the latest release.
+2. Close all open windows of **Excel**, **Word**, **PowerPoint**, and **Classic Outlook**.
+3. Double-click **`OKOSetup.exe`**:
 
 ![OKO Per-User Desktop Installer showing desktop app selection, optional OKO XL audit toggle, and automatic time zone setting](docs/images/oko-setup-installer.png)
 
-1. Double-click **`OKOSetup.exe`**.
-2. Leave the default install folder and host checkboxes as they are (or untick any app you do not need).
-3. *(Optional)* Tick **Enable Excel audit & visualisation (OKO XL tab)** if you want Excel risk checks, formula maps, dependency graphs, tracing, hygiene, and workbook comparison enabled right away (off by default; toggleable anytime in Excel under **OKO > Tools > Advanced > Show OKO XL tab**).
-4. Under **Time zone**, leave **`Follow Windows system time zone (Automatic)`** selected, or pick a pinned Windows time zone and optional display label.
-5. Click **Install** and wait for `[OK] Mutation journal committed cleanly.` in the log box, then close the installer.
+   - Leave the default install folder and host checkboxes as they are (or untick any app you do not need).
+   - *(Optional)* Tick **Enable Excel audit & visualisation (OKO XL tab)** if you want Excel risk checks, formula maps, dependency graphs, tracing, hygiene, and workbook comparison enabled right away (off by default; toggleable anytime in Excel under **OKO > Tools > Advanced > Show OKO XL tab**).
+   - Under **Time zone**, leave **`Follow Windows system time zone (Automatic)`** selected, or pick a pinned Windows time zone and optional display label.
+   - Click **Install**, wait for `[OK] Mutation journal committed cleanly.`, then close the installer.
+4. Reopen Excel, Word, PowerPoint, or Classic Outlook to see the **OKO** tab on the Ribbon.
 
-### 4. Reopen Office
-Open Excel, Word, PowerPoint, or Classic Outlook to see the **OKO** tab on the Ribbon.
+### Option 2: Zero-`.exe` Install (Office COM Add-ins — No Installer Required)
+
+If you prefer not to run an `.exe` installer, you can load OKO directly through Microsoft Office's built-in COM Add-ins dialog:
+
+1. Download **`OKO-<version>-portable.zip`** from **[Releases](https://github.com/okelytax/oko/releases)**.
+2. Right-click the ZIP → **Properties** → tick **Unblock** → **OK**, then extract all files into a permanent local folder (for example `%LOCALAPPDATA%\OKO\portable`). Keep all DLLs together in that folder.
+3. In each Office app you want, open **File → Options → Add-ins → Manage: COM Add-ins → Go… → Add…** and select the matching shim DLL for that app (64-bit Office is default; use the `x86\` subfolder for 32-bit Office):
+   - **Excel:** `OKO.Excel.x64.dll`
+   - **Word:** `OKO.Word.x64.dll`
+   - **PowerPoint:** `OKO.PowerPoint.x64.dll`
+   - **Classic Outlook:** `OKO.Outlook.x64.dll`
+4. Click **OK** — the **OKO** tab appears immediately. Use **Settings** on the **OKO** tab (or **OKO → Tools → Advanced → OKO Settings…** in Excel) to import a Brand Profile or set your time zone without running `OKOSetup.exe`.
+
+> **Switching cleanly:** Switching later between `OKOSetup.exe` and the native COM shims automatically cleans up prior per-user registrations so you never get duplicate Ribbons.
+>
+> **Work laptop & SmartScreen note:** Check **[SECURITY.md](SECURITY.md)** for the current code-signing status and `SHA256SUMS.txt` verification guidance. Never bypass corporate security controls — if SmartScreen or endpoint policy blocks an unsigned build, have your IT team review my source code and checksums first.
 
 ---
 
@@ -117,7 +127,7 @@ By default, OKO uses a **Neutral** colour palette and hides Brand Colour buttons
 1. Open my **[Work AI / LLM Brand Profile Prompt](docs/CREATE-BRAND-PROFILE-PROMPT.md)**.
 2. Paste it into your **work AI assistant** (ChatGPT Enterprise, Copilot, Claude, or Gemini) alongside your brand guidelines, writing guide, or website.
 3. Save the output as **`profile.json`**.
-4. Open **`OKOSetup.exe`**, click **Import Brand Profile (.json)...**, pick `profile.json`, and restart Office.
+4. Import `profile.json` directly inside any Office app via **Settings** on the **OKO** tab (**OKO → Tools → Advanced → OKO Settings…** in Excel) for immediate Ribbon refresh — or click **Import Brand Profile (.json)…** inside **`OKOSetup.exe`**.
 
 You can also edit [docs/profile.example.json](docs/profile.example.json) by hand (legacy roaming `OfficeProfile.ini` with `Schema=1` is also supported). Your profile stays local (`%LOCALAPPDATA%\OKO\profile.json`) and is preserved across upgrades and reinstalls — see [profile discovery and clean reinstalls](docs/ARCHITECTURE.md#external-profiles-and-clean-reinstalls).
 
@@ -137,8 +147,9 @@ Files are stored locally in `%LOCALAPPDATA%\OKO\Prompts\` and survive updates. S
 
 ## How to Uninstall or Reset
 
-- **Remove your brand profile:** Open `OKOSetup.exe` → **Reset Brand Profile to Neutral** → restart Office.
-- **Uninstall OKO:** Close Office, then run `OKOSetup.exe` → **Uninstall** (or use **Windows Settings → Apps → Installed apps → OKO → Uninstall**).
+- **Remove your brand profile:** Open **Settings** on the **OKO** tab (or **OKO → Tools → Advanced → OKO Settings…** in Excel) → **Reset to Neutral** (also available in `OKOSetup.exe`).
+- **Uninstall (`OKOSetup.exe`):** Close Office, then run `OKOSetup.exe` → **Uninstall** (or use **Windows Settings → Apps → Installed apps → OKO → Uninstall**).
+- **Remove (Zero-`.exe` COM shim):** In each Office app, go to **File → Options → Add-ins → Manage: COM Add-ins → Go…** → select **OKO** → **Remove** (then delete the extracted folder once Office is closed).
 
 Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your documents, emails, and other add-ins are untouched.
 
@@ -153,9 +164,10 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 
 ---
 
-## Privacy, License, AI Disclosure & Credits
+## Privacy, License, Security & Credits
 
 - **License:** [MIT License](LICENSE).
+- **Security & Code Signing Policy:** See **[SECURITY.md](SECURITY.md)** for vulnerability reporting and my open-source code signing policy.
 - **AI, Open-Source & Creator Credits:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for LLM assistance disclosure, zero third-party runtime dependency confirmation, open-source spreadsheet-engineering credits (`ExceLint`, TU Delft `XLParser`, `workbook-trace`, `daff`, `git-xl`, and others), Excel community educator credits (including **Mark Proctor / Excel Off The Grid**), credited platform specifications, and my clean-room IP boundary.
 - **Local-only & Safe by Design:** Zero network calls, zero telemetry, mandatory `donotsend` `Bcc` guard on Approval and Safe Reply All drafts, fail-closed Outbox/submitted-message protection, and zero macro-enabled templates (`.xlam`/`.dotm`/`.ppam`).
 
@@ -163,14 +175,14 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 
 ## For Developers & IT Administrators
 
-OKO is built as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure core library (`OKO.Core`) and a transactional single-file installer (`OKOSetup.exe`).
+OKO is built as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero PIA**, **zero VSTO**, and **zero NuGet dependencies**, backed by a pure core library (`OKO.Core`), thin static-CRT native C++ COM shims (`OKO.ComShim`, `x64` + `x86`), and a transactional single-file installer (`OKOSetup.exe`).
 
 ### Build, Test, and Audit from Source
 
-Prerequisites: Windows, `.NET Framework 4.8`, Visual Studio Build Tools / MSBuild (or a .NET SDK via `-DotNetPath`), and **PowerShell 7 (`pwsh`)**.
+Prerequisites: Windows, `.NET Framework 4.8`, Visual Studio Build Tools (MSBuild + C++ `x64`/`x86` build tools), and **PowerShell 7 (`pwsh`)**.
 
 ```powershell
-# 1. Build all 4 COM add-ins, tests, portable ZIP, manifest.json, and OKOSetup.exe
+# 1. Build all 4 COM add-ins, 8 native COM shims (x64 + x86), tests, portable ZIP, manifest.json, and OKOSetup.exe
 pwsh -NoProfile -File .\scripts\build.ps1
 
 # 2. Run unit tests + safe adapter/package regressions + validator regressions (no install or Office startup)
@@ -204,4 +216,5 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 - [Architecture, Profile Discovery & IT Notes](docs/ARCHITECTURE.md)
 - [Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)
 - [Testing, Verification & Clean-Room Audit](docs/TESTING.md)
+- [Security & Code Signing Policy](SECURITY.md)
 - [Acknowledgments, AI Disclosure & Third-Party Notices](ACKNOWLEDGMENTS.md)

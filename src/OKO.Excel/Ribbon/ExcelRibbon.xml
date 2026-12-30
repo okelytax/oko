@@ -278,6 +278,8 @@
             <toggleButton id="tglQuoteSheetRef" label="Single quotes around sheet name" getPressed="GetQuoteSheetRefPressed" onAction="OnQuoteSheetRefToggle" supertip="Include single quotes around sheet names when copying sheet and cell references (e.g. 'Sheet1'!B2:C5 vs Sheet1!B2:C5). Formula references and clickable range URLs always retain Excel's required quoting." />
             <menuSeparator id="sepAdvOkoXl" title="OKO XL Audit Tab" />
             <toggleButton id="tglShowOkoXlTab" label="Show OKO XL tab" getPressed="GetShowOkoXlTabPressed" onAction="OnShowOkoXlTabToggle" supertip="Show or hide the OKO XL spreadsheet checking, visualisation, tracing, hygiene, and Open XML workbook comparison tab." />
+            <menuSeparator id="sepAdvSettings" title="OKO Settings" />
+            <button id="btnOkoSettings" label="OKO Settings..." imageMso="ControlsGallery" onAction="OnToolAction" tag="OkoSettings" screentip="OKO Settings" supertip="Import or reset a local Brand Profile (.json / .ini) and configure your civil time zone with immediate Ribbon refresh." />
           </menu>
           <button id="btnBuildInfo" label="Build info" imageMso="Info" onAction="OnToolAction" tag="BuildInfo" screentip="OKO Build Info" supertip="Show installed OKO version, build date, and Office host compatibility details." />
         </group>

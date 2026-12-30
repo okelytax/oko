@@ -27,8 +27,8 @@ namespace OKO.Excel
     {
         private readonly dynamic _app;
         private readonly SettingsStore _settingsStore;
-        private readonly OkoSettings _settings;
-        private readonly ProfileConfig _profile;
+        private OkoSettings _settings;
+        private ProfileConfig _profile;
         private readonly AlignmentCycleEngine _alignmentCycle = new AlignmentCycleEngine(OfficeHostKind.Excel);
         private readonly CellColorPainterState _cellPainter = new CellColorPainterState();
         private readonly ExcelFormatCommands _formatCommands;
@@ -1433,6 +1433,9 @@ namespace OKO.Excel
                 case "PasteRefToComment":
                     PasteRefToComment();
                     break;
+                case "OkoSettings":
+                    ShowOkoSettings();
+                    break;
                 case "BuildInfo":
                     UiPrompts.ShowInfo("OKO - Build Info",
                         BuildMetadata.FormatBuildInfoText("Microsoft Excel (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
@@ -2275,6 +2278,24 @@ namespace OKO.Excel
             _auditCommands.Execute(tag);
         }
 
+        public void ShowOkoSettings()
+        {
+            OkoSettingsDialogResult res = OkoSettingsDialog.Show(_settingsStore, _profile, _settings);
+            if (res != null && res.Changed)
+            {
+                _settings = res.Settings ?? _settingsStore.Load();
+                _profile = res.ActiveProfile ?? _settingsStore.LoadActiveProfile(_settings);
+                InvalidateRibbon();
+            }
+        }
+
+        public void ReloadProfileAndSettings()
+        {
+            _settings = _settingsStore.Load();
+            _profile = _settingsStore.LoadActiveProfile(_settings);
+            InvalidateRibbon();
+        }
+
         private static void CopyTextWithFeedback(string text, string label)
         {
             if (!ClipboardHelper.TrySetUnicodeText(text, out string err))
@@ -2336,6 +2357,9 @@ namespace OKO.Excel
                         return "OK";
                     case "SetShowOkoXlTab":
                         SetShowOkoXlTab(bool.Parse(arg));
+                        return "OK";
+                    case "ReloadSettings":
+                        ReloadProfileAndSettings();
                         return "OK";
                     case "PasteRefToComment":
                         PasteRefToComment();
