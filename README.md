@@ -164,9 +164,10 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 
 ---
 
-## Privacy, License, Security & Credits
+## Privacy, Licence, Philosophy & Credits
 
-- **License:** [MIT License](LICENSE).
+- **Why Free & Open Source?** Inspired by **Alex O'Connor's** first-principles consistency turned onto **Linus Torvalds's** pragmatic open-source movement: modern AI makes building software dramatically faster *because* LLMs were trained on decades of public open-source code, so giving OKO away under MIT closes that reciprocity loop. Applied at scale, treating corporate tax execution and compliance plumbing like Linux kernel infrastructure — open reference engines, unit-tested statutory rules, and reproducible audit trails — can make global tax systems clearer, faster, and more accurate for authorities and service providers alike. Read the full essay in **[docs/PHILOSOPHY.md](docs/PHILOSOPHY.md)**.
+- **Licence:** [MIT License](LICENSE).
 - **Security & Code Signing Policy:** See **[SECURITY.md](SECURITY.md)** for vulnerability reporting and my open-source code signing policy.
 - **AI, Open-Source & Creator Credits:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for LLM assistance disclosure, zero third-party runtime dependency confirmation, open-source spreadsheet-engineering credits (`ExceLint`, TU Delft `XLParser`, `workbook-trace`, `daff`, `git-xl`, and others), Excel community educator credits (including **Mark Proctor / Excel Off The Grid**), credited platform specifications, and my clean-room IP boundary.
 - **Local-only & Safe by Design:** Zero network calls, zero telemetry, mandatory `donotsend` `Bcc` guard on Approval and Safe Reply All drafts, fail-closed Outbox/submitted-message protection, and zero macro-enabled templates (`.xlam`/`.dotm`/`.ppam`).
@@ -215,6 +216,7 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 
 - [Create Your Brand Profile Using Your Work AI](docs/CREATE-BRAND-PROFILE-PROMPT.md)
 - [Customise Classic Outlook AI Prompts (.txt / .md)](docs/OUTLOOK-CUSTOM-PROMPTS.md)
+- [Why Free & Open Source? (Philosophy)](docs/PHILOSOPHY.md)
 - [IT & InfoSec One-Page Summary](docs/IT-SECURITY-SUMMARY.md)
 - [Architecture, Profile Discovery & IT Notes](docs/ARCHITECTURE.md)
 - [Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)
