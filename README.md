@@ -231,4 +231,5 @@ pwsh -NoProfile -File .\scripts\validate.ps1
 - [Control-by-Control Feature Coverage](docs/CONTROL-COVERAGE.md)
 - [Testing, Verification & Clean-Room Audit](docs/TESTING.md)
 - [Security & Code Signing Policy](SECURITY.md)
+- [Contributing Guide](CONTRIBUTING.md) and [Agent & Developer Architecture Guide](AGENTS.md)
 - [Acknowledgments, AI Disclosure & Third-Party Notices](ACKNOWLEDGMENTS.md)
