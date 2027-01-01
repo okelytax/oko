@@ -32,6 +32,10 @@ namespace OKO.PowerPoint
 
         private IRibbonUI _ribbon;
         private ComEventSubscription _pptSelectionEventSub;
+        private string _cachedTimeZoneId;
+        private TimeZoneInfo _cachedTimeZone;
+        private string _cachedTimeZoneLabelKey;
+        private string _cachedTimeZoneLabel;
         private bool _isPaintingCellColors;
         private bool _colorText = true;
         private bool _colorFill = false;
@@ -49,8 +53,34 @@ namespace OKO.PowerPoint
         public dynamic App => _app;
         public ProfileConfig Profile => _profile;
         public TablePresetStore TablePresets => _tablePresets;
-        public TimeZoneInfo ActiveTimeZone => TimeService.ResolveTimeZone(_settings.TimeZoneId);
-        public string ActiveTimeZoneLabel => TimeService.ResolveDisplayLabel(ActiveTimeZone, _settings.TimeZoneLabel);
+        public TimeZoneInfo ActiveTimeZone
+        {
+            get
+            {
+                string id = _settings.TimeZoneId ?? string.Empty;
+                if (_cachedTimeZone == null || !string.Equals(id, _cachedTimeZoneId, StringComparison.Ordinal))
+                {
+                    _cachedTimeZone = TimeService.ResolveTimeZone(id);
+                    _cachedTimeZoneId = id;
+                    _cachedTimeZoneLabel = null;
+                }
+                return _cachedTimeZone;
+            }
+        }
+        public string ActiveTimeZoneLabel
+        {
+            get
+            {
+                TimeZoneInfo tz = ActiveTimeZone;
+                string key = (tz?.Id ?? string.Empty) + "|" + (_settings.TimeZoneLabel ?? string.Empty);
+                if (_cachedTimeZoneLabel == null || !string.Equals(key, _cachedTimeZoneLabelKey, StringComparison.Ordinal))
+                {
+                    _cachedTimeZoneLabel = TimeService.ResolveDisplayLabel(tz, _settings.TimeZoneLabel);
+                    _cachedTimeZoneLabelKey = key;
+                }
+                return _cachedTimeZoneLabel;
+            }
+        }
         public string GetTimeButtonLabel() => $"Time ({ActiveTimeZoneLabel})";
         public bool ColorTextMode => _colorText;
         public bool ColorFillMode => _colorFill;
@@ -58,12 +88,14 @@ namespace OKO.PowerPoint
 
         public string GetProfileGroupLabel()
         {
-            return string.IsNullOrWhiteSpace(_profile.Label) ? "Profile Colours" : _profile.Label;
+            string raw = string.IsNullOrWhiteSpace(_profile.Label) ? "Profile Colours" : _profile.Label;
+            return raw.Replace("&", "&&");
         }
 
         public string GetSwatchLabel(string tag)
         {
-            return Enum.TryParse(tag, true, out SwatchKind kind) ? _profile.GetSwatchLabel(kind) : tag;
+            string raw = Enum.TryParse(tag, true, out SwatchKind kind) ? _profile.GetSwatchLabel(kind) : tag;
+            return (raw ?? string.Empty).Replace("&", "&&");
         }
 
         public void OnRibbonLoad(IRibbonUI ribbon) => _ribbon = ribbon;
@@ -374,17 +406,8 @@ namespace OKO.PowerPoint
                     dynamic shp = sr[i];
                     if (IsTableShape(shp))
                     {
-                        // Check if specific cells are selected; if not, the WHOLE table is selected -> include EVERY cell including last!
-                        var selectedCells = new List<PptTargetUnit>();
-                        CollectUnitsFromShape((object)shp, true, null, selectedCells);
-                        if (selectedCells.Count > 0)
-                        {
-                            units.AddRange(selectedCells);
-                        }
-                        else
-                        {
-                            CollectUnitsFromShape((object)shp, false, null, units);
-                        }
+                        // Single-pass scan: collect selected cells and all cells at once so whole-table selection never scans twice!
+                        CollectTableUnitsSinglePass((object)shp, units);
                     }
                     else if (IsGroupShape(shp))
                     {
@@ -496,7 +519,7 @@ namespace OKO.PowerPoint
                 dynamic tbl = shp.Table;
                 int rows = Convert.ToInt32(tbl.Rows.Count);
                 int cols = Convert.ToInt32(tbl.Columns.Count);
-                var seenCellObjs = new List<object>();
+                var seenCells = new ComHelper.ComIdentitySet();
                 for (int r = 1; r <= rows; r++)
                 {
                     for (int c = 1; c <= cols; c++)
@@ -504,26 +527,20 @@ namespace OKO.PowerPoint
                         try
                         {
                             dynamic cell = tbl.Cell(r, c);
-                            // Deduplicate PowerPoint merged cells so incremental margin/bullet nudges never apply K times!
-                            bool alreadySeen = false;
-                            for (int s = 0; s < seenCellObjs.Count; s++)
-                            {
-                                if (ComHelper.SameComIdentity(seenCellObjs[s], (object)cell)) { alreadySeen = true; break; }
-                            }
-                            if (alreadySeen) continue;
-                            seenCellObjs.Add((object)cell);
+                            if (!seenCells.Add((object)cell)) continue;
 
                             bool isSel = false;
-                            try { isSel = Convert.ToBoolean(cell.Selected); } catch { }
-                            if (!selectedCellsOnly || isSel)
+                            if (selectedCellsOnly)
                             {
-                                units.Add(new PptTargetUnit
-                                {
-                                    Shape = cell.Shape,
-                                    Cell = cell,
-                                    SelectedTextRange2 = selectedCellsOnly ? activeTextRange2 : null
-                                });
+                                try { isSel = Convert.ToBoolean(cell.Selected); } catch { }
+                                if (!isSel) continue;
                             }
+                            units.Add(new PptTargetUnit
+                            {
+                                Shape = cell.Shape,
+                                Cell = cell,
+                                SelectedTextRange2 = selectedCellsOnly ? activeTextRange2 : null
+                            });
                         }
                         catch
                         {
@@ -536,6 +553,36 @@ namespace OKO.PowerPoint
             {
                 units.Add(new PptTargetUnit { Shape = shp, SelectedTextRange2 = activeTextRange2 });
             }
+        }
+
+        private static void CollectTableUnitsSinglePass(object shpObj, List<PptTargetUnit> units)
+        {
+            dynamic shp = shpObj;
+            dynamic tbl = shp.Table;
+            int rows = Convert.ToInt32(tbl.Rows.Count);
+            int cols = Convert.ToInt32(tbl.Columns.Count);
+            var seenCells = new ComHelper.ComIdentitySet();
+            var selected = new List<PptTargetUnit>();
+            var all = new List<PptTargetUnit>(rows * cols);
+            for (int r = 1; r <= rows; r++)
+            {
+                for (int c = 1; c <= cols; c++)
+                {
+                    try
+                    {
+                        dynamic cell = tbl.Cell(r, c);
+                        if (!seenCells.Add((object)cell)) continue;
+
+                        var unit = new PptTargetUnit { Shape = cell.Shape, Cell = cell };
+                        all.Add(unit);
+                        bool isSel = false;
+                        try { isSel = Convert.ToBoolean(cell.Selected); } catch { }
+                        if (isSel) selected.Add(unit);
+                    }
+                    catch { }
+                }
+            }
+            units.AddRange(selected.Count > 0 ? selected : all);
         }
 
         private static void CollectActiveCellByTextMatch(object tblShapeObj, object textRange2Obj, List<PptTargetUnit> units)
@@ -789,8 +836,9 @@ namespace OKO.PowerPoint
                     ShowOkoSettings();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowInfo("OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Microsoft PowerPoint (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
+                    UiPrompts.ShowBuildInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Microsoft PowerPoint (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"),
+                        "Microsoft PowerPoint");
                     break;
             }
         }

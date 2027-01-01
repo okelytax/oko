@@ -522,24 +522,47 @@ namespace OKO.Core
 
         private static BorderRuleSpec MajorityBorder(List<BorderRuleSpec> borders)
         {
-            var explicitBorders = borders.Where(b => b != null && b.IsExplicit).ToList();
-            if (explicitBorders.Count == 0 || explicitBorders.Count * 2 < borders.Count) return null;
-            BorderRuleSpec best = null;
-            int bestCount = 0;
-            for (int i = 0; i < explicitBorders.Count; i++)
+            if (borders == null || borders.Count == 0) return null;
+            int explicitCount = 0;
+            var reps = new List<BorderRuleSpec>(4);
+            var counts = new List<int>(4);
+            for (int i = 0; i < borders.Count; i++)
             {
-                int count = 0;
-                for (int j = 0; j < explicitBorders.Count; j++)
+                BorderRuleSpec b = borders[i];
+                if (b == null || !b.IsExplicit) continue;
+                explicitCount++;
+                int found = -1;
+                for (int k = 0; k < reps.Count; k++)
                 {
-                    if (BorderRuleSpec.VisuallyEqual(explicitBorders[i], explicitBorders[j])) count++;
+                    if (BorderRuleSpec.VisuallyEqual(reps[k], b))
+                    {
+                        found = k;
+                        break;
+                    }
                 }
-                if (count > bestCount)
+                if (found >= 0)
                 {
-                    bestCount = count;
-                    best = explicitBorders[i];
+                    counts[found]++;
+                }
+                else
+                {
+                    reps.Add(b);
+                    counts.Add(1);
                 }
             }
-            return bestCount * 2 >= explicitBorders.Count ? best : null;
+
+            if (explicitCount == 0 || explicitCount * 2 < borders.Count) return null;
+            BorderRuleSpec best = null;
+            int bestCount = 0;
+            for (int k = 0; k < reps.Count; k++)
+            {
+                if (counts[k] > bestCount)
+                {
+                    bestCount = counts[k];
+                    best = reps[k];
+                }
+            }
+            return bestCount * 2 >= explicitCount ? best : null;
         }
     }
 }

@@ -9,9 +9,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $findings = New-Object System.Collections.Generic.List[string]
+$regexOpts = [System.Text.RegularExpressions.RegexOptions]::Compiled -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
 
 function Add-Finding([string]$File, [string]$Category, [string]$Detail) {
     $findings.Add("[$Category] $File : $Detail")
+}
+
+function New-CompiledPattern([string]$Name, [string]$Pattern) {
+    return @{
+        Name    = $Name
+        Pattern = $Pattern
+        Rx      = [System.Text.RegularExpressions.Regex]::new($Pattern, $regexOpts)
+    }
 }
 
 Write-Host '=== OKO Validation & Deep Clean-Room Audit ==='
@@ -32,18 +41,21 @@ if (-not $SkipInstallerValidate -and -not $SourceOnly) {
 
 # Patterns forbidden in source, binaries, installers, archives, and Office metadata
 $currentUserName = $env:USERNAME
-$textPatterns = @(
-    @{ Name = 'AbsoluteUserPath'; Regex = '(?i)[A-Z]:\\Users\\[^\\/:*?"<>|\r\n]+' },
-    @{ Name = 'FileUriAbsolutePath'; Regex = '(?i)file:/+[A-Z]:/' },
-    @{ Name = 'TenantGuidHeader'; Regex = '(?i)(?:tenant[_-]?id|directory[_-]?id)\s*[:=]\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' },
-    @{ Name = 'SensitivityLabel'; Regex = '(?i)(?:MSIP_Label_|<[^>]*SensitivityLabel|Confidential\s*-\s*Internal|Internal\s*Use\s*Only|Strictly\s*Confidential)' },
-    @{ Name = 'HardcodedSecret'; Regex = '(?i)(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)' },
-    @{ Name = 'RealEmailAddress'; Regex = '(?i)[A-Z0-9._%+-]+@(?!example\.invalid(?![A-Z0-9.-])|users\.noreply\.github\.com(?![A-Z0-9.-]))[A-Z0-9.-]+\.[A-Z]{2,}' },
-    @{ Name = 'TrademarkLegacyName'; Regex = ('(?i)\b' + 'Okely' + '\s+' + 'Office\b') }
-)
+$textPatterns = New-Object System.Collections.Generic.List[hashtable]
+foreach ($spec in @(
+    @('AbsoluteUserPath',    '(?i)[A-Z]:\\Users\\[^\\/:*?"<>|\r\n]+'),
+    @('FileUriAbsolutePath', '(?i)file:/+[A-Z]:/'),
+    @('TenantGuidHeader',    '(?i)(?:tenant[_-]?id|directory[_-]?id)\s*[:=]\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'),
+    @('SensitivityLabel',    '(?i)(?:MSIP_Label_|<[^>]*SensitivityLabel|Confidential\s*-\s*Internal|Internal\s*Use\s*Only|Strictly\s*Confidential)'),
+    @('HardcodedSecret',     '(?i)(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)'),
+    @('RealEmailAddress',    '(?i)[A-Z0-9._%+-]+@(?!example\.invalid(?![A-Z0-9.-])|users\.noreply\.github\.com(?![A-Z0-9.-]))[A-Z0-9.-]+\.[A-Z]{2,}'),
+    @('TrademarkLegacyName', ('(?i)\b' + 'Okely' + '\s+' + 'Office\b'))
+)) {
+    $textPatterns.Add((New-CompiledPattern $spec[0] $spec[1]))
+}
 if ($currentUserName -and $currentUserName.Length -ge 3) {
     $escapedUser = [Regex]::Escape($currentUserName)
-    $textPatterns += @{ Name = 'LocalMachineUsername'; Regex = "(?i)\b$escapedUser\b" }
+    $textPatterns.Add((New-CompiledPattern 'LocalMachineUsername' "(?i)\b$escapedUser\b"))
 }
 
 # Private audit inputs remain outside the repository and are never packaged or logged verbatim.
@@ -80,14 +92,16 @@ foreach ($nh in @(
     [void]$neutralSampleHexes.Add($nh)
 }
 $genericLabels = @('primary','accent','highlight','dark accent','light accent','bright accent','positive','negative','ink','paper','brand colours','profile colours','sample brand colours','office theme colours','dark blue','ice blue','navy','charcoal','mist','teal','dark','light','bright','blue','green','red','white','black','yellow','cyan','magenta','grey','gray','orange','purple','okoprofilequickstylesbackup','okelyprofilequickstylesbackup')
+$privateHexes = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
 function Add-PrivateHexCheck([string]$RawHex) {
     if ($RawHex -notmatch '^#?([0-9a-fA-F]{6})$') { return }
     $hex = $Matches[1]
     if ($neutralSampleHexes.Contains($hex)) { return }
-    $script:textPatterns += @{ Name='PrivateProfileColour'; Regex=('(?i)(?<![0-9a-f])#?' + [Regex]::Escape($hex) + '(?![0-9a-f])') }
+    if (-not $privateHexes.Add($hex)) { return }
+    $textPatterns.Add((New-CompiledPattern 'PrivateProfileColour' ('(?i)(?<![0-9a-f])#?' + [Regex]::Escape($hex) + '(?![0-9a-f])')))
     $rgb = 0,2,4 | ForEach-Object { [Convert]::ToInt32($hex.Substring($_,2),16) }
-    $script:textPatterns += @{ Name='PrivateProfileRgb'; Regex=('(?i)(?:FromArgb|RGB)\s*\(\s*' + $rgb[0] + '\s*,\s*' + $rgb[1] + '\s*,\s*' + $rgb[2] + '\s*\)') }
+    $textPatterns.Add((New-CompiledPattern 'PrivateProfileRgb' ('(?i)(?:FromArgb|RGB)\s*\(\s*' + $rgb[0] + '\s*,\s*' + $rgb[1] + '\s*,\s*' + $rgb[2] + '\s*\)')))
 }
 
 foreach ($profPath in ($profilePathsToCheck | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)) {
@@ -127,24 +141,68 @@ foreach ($profPath in ($profilePathsToCheck | Where-Object { $_ -and (Test-Path 
         }
     }
 }
-foreach ($term in ($privateTerms | Select-Object -Unique)) { $textPatterns += @{ Name='PrivateIdentifier'; Regex=('(?i)' + [Regex]::Escape($term)) } }
-
-# 2. Audit tracked/workspace text source files (exclude .git, bin, obj, dist)
-$textExts = @('.cs', '.csproj', '.sln', '.props', '.xml', '.json', '.ps1', '.md', '.txt', '.config', '.yml', '.yaml', '.ini', '.cpp', '.h', '.idl', '.def', '.rc')
-$sourceFiles = Get-ChildItem -Path $RepoRoot -Recurse -File | Where-Object {
-    $rel = $_.FullName.Substring($RepoRoot.Length + 1)
-    -not ($rel -match '^(?:\.git|dist|bin|obj)\\' -or $rel -match '\\(?:bin|obj)\\') -and
-    ($textExts -contains $_.Extension.ToLowerInvariant())
+$uniquePrivateTerms = @($privateTerms | Select-Object -Unique)
+if ($uniquePrivateTerms.Count -gt 0) {
+    $combinedTerms = '(?i)(?:' + (($uniquePrivateTerms | ForEach-Object { [Regex]::Escape($_) }) -join '|') + ')'
+    $textPatterns.Add((New-CompiledPattern 'PrivateIdentifier' $combinedTerms))
 }
 
+# Pre-build compiled binary pattern list once (zero duplicates, zero static cache thrashing)
+$binaryRealEmailPat = New-CompiledPattern 'RealEmailAddress' '(?i)(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]+@(?!example\.invalid(?![A-Z0-9.-])|users\.noreply\.github\.com(?![A-Z0-9.-]))[A-Z0-9][A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,12}(?![A-Z0-9._-])'
+$binaryUserPathPat  = New-CompiledPattern 'AbsoluteUserPath' '(?i)[A-Z]:[\\/]{1,2}Users[\\/]'
+$binaryChecks = New-Object System.Collections.Generic.List[hashtable]
+foreach ($pat in $textPatterns) {
+    if ($pat.Name -eq 'RealEmailAddress') {
+        $binaryChecks.Add($binaryRealEmailPat)
+    } elseif ($pat.Name -eq 'AbsoluteUserPath') {
+        $binaryChecks.Add($binaryUserPathPat)
+    } else {
+        $binaryChecks.Add($pat)
+    }
+}
+
+# Single pruning directory traversal (skips .git completely before descending)
+$textExtSet   = [System.Collections.Generic.HashSet[string]]::new([string[]]@('.cs','.csproj','.sln','.props','.xml','.json','.ps1','.md','.txt','.config','.yml','.yaml','.ini','.cpp','.h','.idl','.def','.rc'), [StringComparer]::OrdinalIgnoreCase)
+$binaryExtSet = [System.Collections.Generic.HashSet[string]]::new([string[]]@('.dll','.exe','.pdb'), [StringComparer]::OrdinalIgnoreCase)
+$officeExtSet = [System.Collections.Generic.HashSet[string]]::new([string[]]@('.xlsx','.docx','.pptx','.xlam','.dotm','.ppam'), [StringComparer]::OrdinalIgnoreCase)
+
+$sourceFiles = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+$binaryFiles = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+$officeFiles = New-Object System.Collections.Generic.List[System.IO.FileInfo]
+
+$dirStack = New-Object System.Collections.Generic.Stack[string]
+$dirStack.Push($RepoRoot)
+$repoRootLen = $RepoRoot.Length + 1
+while ($dirStack.Count -gt 0) {
+    $curDir = $dirStack.Pop()
+    foreach ($sub in [System.IO.Directory]::GetDirectories($curDir)) {
+        $leaf = [System.IO.Path]::GetFileName($sub)
+        if ($leaf -ceq '.git') { continue }
+        $dirStack.Push($sub)
+    }
+    foreach ($filePath in [System.IO.Directory]::GetFiles($curDir)) {
+        $rel = $filePath.Substring($repoRootLen)
+        $ext = [System.IO.Path]::GetExtension($filePath)
+        $inBuildDir = ($rel -match '^(?:dist|bin|obj)\\' -or $rel -match '\\(?:bin|obj)\\')
+        if (-not $inBuildDir -and $textExtSet.Contains($ext)) {
+            $sourceFiles.Add([System.IO.FileInfo]::new($filePath))
+        }
+        if ($binaryExtSet.Contains($ext)) {
+            $binaryFiles.Add([System.IO.FileInfo]::new($filePath))
+        }
+        if (-not ($rel -match '^dist\\') -and $officeExtSet.Contains($ext)) {
+            $officeFiles.Add([System.IO.FileInfo]::new($filePath))
+        }
+    }
+}
+
+# 2. Audit workspace text source files
 foreach ($file in $sourceFiles) {
-    $rel = $file.FullName.Substring($RepoRoot.Length + 1)
+    $rel = $file.FullName.Substring($repoRootLen)
     $content = [System.IO.File]::ReadAllText($file.FullName)
     foreach ($pat in $textPatterns) {
-        # Generic detection signatures necessarily contain their own markers; private values are still checked here.
         if ($rel -eq 'scripts\validate.ps1' -and $pat.Name -notmatch '^Private') { continue }
-        $m = [Regex]::Match($content, $pat.Regex)
-        if ($m.Success) {
+        if ($pat.Rx.IsMatch($content)) {
             Add-Finding $rel $pat.Name 'Forbidden source content matched (value redacted).'
         }
     }
@@ -153,15 +211,11 @@ foreach ($file in $sourceFiles) {
 # 3. Deep multi-encoding binary & archive audit (Latin-1 + UTF-16LE offset 0 + UTF-16LE offset 1)
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $latin1Enc = [System.Text.Encoding]::GetEncoding(28591)
+$sharedSha256 = [System.Security.Cryptography.SHA256]::Create()
 
 function Compute-Sha256Hex([byte[]]$Bytes) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $hash = $sha.ComputeHash($Bytes)
-        return ([BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
-    } finally {
-        $sha.Dispose()
-    }
+    $hash = $sharedSha256.ComputeHash($Bytes)
+    return ([BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
 }
 
 function Read-ZipEntryBytesBounded([System.IO.Compression.ZipArchiveEntry]$Entry, [int]$MaxBytes = 52428800) {
@@ -185,60 +239,76 @@ function Read-ZipEntryBytesBounded([System.IO.Compression.ZipArchiveEntry]$Entry
     }
 }
 
-function Get-EmbeddedManifestResourceBytes([byte[]]$PeBytes, [string]$ResourceName) {
-    if ($null -eq $PeBytes -or $PeBytes.Length -lt 64) { return $null }
-    # Prefer zero-load PE metadata parsing (PowerShell 7 / .NET Core): never loads untrusted code into any AppDomain.
+function Get-EmbeddedManifestResources([byte[]]$PeBytes, [string[]]$ResourceNames) {
+    $result = @{}
+    if ($null -eq $PeBytes -or $PeBytes.Length -lt 64) { return $result }
+    $wanted = [System.Collections.Generic.HashSet[string]]::new($ResourceNames, [StringComparer]::Ordinal)
     $peType = [Type]::GetType('System.Reflection.PortableExecutable.PEReader, System.Reflection.Metadata', $false)
     if ($null -ne $peType) {
         $ms = New-Object System.IO.MemoryStream (,$PeBytes)
         $pe = $null
         try {
             $pe = [System.Reflection.PortableExecutable.PEReader]::new($ms)
-            if (-not $pe.HasMetadata) { return $null }
+            if (-not $pe.HasMetadata) { return $result }
             $mr = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
             $resDir = $pe.PEHeaders.CorHeader.ResourcesDirectory
-            if ($resDir.Size -le 0) { return $null }
+            if ($resDir.Size -le 0) { return $result }
             $resSec = $pe.GetSectionData($resDir.RelativeVirtualAddress)
             foreach ($h in $mr.ManifestResources) {
                 $r = $mr.GetManifestResource($h)
-                if ($r.Implementation.IsNil -and $mr.GetString($r.Name) -ceq $ResourceName) {
-                    $offset = [int]$r.Offset
-                    $br = $resSec.GetReader($offset, $resSec.Length - $offset)
-                    $len = $br.ReadInt32()
-                    if ($len -lt 0 -or $len -gt ($resSec.Length - $offset - 4)) {
-                        throw "Invalid embedded resource length for $ResourceName."
+                if ($r.Implementation.IsNil) {
+                    $rName = $mr.GetString($r.Name)
+                    if ($wanted.Contains($rName)) {
+                        $offset = [int]$r.Offset
+                        $br = $resSec.GetReader($offset, $resSec.Length - $offset)
+                        $len = $br.ReadInt32()
+                        if ($len -lt 0 -or $len -gt ($resSec.Length - $offset - 4)) {
+                            throw "Invalid embedded resource length for $rName."
+                        }
+                        $result[$rName] = $br.ReadBytes($len)
                     }
-                    return $br.ReadBytes($len)
                 }
             }
-            return $null
+            return $result
         } finally {
             if ($null -ne $pe) { $pe.Dispose() }
             $ms.Dispose()
         }
     }
-    # Windows PowerShell 5.1 (.NET Framework 4.8): ReflectionOnlyLoad never executes module initializers or code.
     $asm = [Reflection.Assembly]::ReflectionOnlyLoad($PeBytes)
-    $stream = $asm.GetManifestResourceStream($ResourceName)
-    if ($null -eq $stream) { return $null }
-    $out = New-Object System.IO.MemoryStream
-    try {
-        $stream.CopyTo($out)
-        return $out.ToArray()
-    } finally {
-        $stream.Dispose()
-        $out.Dispose()
+    foreach ($rName in $ResourceNames) {
+        $stream = $asm.GetManifestResourceStream($rName)
+        if ($null -eq $stream) { continue }
+        $out = New-Object System.IO.MemoryStream
+        try {
+            $stream.CopyTo($out)
+            $result[$rName] = $out.ToArray()
+        } finally {
+            $stream.Dispose()
+            $out.Dispose()
+        }
     }
+    return $result
 }
 
 function Get-BytesWithoutEmbeddedPayloadZip([byte[]]$Bytes) {
     try {
-        $zipBytes = Get-EmbeddedManifestResourceBytes $Bytes 'OKO.Setup.Payload.zip'
-        if ($null -eq $zipBytes) { return @{ ScanBytes = $Bytes; ZipBytes = $null } }
-        if ($zipBytes.Length -lt 32) { return @{ ScanBytes = $Bytes; ZipBytes = $zipBytes } }
-        $haystack = $latin1Enc.GetString($Bytes)
-        $needle = $latin1Enc.GetString($zipBytes)
-        $offset = $haystack.IndexOf($needle, [System.StringComparison]::Ordinal)
+        $res = Get-EmbeddedManifestResources $Bytes @('OKO.Setup.Payload.zip')
+        $zipBytes = $res['OKO.Setup.Payload.zip']
+        if ($null -eq $zipBytes -or $zipBytes.Length -lt 32) { return @{ ScanBytes = $Bytes; ZipBytes = $zipBytes } }
+        # Fast byte search for first 32 bytes of embedded ZIP
+        $offset = -1
+        $limit = $Bytes.Length - $zipBytes.Length
+        $b0 = $zipBytes[0]; $b1 = $zipBytes[1]; $b2 = $zipBytes[2]; $b3 = $zipBytes[3]
+        for ($i = 0; $i -le $limit; $i++) {
+            if ($Bytes[$i] -eq $b0 -and $Bytes[$i+1] -eq $b1 -and $Bytes[$i+2] -eq $b2 -and $Bytes[$i+3] -eq $b3) {
+                $match = $true
+                for ($j = 4; $j -lt 32; $j++) {
+                    if ($Bytes[$i + $j] -ne $zipBytes[$j]) { $match = $false; break }
+                }
+                if ($match) { $offset = $i; break }
+            }
+        }
         if ($offset -lt 0) { return @{ ScanBytes = $Bytes; ZipBytes = $zipBytes } }
         $masked = New-Object byte[] $Bytes.Length
         [Array]::Copy($Bytes, $masked, $Bytes.Length)
@@ -249,14 +319,14 @@ function Get-BytesWithoutEmbeddedPayloadZip([byte[]]$Bytes) {
     }
 }
 
-$binaryRealEmailRegex = '(?i)(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]+@(?!example\.invalid(?![A-Z0-9.-])|users\.noreply\.github\.com(?![A-Z0-9.-]))[A-Z0-9][A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,12}(?![A-Z0-9._-])'
+$binaryAuditCache = @{}
 
-function Audit-BinaryBytes([string]$Label, [byte[]]$Bytes) {
+function Audit-BinaryBytes([string]$Label, [byte[]]$Bytes, [string]$PrecomputedHash = $null) {
     $scanBytes = $Bytes
-    if ($Label -match '(?i)OKOSetup\.exe$') {
+    $isSetupExe = ($Label -match '(?i)OKOSetup\.exe$')
+    if ($isSetupExe) {
         $split = Get-BytesWithoutEmbeddedPayloadZip $Bytes
         $scanBytes = $split.ScanBytes
-        # Always audit embedded Payload.zip uncompressed (except dist\OKOSetup.exe in full mode, which section 4 audits explicitly)
         if ($null -ne $split.ZipBytes -and ($SourceOnly -or $Label -notmatch '(?i)^dist[\\/]OKOSetup\.exe$')) {
             $zms = New-Object System.IO.MemoryStream (,$split.ZipBytes)
             $ezip = New-Object System.IO.Compression.ZipArchive($zms, [System.IO.Compression.ZipArchiveMode]::Read)
@@ -264,43 +334,41 @@ function Audit-BinaryBytes([string]$Label, [byte[]]$Bytes) {
         }
     }
 
+    $hash = if (-not $isSetupExe) {
+        if ([string]::IsNullOrEmpty($PrecomputedHash)) { Compute-Sha256Hex $scanBytes } else { $PrecomputedHash }
+    } else { $null }
+
+    if ($null -ne $hash -and $binaryAuditCache.ContainsKey($hash)) {
+        foreach ($cachedCheckName in $binaryAuditCache[$hash]) {
+            Add-Finding $Label $cachedCheckName 'Forbidden binary content matched (value redacted).'
+        }
+        return
+    }
+
     $latin1 = $latin1Enc.GetString($scanBytes)
     $utf16Even = [System.Text.Encoding]::Unicode.GetString($scanBytes)
     $utf16Odd = if ($scanBytes.Length -gt 1) { [System.Text.Encoding]::Unicode.GetString($scanBytes, 1, $scanBytes.Length - 1) } else { '' }
 
-    $binaryTextPatterns = foreach ($pat in $textPatterns) {
-        if ($pat.Name -eq 'RealEmailAddress') {
-            @{ Name = 'RealEmailAddress'; Regex = $binaryRealEmailRegex }
-        } else {
-            $pat
-        }
-    }
-    $checks = @($binaryTextPatterns) + @(
-        @{ Name = 'AbsoluteUserPath'; Regex = '(?i)[A-Z]:[\\/]{1,2}Users[\\/]' },
-        @{ Name = 'FileUriAbsolutePath'; Regex = '(?i)file:/+[A-Z]:/' },
-        @{ Name = 'SensitivityLabel'; Regex = '(?i)MSIP_Label_|<[^>]*SensitivityLabel' },
-        @{ Name = 'HardcodedSecret'; Regex = '(?i)ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}' }
-    )
-    if ($currentUserName -and $currentUserName.Length -ge 3) {
-        $escapedUser = [Regex]::Escape($currentUserName)
-        $checks += @{ Name = 'LocalMachineUsername'; Regex = "(?i)[\\/]$escapedUser[\\/]" }
-    }
-    foreach ($chk in $checks) {
-        if ([Regex]::IsMatch($latin1, $chk.Regex) -or
-            [Regex]::IsMatch($utf16Even, $chk.Regex) -or
-            [Regex]::IsMatch($utf16Odd, $chk.Regex)) {
+    $matchedNames = New-Object System.Collections.Generic.List[string]
+    foreach ($chk in $binaryChecks) {
+        if ($chk.Rx.IsMatch($latin1) -or
+            $chk.Rx.IsMatch($utf16Even) -or
+            $chk.Rx.IsMatch($utf16Odd)) {
+            $matchedNames.Add($chk.Name)
             Add-Finding $Label $chk.Name 'Forbidden binary content matched (value redacted).'
         }
     }
+    if ($null -ne $hash) {
+        $binaryAuditCache[$hash] = $matchedNames.ToArray()
+    }
 }
 
-function Audit-ZipEntries([string]$Label, [System.IO.Compression.ZipArchive]$Zip, [bool]$IsOfficePackage) {
+function Audit-ZipEntries([string]$Label, [System.IO.Compression.ZipArchive]$Zip, [bool]$IsOfficePackage, [hashtable]$HashMapOut = $null) {
     $seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $Zip.Entries) {
         $name = $entry.FullName
         if ($name.EndsWith('/')) { continue }
 
-        # Structural ZIP safety checks (duplicate entries, path traversal, backslashes, drive letters)
         if (-not $seenNames.Add($name)) {
             Add-Finding "${Label}!$name" 'DuplicateZipEntry' 'Duplicate case-insensitive ZIP entry detected.'
         }
@@ -312,6 +380,9 @@ function Audit-ZipEntries([string]$Label, [System.IO.Compression.ZipArchive]$Zip
         }
 
         $bytes = Read-ZipEntryBytesBounded $entry
+        if ($null -ne $HashMapOut) {
+            $HashMapOut[$name] = Compute-Sha256Hex $bytes
+        }
         $entryLabel = "${Label}!$name"
 
         if ($IsOfficePackage) {
@@ -368,12 +439,12 @@ function Audit-ZipEntries([string]$Label, [System.IO.Compression.ZipArchive]$Zip
         }
 
         if ($name -match '(?i)\.(dll|exe)$') {
-            Audit-BinaryBytes $entryLabel $bytes
+            $h = if ($null -ne $HashMapOut) { $HashMapOut[$name] } else { Compute-Sha256Hex $bytes }
+            Audit-BinaryBytes $entryLabel $bytes $h
         } elseif ($name -match '(?i)\.(xml|json|txt|rels)$') {
             $txt = [System.Text.Encoding]::UTF8.GetString($bytes)
             foreach ($pat in $textPatterns) {
-                $m = [Regex]::Match($txt, $pat.Regex)
-                if ($m.Success) { Add-Finding $entryLabel $pat.Name 'Forbidden archive content matched (value redacted).' }
+                if ($pat.Rx.IsMatch($txt)) { Add-Finding $entryLabel $pat.Name 'Forbidden archive content matched (value redacted).' }
             }
         } else {
             Audit-BinaryBytes $entryLabel $bytes
@@ -381,72 +452,69 @@ function Audit-ZipEntries([string]$Label, [System.IO.Compression.ZipArchive]$Zip
     }
 }
 
-function Audit-ZipOrOfficePackage([string]$ArchivePath) {
-    $rel = $ArchivePath.Substring($RepoRoot.Length + 1)
+function Audit-ZipOrOfficePackage([string]$ArchivePath, [hashtable]$HashMapOut = $null) {
+    $rel = $ArchivePath.Substring($repoRootLen)
     $ext = [IO.Path]::GetExtension($ArchivePath).ToLowerInvariant()
     $isOffice = $ext -in @('.xlsx', '.docx', '.pptx', '.xlam', '.dotm', '.ppam')
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
-        Audit-ZipEntries $rel $zip $isOffice
+        Audit-ZipEntries $rel $zip $isOffice $HashMapOut
     } finally {
         $zip.Dispose()
     }
 }
 
-# Check build/test outputs as well as packaged copies. Repeated identical binaries need only one scan.
-$seenBinaryHashes = New-Object 'System.Collections.Generic.HashSet[string]'
-Get-ChildItem -LiteralPath $RepoRoot -Recurse -File | Where-Object {
-    $_.Extension -in @('.dll','.exe','.pdb') -and $_.FullName.Substring($RepoRoot.Length + 1) -notmatch '^\.git\\'
-} | ForEach-Object {
-    $bytes = [IO.File]::ReadAllBytes($_.FullName)
-    if ($seenBinaryHashes.Add((Compute-Sha256Hex $bytes))) { Audit-BinaryBytes ($_.FullName.Substring($RepoRoot.Length + 1)) $bytes }
-}
-
-# 4. Audit dist artifacts, embedded Payload.zip inside OKOSetup.exe, manifest SHA-256 parity, and Prompt_*.txt parity
-$distDir = Join-Path $RepoRoot 'dist'
-if (-not $SourceOnly -and (Test-Path $distDir)) {
-    Get-ChildItem -Path $distDir -Recurse -File | ForEach-Object {
-        $rel = $_.FullName.Substring($RepoRoot.Length + 1)
-        $ext = $_.Extension.ToLowerInvariant()
-        if ($ext -in @('.exe', '.dll')) {
-            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
-            if ($seenBinaryHashes.Add((Compute-Sha256Hex $bytes))) {
-                Audit-BinaryBytes $rel $bytes
-            }
-        } elseif ($ext -in @('.zip', '.xlsx', '.docx', '.pptx', '.xlam', '.dotm', '.ppam')) {
-            Audit-ZipOrOfficePackage $_.FullName
-        } elseif ($ext -in @('.json', '.xml', '.txt')) {
-            $txt = [System.IO.File]::ReadAllText($_.FullName)
-            foreach ($pat in $textPatterns) {
-                $m = [Regex]::Match($txt, $pat.Regex)
-                if ($m.Success) { Add-Finding $rel $pat.Name 'Forbidden artefact content matched (value redacted).' }
-            }
-        }
+try {
+    # Scan binaries across workspace (SHA-256 cached; replays findings per container)
+    foreach ($bf in $binaryFiles) {
+        $bytes = [IO.File]::ReadAllBytes($bf.FullName)
+        Audit-BinaryBytes ($bf.FullName.Substring($repoRootLen)) $bytes
     }
 
-    # Verify manifest SHA-256 checksums, portable ZIP inventory, and Prompt_*.txt byte-for-byte source parity
-    $manifestPath = Join-Path $distDir 'manifest.json'
-    $portableZip = Get-ChildItem -Path $distDir -Filter 'OKO-*-portable.zip' -File | Select-Object -First 1
-    if ((Test-Path $manifestPath) -and $portableZip) {
-        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        $zip = [System.IO.Compression.ZipFile]::OpenRead($portableZip.FullName)
-        try {
+    # 4. Audit dist artifacts, portable ZIP (single pass), embedded Payload.zip inside OKOSetup.exe, manifest SHA-256 & inventory parity
+    $distDir = Join-Path $RepoRoot 'dist'
+    $manifest = $null
+    if (-not $SourceOnly -and (Test-Path $distDir)) {
+        $manifestPath = Join-Path $distDir 'manifest.json'
+        $portableZip = Get-ChildItem -Path $distDir -Filter 'OKO-*-portable.zip' -File | Select-Object -First 1
+        $portableHashMap = @{}
+
+        Get-ChildItem -Path $distDir -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($repoRootLen)
+            $ext = $_.Extension.ToLowerInvariant()
+            if ($ext -in @('.exe', '.dll')) {
+                $bytes = [IO.File]::ReadAllBytes($_.FullName)
+                Audit-BinaryBytes $rel $bytes
+            } elseif ($ext -in @('.zip', '.xlsx', '.docx', '.pptx', '.xlam', '.dotm', '.ppam')) {
+                if ($null -ne $portableZip -and $_.FullName -ieq $portableZip.FullName) {
+                    Audit-ZipOrOfficePackage $_.FullName $portableHashMap
+                } else {
+                    Audit-ZipOrOfficePackage $_.FullName
+                }
+            } elseif ($ext -in @('.json', '.xml', '.txt')) {
+                $txt = [System.IO.File]::ReadAllText($_.FullName)
+                foreach ($pat in $textPatterns) {
+                    if ($pat.Rx.IsMatch($txt)) { Add-Finding $rel $pat.Name 'Forbidden artefact content matched (value redacted).' }
+                }
+            }
+        }
+
+        if ((Test-Path $manifestPath) -and $portableZip) {
+            $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
             $portableExtras = if ($manifest.PSObject.Properties['PortableFiles'] -and $manifest.PortableFiles) { @($manifest.PortableFiles) } else { @() }
             $expectedFiles = @($manifest.Files | ForEach-Object { $_.FileName }) + @($portableExtras | ForEach-Object { $_.FileName }) + @('manifest.json')
-            $actualFiles = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith('/') } | ForEach-Object { $_.FullName })
+            $actualFiles = @($portableHashMap.Keys)
             $diff = Compare-Object ($expectedFiles | Sort-Object) ($actualFiles | Sort-Object)
             if ($diff) {
                 Add-Finding $portableZip.Name 'ManifestInventoryMismatch' 'Portable ZIP file inventory differs from manifest.json.'
             }
 
             foreach ($rec in (@($manifest.Files) + @($portableExtras))) {
-                $entry = $zip.GetEntry($rec.FileName)
-                if ($null -eq $entry) {
+                if (-not $portableHashMap.ContainsKey($rec.FileName)) {
                     Add-Finding $portableZip.Name 'MissingPayloadFile' "Missing manifest file $($rec.FileName)"
                     continue
                 }
-                $bytes = Read-ZipEntryBytesBounded $entry
-                $actualHash = Compute-Sha256Hex $bytes
+                $actualHash = $portableHashMap[$rec.FileName]
                 if ($actualHash -ne $rec.Sha256.ToLowerInvariant()) {
                     Add-Finding "$($portableZip.Name)!$($rec.FileName)" 'Sha256Mismatch' "Expected $($rec.Sha256), actual $actualHash"
                 }
@@ -463,48 +531,54 @@ if (-not $SourceOnly -and (Test-Path $distDir)) {
                 }
             }
             Write-Host "[OK] Manifest SHA-256, portable ZIP inventory ($($manifest.Files.Count) core + $($portableExtras.Count) portable files), and Prompt_*.txt parity verified."
-        } finally {
-            $zip.Dispose()
         }
     }
-}
 
-if (-not $SourceOnly) {
-    foreach ($required in @('manifest.json','OKOSetup.exe')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $distDir $required))) { Add-Finding $required 'MissingArtifact' 'Required release artefact is missing.' }
-    }
-    if (@(Get-ChildItem -LiteralPath $distDir -Filter 'OKO-*-portable.zip' -File -ErrorAction SilentlyContinue).Count -ne 1) {
-        Add-Finding 'dist' 'PortableInventory' 'Exactly one portable archive is required.'
-    }
-    if (Test-Path -LiteralPath $setupExe) {
-        try {
-            $setupBytes = [IO.File]::ReadAllBytes($setupExe)
-            $payloadBytes = Get-EmbeddedManifestResourceBytes $setupBytes 'OKO.Setup.Payload.zip'
-            if ($null -eq $payloadBytes) { throw 'Embedded payload resource is missing.' }
-            $payload = New-Object System.IO.MemoryStream (,$payloadBytes)
-            $embeddedZip = $null
+    if (-not $SourceOnly) {
+        foreach ($required in @('manifest.json','OKOSetup.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $distDir $required))) { Add-Finding $required 'MissingArtifact' 'Required release artefact is missing.' }
+        }
+        if (@(Get-ChildItem -LiteralPath $distDir -Filter 'OKO-*-portable.zip' -File -ErrorAction SilentlyContinue).Count -ne 1) {
+            Add-Finding 'dist' 'PortableInventory' 'Exactly one portable archive is required.'
+        }
+        if (Test-Path -LiteralPath $setupExe) {
             try {
-                $embeddedZip = New-Object IO.Compression.ZipArchive($payload, [IO.Compression.ZipArchiveMode]::Read)
-                Audit-ZipEntries 'OKOSetup.exe!Payload.zip' $embeddedZip $false
-            } finally {
-                if ($null -ne $embeddedZip) { $embeddedZip.Dispose() }
-                $payload.Dispose()
-            }
-            $manifestBytes = Get-EmbeddedManifestResourceBytes $setupBytes 'OKO.Setup.manifest.json'
-            if ($null -eq $manifestBytes) { throw 'Embedded manifest resource is missing.' }
-            $embeddedJson = [System.Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF)
-            $outerJson = [IO.File]::ReadAllText((Join-Path $distDir 'manifest.json'))
-            if ($embeddedJson -cne $outerJson) { throw 'Embedded and external manifests differ.' }
-        } catch { Add-Finding 'OKOSetup.exe' 'EmbeddedAudit' $_.Exception.Message }
+                $setupBytes = [IO.File]::ReadAllBytes($setupExe)
+                $embeddedRes = Get-EmbeddedManifestResources $setupBytes @('OKO.Setup.Payload.zip', 'OKO.Setup.manifest.json')
+                $payloadBytes = $embeddedRes['OKO.Setup.Payload.zip']
+                if ($null -eq $payloadBytes) { throw 'Embedded payload resource is missing.' }
+                $payloadHashMap = @{}
+                $payload = New-Object System.IO.MemoryStream (,$payloadBytes)
+                $embeddedZip = $null
+                try {
+                    $embeddedZip = New-Object IO.Compression.ZipArchive($payload, [IO.Compression.ZipArchiveMode]::Read)
+                    Audit-ZipEntries 'OKOSetup.exe!Payload.zip' $embeddedZip $false $payloadHashMap
+                } finally {
+                    if ($null -ne $embeddedZip) { $embeddedZip.Dispose() }
+                    $payload.Dispose()
+                }
+                if ($null -ne $manifest) {
+                    $expectedCore = @($manifest.Files | ForEach-Object { $_.FileName })
+                    $payloadDiff = Compare-Object ($expectedCore | Sort-Object) (@($payloadHashMap.Keys) | Sort-Object)
+                    if ($payloadDiff) {
+                        Add-Finding 'OKOSetup.exe!Payload.zip' 'PayloadInventoryMismatch' 'Embedded Payload.zip file inventory differs from manifest.json.'
+                    }
+                }
+                $manifestBytes = $embeddedRes['OKO.Setup.manifest.json']
+                if ($null -eq $manifestBytes) { throw 'Embedded manifest resource is missing.' }
+                $embeddedJson = [System.Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF)
+                $outerJson = [IO.File]::ReadAllText((Join-Path $distDir 'manifest.json'))
+                if ($embeddedJson -cne $outerJson) { throw 'Embedded and external manifests differ.' }
+            } catch { Add-Finding 'OKOSetup.exe' 'EmbeddedAudit' $_.Exception.Message }
+        }
     }
-}
 
-# 5. Also audit any Office files anywhere in workspace
-Get-ChildItem -Path $RepoRoot -Recurse -File | Where-Object {
-    $rel = $_.FullName.Substring($RepoRoot.Length + 1)
-    -not ($rel -match '^(?:\.git|dist)\\') -and ($_.Extension.ToLowerInvariant() -in @('.xlsx', '.docx', '.pptx', '.xlam', '.dotm', '.ppam'))
-} | ForEach-Object {
-    Audit-ZipOrOfficePackage $_.FullName
+    # 5. Audit Office files anywhere in workspace
+    foreach ($of in $officeFiles) {
+        Audit-ZipOrOfficePackage $of.FullName
+    }
+} finally {
+    if ($null -ne $sharedSha256) { $sharedSha256.Dispose() }
 }
 
 Write-Host ''

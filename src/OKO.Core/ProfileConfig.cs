@@ -211,57 +211,41 @@ namespace OKO.Core
 
         public static bool IsSafeCurrencySymbol(string value)
         {
-            if (string.IsNullOrWhiteSpace(value) || value.Length > 5) return false;
-            for (int i = 0; i < value.Length; i++)
-            {
-                char ch = value[i];
-                if (char.IsControl(ch) || ch == '"' || ch == ';' || ch == '\\') return false;
-            }
-            return true;
+            return OKO.Shared.LocalPathGuard.IsSafeCurrencySymbol(value);
         }
 
         public static bool IsSafeNonSendBccGuard(string value)
         {
-            if (string.IsNullOrWhiteSpace(value) || value.Length > 128) return false;
-            string trimmed = value.Trim();
-            if (trimmed.IndexOf('@') >= 0) return false; // Never permit a resolvable SMTP address as the non-send safety guard
-            for (int i = 0; i < trimmed.Length; i++)
-            {
-                char ch = trimmed[i];
-                if (char.IsControl(ch) || ch == ';' || ch == ',') return false;
-            }
-            return true;
+            return OKO.Shared.LocalPathGuard.IsSafeNonSendBccGuard(value);
         }
 
         public static bool IsSafeLocalProfilePath(string path)
         {
-            if (string.IsNullOrWhiteSpace(path)) return false;
-            string trimmed = path.Trim();
-            if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+            if (!OKO.Shared.LocalPathGuard.TryValidateLocalPath(
+                    path,
+                    rejectDriveRoot: true,
+                    checkAncestorsForReparsePoints: true,
+                    out string safePath,
+                    out _))
             {
-                return false; // Reject UNC/SMB paths to prevent outbound NTLM credential leaks
+                return false;
             }
-            string ext = Path.GetExtension(trimmed) ?? string.Empty;
+            string ext = Path.GetExtension(safePath) ?? string.Empty;
             return string.Equals(ext, ".json", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(ext, ".ini", StringComparison.OrdinalIgnoreCase);
         }
 
-        public static ProfileConfig LoadFromFile(string path)
+        public static ProfileConfig LoadFromBytes(byte[] bytes, string sourcePath)
         {
-            if (!IsSafeLocalProfilePath(path) || !File.Exists(path))
+            if (bytes == null || bytes.Length == 0 || bytes.Length > MaxProfileFileBytes)
             {
                 return CreateDefault();
             }
-
             try
             {
-                var info = new FileInfo(path);
-                if (info.Length <= 0 || info.Length > MaxProfileFileBytes)
-                {
-                    return CreateDefault();
-                }
-                string content = File.ReadAllText(path);
-                string ext = Path.GetExtension(path) ?? string.Empty;
+                string content = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: false).GetString(bytes);
+                if (content.Length > 0 && content[0] == '\uFEFF') content = content.Substring(1);
+                string ext = Path.GetExtension(sourcePath ?? string.Empty) ?? string.Empty;
                 ProfileConfig parsed;
                 if (string.Equals(ext, ".ini", StringComparison.OrdinalIgnoreCase) ||
                     (!content.TrimStart().StartsWith("{", StringComparison.Ordinal) && content.Contains("=")))
@@ -274,12 +258,37 @@ namespace OKO.Core
                 }
                 if (parsed.IsExternalProfileLoaded)
                 {
-                    parsed.SourcePath = path;
+                    parsed.SourcePath = sourcePath;
                 }
                 return parsed;
             }
             catch (Exception ex)
             {
+                ProfileConfig fallback = CreateDefault();
+                fallback.ValidationErrors.Add("Failed to parse profile file: " + ex.Message);
+                return fallback;
+            }
+        }
+
+        public static ProfileConfig LoadFromFile(string path)
+        {
+            if (!IsSafeLocalProfilePath(path))
+            {
+                return CreateDefault();
+            }
+
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    return CreateDefault();
+                }
+                byte[] bytes = OKO.Shared.LocalPathGuard.ReadBoundedBytes(path, (int)MaxProfileFileBytes);
+                return LoadFromBytes(bytes, path);
+            }
+            catch (Exception ex)
+            {
+                OkoDiagnostics.LogException("ProfileConfig.LoadFromFile", ex);
                 ProfileConfig fallback = CreateDefault();
                 fallback.ValidationErrors.Add("Failed to read profile file: " + ex.Message);
                 return fallback;

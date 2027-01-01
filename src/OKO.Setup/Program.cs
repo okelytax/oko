@@ -45,16 +45,31 @@ namespace OKO.Setup
                 else if (a.Equals("--install", StringComparison.OrdinalIgnoreCase) || a.Equals("/install", StringComparison.OrdinalIgnoreCase)) install = true;
                 else if (a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase) || a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase)) uninstall = true;
                 else if (a.Equals("--status", StringComparison.OrdinalIgnoreCase)) status = true;
-                else if (a.Equals("--import-profile", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) importProfilePath = args[++i];
+                else if (a.Equals("--import-profile", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryReadOptionValue(args, ref i, a, out importProfilePath)) return 2;
+                }
                 else if (a.Equals("--remove-profile", StringComparison.OrdinalIgnoreCase)) removeProfile = true;
-                else if (a.Equals("--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) dataDir = args[++i];
-                else if (a.Equals("--timezone", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { timeZoneId = args[++i]; hasTimeZoneArg = true; }
-                else if (a.Equals("--timezone-label", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) { timeZoneLabel = args[++i]; hasTimeZoneArg = true; }
+                else if (a.Equals("--data-dir", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryReadOptionValue(args, ref i, a, out dataDir)) return 2;
+                }
+                else if (a.Equals("--timezone", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryReadOptionValue(args, ref i, a, out timeZoneId)) return 2;
+                    hasTimeZoneArg = true;
+                }
+                else if (a.Equals("--timezone-label", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryReadOptionValue(args, ref i, a, out timeZoneLabel, allowEmpty: true)) return 2;
+                    hasTimeZoneArg = true;
+                }
                 else if (a.Equals("--enable-excel-audit", StringComparison.OrdinalIgnoreCase)) { enableExcelAudit = true; hasExcelAuditArg = true; }
                 else if (a.Equals("--disable-excel-audit", StringComparison.OrdinalIgnoreCase)) { enableExcelAudit = false; hasExcelAuditArg = true; }
-                else if (a.Equals("--excel-audit", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (a.Equals("--excel-audit", StringComparison.OrdinalIgnoreCase))
                 {
-                    string val = args[++i].Trim();
+                    if (!TryReadOptionValue(args, ref i, a, out string rawVal)) return 2;
+                    string val = rawVal.Trim();
                     if (val.Equals("on", StringComparison.OrdinalIgnoreCase) ||
                         val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
                         val.Equals("1", StringComparison.OrdinalIgnoreCase))
@@ -77,17 +92,26 @@ namespace OKO.Setup
                 }
                 else if (a.Equals("--purge-settings", StringComparison.OrdinalIgnoreCase)) purgeSettings = true;
                 else if (a.Equals("--quiet", StringComparison.OrdinalIgnoreCase) || a.Equals("-q", StringComparison.OrdinalIgnoreCase)) quiet = true;
-                else if (a.Equals("--install-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) installDir = args[++i];
-                else if (a.Equals("--hosts", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (a.Equals("--install-dir", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (!TryReadOptionValue(args, ref i, a, out installDir)) return 2;
+                }
+                else if (a.Equals("--hosts", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryReadOptionValue(args, ref i, a, out string rawHosts)) return 2;
                     hosts = new HashSet<string>(
-                        args[++i].Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()),
+                        rawHosts.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()),
                         StringComparer.OrdinalIgnoreCase);
                 }
                 else if (a.Equals("--help", StringComparison.OrdinalIgnoreCase) || a.Equals("-h", StringComparison.OrdinalIgnoreCase) || a.Equals("/?", StringComparison.OrdinalIgnoreCase))
                 {
                     PrintUsage();
                     return 0;
+                }
+                else
+                {
+                    Console.Error.WriteLine($"Unknown option: '{a}'. Run OKOSetup.exe --help for usage.");
+                    return 2;
                 }
             }
 
@@ -159,6 +183,30 @@ namespace OKO.Setup
                 Console.WriteLine(report.FormatText());
             }
             return report.Success ? 0 : 1;
+        }
+
+        private static bool TryReadOptionValue(string[] args, ref int index, string flagName, out string value, bool allowEmpty = false)
+        {
+            value = null;
+            if (index + 1 >= args.Length)
+            {
+                Console.Error.WriteLine($"Missing required value for {flagName}.");
+                return false;
+            }
+            string candidate = args[index + 1];
+            if (!allowEmpty && (string.IsNullOrWhiteSpace(candidate) || candidate.StartsWith("--", StringComparison.Ordinal)))
+            {
+                Console.Error.WriteLine($"Missing or invalid value for {flagName}: '{candidate}'.");
+                return false;
+            }
+            if (allowEmpty && candidate.StartsWith("--", StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine($"Missing value for {flagName} before '{candidate}'.");
+                return false;
+            }
+            index++;
+            value = candidate;
+            return true;
         }
 
         private static void PrintUsage()

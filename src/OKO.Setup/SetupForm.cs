@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace OKO.Setup
@@ -22,9 +23,11 @@ namespace OKO.Setup
         private readonly TextBox _txtTimeZoneLabel;
         private readonly Label _lblAutoZoneHint;
         private readonly TextBox _txtLog;
+        private readonly Button[] _actionButtons;
         private readonly Font _uiFont;
         private readonly Font _titleFont;
         private readonly Font _logFont;
+        private bool _busy;
 
         public SetupForm()
         {
@@ -42,7 +45,7 @@ namespace OKO.Setup
 
             var lblTitle = new Label
             {
-                Text = "OKO — Per-User Desktop Installer",
+                Text = "OKO - Per-User Desktop Installer",
                 Font = _titleFont,
                 Left = 16,
                 Top = 12,
@@ -77,6 +80,9 @@ namespace OKO.Setup
             _chkHosts.Items.Add("PowerPoint", true);
             _chkHosts.Items.Add("Outlook", true);
 
+            // Load persisted settings once on startup
+            InstallerEngine.LoadInstallPreferences(null, out string savedTzId, out string savedTzLabel, out bool savedExcelAudit);
+
             var lblExcelOpt = new Label { Text = "Excel audit tools:", Left = 16, Top = 190, Width = 155 };
             _chkExcelAudit = new CheckBox
             {
@@ -85,7 +91,7 @@ namespace OKO.Setup
                 Top = 188,
                 Width = 443,
                 Height = 22,
-                Checked = InstallerEngine.LoadExcelAuditPreference(null)
+                Checked = savedExcelAudit
             };
             _lblExcelAuditHint = new Label
             {
@@ -100,7 +106,7 @@ namespace OKO.Setup
             };
             _chkHosts.ItemCheck += (s, e) =>
             {
-                if (e.Index == 0) // Excel
+                if (e.Index == 0)
                 {
                     bool excelEnabled = e.NewValue == CheckState.Checked;
                     _chkExcelAudit.Enabled = excelEnabled;
@@ -116,18 +122,26 @@ namespace OKO.Setup
                 Width = 443,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
-            _cmbTimeZone.Items.Add(new TimeZoneChoiceItem
-            {
-                Id = string.Empty,
-                Display = $"Follow Windows system time zone (Automatic — {TimeZoneInfo.Local.DisplayName})"
-            });
-            foreach (TimeZoneInfo tz in TimeZoneInfo.GetSystemTimeZones())
+            _cmbTimeZone.BeginUpdate();
+            try
             {
                 _cmbTimeZone.Items.Add(new TimeZoneChoiceItem
                 {
-                    Id = tz.Id,
-                    Display = tz.DisplayName
+                    Id = string.Empty,
+                    Display = $"Follow Windows system time zone (Automatic - {TimeZoneInfo.Local.DisplayName})"
                 });
+                foreach (TimeZoneInfo tz in TimeZoneInfo.GetSystemTimeZones())
+                {
+                    _cmbTimeZone.Items.Add(new TimeZoneChoiceItem
+                    {
+                        Id = tz.Id,
+                        Display = tz.DisplayName
+                    });
+                }
+            }
+            finally
+            {
+                _cmbTimeZone.EndUpdate();
             }
 
             var lblTzLabel = new Label { Text = "Time label (optional):", Left = 16, Top = 270, Width = 155 };
@@ -141,7 +155,6 @@ namespace OKO.Setup
                 AutoEllipsis = true
             };
 
-            InstallerEngine.LoadTimeZonePreference(null, out string savedTzId, out string savedTzLabel);
             int selectedTzIdx = 0;
             if (!string.IsNullOrWhiteSpace(savedTzId))
             {
@@ -168,6 +181,8 @@ namespace OKO.Setup
             var btnImportProfile = new Button { Text = "Import Brand Profile (.json)...", Left = 16, Top = 346, Width = 280, Height = 30 };
             var btnResetProfile = new Button { Text = "Reset Brand Profile to Neutral", Left = 308, Top = 346, Width = 310, Height = 30 };
 
+            _actionButtons = new[] { btnBrowse, btnValidate, btnInstall, btnUninstall, btnStatus, btnImportProfile, btnResetProfile };
+
             _txtLog = new TextBox
             {
                 Multiline = true,
@@ -181,43 +196,62 @@ namespace OKO.Setup
                 Height = 220
             };
 
-            btnValidate.Click += (s, e) => RunAndDisplay(() => InstallerEngine.ValidateOnly(_txtInstallDir.Text));
-            btnInstall.Click += (s, e) => RunAndDisplay(() => InstallerEngine.Install(
-                _txtInstallDir.Text,
-                GetSelectedHosts(),
-                GetSelectedTimeZoneId(),
-                _txtTimeZoneLabel.Text,
-                applyTimeZone: true,
-                enableExcelAudit: _chkExcelAudit.Checked,
-                applyExcelAudit: true));
+            btnValidate.Click += (s, e) =>
+            {
+                string dir = _txtInstallDir.Text;
+                RunAndDisplayAsync(() => InstallerEngine.ValidateOnly(dir));
+            };
+            btnInstall.Click += (s, e) =>
+            {
+                string dir = _txtInstallDir.Text;
+                HashSet<string> hosts = GetSelectedHosts();
+                string tzId = GetSelectedTimeZoneId();
+                string tzLabel = _txtTimeZoneLabel.Text;
+                bool excelAudit = _chkExcelAudit.Checked;
+                RunAndDisplayAsync(() => InstallerEngine.Install(
+                    dir,
+                    hosts,
+                    tzId,
+                    tzLabel,
+                    applyTimeZone: true,
+                    enableExcelAudit: excelAudit,
+                    applyExcelAudit: true));
+            };
             btnUninstall.Click += (s, e) =>
             {
                 if (MessageBox.Show(this,
                     "Uninstall OKO add-ins and remove installed binaries?\n\nYour personal settings, custom prompts, and brand profile will be kept.",
-                    "OKO Setup — Confirm Uninstall",
+                    "OKO Setup - Confirm Uninstall",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question) == DialogResult.Yes)
                 {
-                    RunAndDisplay(() => InstallerEngine.Uninstall(_txtInstallDir.Text));
+                    string dir = _txtInstallDir.Text;
+                    RunAndDisplayAsync(() => InstallerEngine.Uninstall(dir));
                 }
             };
-            btnStatus.Click += (s, e) => RunAndDisplay(() => InstallerEngine.GetStatus(_txtInstallDir.Text));
+            btnStatus.Click += (s, e) =>
+            {
+                string dir = _txtInstallDir.Text;
+                RunAndDisplayAsync(() => InstallerEngine.GetStatus(dir));
+            };
             btnImportProfile.Click += (s, e) =>
             {
                 using (var ofd = new OpenFileDialog
                 {
                     Title = "Select an OKO Brand Profile (profile.json or OfficeProfile.ini)",
                     Filter = "OKO Brand Profile (*.json;*.ini)|*.json;*.ini|JSON files (*.json)|*.json|INI files (*.ini)|*.ini|All files (*.*)|*.*",
-                    RestoreDirectory = true
+                    RestoreDirectory = true,
+                    DereferenceLinks = false
                 })
                 {
                     if (ofd.ShowDialog(this) == DialogResult.OK)
                     {
-                        RunAndDisplay(() => InstallerEngine.ImportProfile(ofd.FileName));
+                        string path = ofd.FileName;
+                        RunAndDisplayAsync(() => InstallerEngine.ImportProfile(path));
                     }
                 }
             };
-            btnResetProfile.Click += (s, e) => RunAndDisplay(() => InstallerEngine.RemoveImportedProfile());
+            btnResetProfile.Click += (s, e) => RunAndDisplayAsync(() => InstallerEngine.RemoveImportedProfile());
 
             Controls.AddRange(new Control[]
             {
@@ -243,10 +277,15 @@ namespace OKO.Setup
 
         private void UpdateAutoZoneHint()
         {
-            string autoLabel = InstallerEngine.ResolveAutoTimeZoneLabel(GetSelectedTimeZoneId());
-            _lblAutoZoneHint.Text = string.IsNullOrWhiteSpace(_txtTimeZoneLabel.Text)
-                ? $"Blank = auto ({autoLabel})"
-                : $"Custom label: {_txtTimeZoneLabel.Text.Trim()}";
+            if (string.IsNullOrWhiteSpace(_txtTimeZoneLabel.Text))
+            {
+                string autoLabel = InstallerEngine.ResolveAutoTimeZoneLabel(GetSelectedTimeZoneId());
+                _lblAutoZoneHint.Text = $"Blank = auto ({autoLabel})";
+            }
+            else
+            {
+                _lblAutoZoneHint.Text = $"Custom label: {_txtTimeZoneLabel.Text.Trim()}";
+            }
         }
 
         private HashSet<string> GetSelectedHosts()
@@ -259,17 +298,38 @@ namespace OKO.Setup
             return set;
         }
 
-        private void RunAndDisplay(Func<SetupReport> op)
+        private async void RunAndDisplayAsync(Func<SetupReport> op)
         {
+            if (_busy) return;
+            _busy = true;
+            SetBusyUi(true);
+            _txtLog.Text = "Working...";
             try
             {
-                SetupReport rep = op();
-                _txtLog.Text = rep.FormatText();
+                SetupReport rep = await Task.Run(op);
+                if (!IsDisposed)
+                {
+                    _txtLog.Text = rep.FormatText();
+                }
             }
             catch (Exception ex)
             {
-                _txtLog.Text = "ERROR: " + ex.Message;
+                if (!IsDisposed)
+                {
+                    _txtLog.Text = "ERROR: " + ex.Message;
+                }
             }
+            finally
+            {
+                _busy = false;
+                if (!IsDisposed) SetBusyUi(false);
+            }
+        }
+
+        private void SetBusyUi(bool busy)
+        {
+            UseWaitCursor = busy;
+            foreach (Button b in _actionButtons) b.Enabled = !busy;
         }
 
         protected override void Dispose(bool disposing)

@@ -155,32 +155,71 @@ namespace OKO.Excel.Audit
                     ComHelper.SafeRelease((object)wbNames);
                 }
 
-                // Capture all Worksheets via indexed loop with deterministic RCW release
+                // Capture Worksheets via indexed loop with deterministic RCW release.
+                // When Scan Active Sheet is requested, capture only the active worksheet's grid (with lightweight stubs
+                // for other sheets if needed) unless the active sheet is a Chart sheet, in which case capture all sheets.
                 dynamic worksheets = null;
                 try
                 {
                     worksheets = wb.Worksheets;
                     int wsCount = Convert.ToInt32(worksheets.Count);
-                    for (int idx = 1; idx <= wsCount; idx++)
+                    bool filterToActiveSheet = !compareOnly &&
+                        opts.Scope == AuditScanScope.ActiveSheet &&
+                        !string.IsNullOrWhiteSpace(opts.ActiveSheetName);
+                    bool activeSheetMatched = false;
+
+                    if (filterToActiveSheet)
                     {
-                        dynamic ws = null;
-                        try
+                        for (int idx = 1; idx <= wsCount; idx++)
                         {
-                            ws = worksheets[idx];
-                            var sheetSnap = CaptureWorksheet(ws, idx, opts.MaxCellsPerSheet, compareOnly);
-                            snap.Sheets.Add(sheetSnap);
-                            if (sheetSnap.WasTruncated)
+                            dynamic ws = null;
+                            try
                             {
-                                snap.Warnings.Add($"Sheet '{sheetSnap.Name}' exceeded scan limits ({MaxScanRows:N0} rows, {MaxScanCols:N0} cols, or {opts.MaxCellsPerSheet:N0} cells) and was capped for responsiveness.");
+                                ws = worksheets[idx];
+                                string wsName = SafeString(() => ws.Name) ?? string.Empty;
+                                if (string.Equals(wsName, opts.ActiveSheetName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    activeSheetMatched = true;
+                                    var sheetSnap = CaptureWorksheet(ws, idx, opts.MaxCellsPerSheet, compareOnly);
+                                    snap.Sheets.Add(sheetSnap);
+                                    if (sheetSnap.WasTruncated)
+                                    {
+                                        snap.Warnings.Add($"Sheet '{sheetSnap.Name}' exceeded scan limits ({MaxScanRows:N0} rows, {MaxScanCols:N0} cols, or {opts.MaxCellsPerSheet:N0} cells) and was capped for responsiveness.");
+                                    }
+                                    break;
+                                }
+                            }
+                            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
+                            finally
+                            {
+                                ComHelper.SafeRelease((object)ws);
                             }
                         }
-                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
+                    }
+
+                    if (!activeSheetMatched)
+                    {
+                        for (int idx = 1; idx <= wsCount; idx++)
                         {
-                            snap.Warnings.Add($"Could not inspect sheet #{idx}: {ex.Message}");
-                        }
-                        finally
-                        {
-                            ComHelper.SafeRelease((object)ws);
+                            dynamic ws = null;
+                            try
+                            {
+                                ws = worksheets[idx];
+                                var sheetSnap = CaptureWorksheet(ws, idx, opts.MaxCellsPerSheet, compareOnly);
+                                snap.Sheets.Add(sheetSnap);
+                                if (sheetSnap.WasTruncated)
+                                {
+                                    snap.Warnings.Add($"Sheet '{sheetSnap.Name}' exceeded scan limits ({MaxScanRows:N0} rows, {MaxScanCols:N0} cols, or {opts.MaxCellsPerSheet:N0} cells) and was capped for responsiveness.");
+                                }
+                            }
+                            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
+                            {
+                                snap.Warnings.Add($"Could not inspect sheet #{idx}: {ex.Message}");
+                            }
+                            finally
+                            {
+                                ComHelper.SafeRelease((object)ws);
+                            }
                         }
                     }
                 }
@@ -439,7 +478,7 @@ namespace OKO.Excel.Audit
                 object wholeState = allRowsBand.Hidden;
                 if (wholeState is bool bWhole) return bWhole ? (endRow - startRow + 1) : 0;
             }
-            catch { return 0; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { return 0; }
             finally
             {
                 ComHelper.SafeRelease((object)allRowsBand);
@@ -465,7 +504,7 @@ namespace OKO.Excel.Audit
                             continue;
                         }
                     }
-                    catch { continue; }
+                    catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { continue; }
                     finally
                     {
                         ComHelper.SafeRelease((object)band);
@@ -480,7 +519,7 @@ namespace OKO.Excel.Audit
                             rowObj = wsRows[r];
                             if (Convert.ToBoolean(rowObj.Hidden)) hiddenCount++;
                         }
-                        catch { break; }
+                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { break; }
                         finally
                         {
                             ComHelper.SafeRelease((object)rowObj);
@@ -488,7 +527,7 @@ namespace OKO.Excel.Audit
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
             finally
             {
                 ComHelper.SafeRelease((object)wsRows);
@@ -507,7 +546,7 @@ namespace OKO.Excel.Audit
                 object wholeState = allColsBand.Hidden;
                 if (wholeState is bool bWhole) return bWhole ? (endCol - startCol + 1) : 0;
             }
-            catch { return 0; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { return 0; }
             finally
             {
                 ComHelper.SafeRelease((object)allColsBand);
@@ -534,7 +573,7 @@ namespace OKO.Excel.Audit
                             continue;
                         }
                     }
-                    catch { continue; }
+                    catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { continue; }
                     finally
                     {
                         ComHelper.SafeRelease((object)band);
@@ -548,7 +587,7 @@ namespace OKO.Excel.Audit
                             colObj = wsCols[c];
                             if (Convert.ToBoolean(colObj.Hidden)) hiddenCount++;
                         }
-                        catch { break; }
+                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { break; }
                         finally
                         {
                             ComHelper.SafeRelease((object)colObj);
@@ -556,7 +595,7 @@ namespace OKO.Excel.Audit
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
             finally
             {
                 ComHelper.SafeRelease((object)wsCols);
@@ -585,7 +624,7 @@ namespace OKO.Excel.Audit
                 object wholeMc = used.MergeCells;
                 if (wholeMc is bool bw && !bw) return; // Zero merges on entire sheet in 1 COM call!
             }
-            catch { return; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { return; }
 
             var seenMerges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             const int bandHeight = 25;
@@ -623,10 +662,10 @@ namespace OKO.Excel.Audit
                                     int spanCols = Convert.ToInt32(mergeCols.Count);
                                     if (spanCols > 1) step = spanCols;
                                 }
-                                catch { }
+                                catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { }
                             }
                         }
-                        catch { break; }
+                        catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { break; }
                         finally
                         {
                             ComHelper.SafeRelease((object)mergeCols);
@@ -648,7 +687,7 @@ namespace OKO.Excel.Audit
                 object mc = rng.MergeCells;
                 return mc == null || mc is DBNull || (mc is bool b && b);
             }
-            catch { return false; }
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex)) { return false; }
             finally
             {
                 ComHelper.SafeRelease((object)rng);
@@ -663,7 +702,7 @@ namespace OKO.Excel.Audit
                 col = getCollection();
                 return col != null ? Convert.ToInt32(col.Count) : 0;
             }
-            catch
+            catch (Exception ex) when (!IsExcelBusyOrEditMode(ex))
             {
                 return 0;
             }

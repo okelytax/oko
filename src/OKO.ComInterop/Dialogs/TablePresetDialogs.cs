@@ -785,9 +785,12 @@ namespace OKO.ComInterop.Dialogs
                     if (nextSel < 0 && items.Count > 0) nextSel = 0;
                     if (nextSel >= 0) list.SelectedIndex = nextSel;
 
+                    string olDef = lib.FindById(lib.DefaultOutlookPresetId)?.Name ?? "Built-in OKO Default";
+                    string wdDef = lib.FindById(lib.DefaultWordPresetId)?.Name ?? "Built-in OKO Default";
+                    string ppDef = lib.FindById(lib.DefaultPowerPointPresetId)?.Name ?? "Built-in OKO Default";
                     lblDefaults.Text =
-                        $"Defaults — Outlook: {store.GetDefaultPresetName(TableHostKind.Outlook)}\n" +
-                        $"Word: {store.GetDefaultPresetName(TableHostKind.Word)} | PowerPoint: {store.GetDefaultPresetName(TableHostKind.PowerPoint)}";
+                        $"Defaults — Outlook: {olDef}\n" +
+                        $"Word: {wdDef} | PowerPoint: {ppDef}";
 
                     bool hasSel = list.SelectedIndex >= 0 && list.SelectedIndex < items.Count;
                     btnEdit.Enabled = hasSel;
@@ -846,7 +849,7 @@ namespace OKO.ComInterop.Dialogs
 
                 btnImport.Click += (s, e) =>
                 {
-                    using (var ofd = new OpenFileDialog { Title = "Import Table Preset JSON", Filter = "JSON files (*.json)|*.json", CheckFileExists = true, RestoreDirectory = true })
+                    using (var ofd = new OpenFileDialog { Title = "Import Table Preset JSON", Filter = "JSON files (*.json)|*.json", CheckFileExists = true, RestoreDirectory = true, DereferenceLinks = false })
                     {
                         if (ofd.ShowDialog(form) == DialogResult.OK)
                         {
@@ -864,7 +867,7 @@ namespace OKO.ComInterop.Dialogs
                     if (list.SelectedIndex < 0 || list.SelectedIndex >= items.Count) return;
                     TableFormatPreset selected = items[list.SelectedIndex];
                     string safeFileBase = SanitizeExportFileBase(selected.Name);
-                    using (var sfd = new SaveFileDialog { Title = "Export Table Preset JSON", Filter = "JSON files (*.json)|*.json", FileName = safeFileBase + ".json", RestoreDirectory = true })
+                    using (var sfd = new SaveFileDialog { Title = "Export Table Preset JSON", Filter = "JSON files (*.json)|*.json", FileName = safeFileBase + ".json", RestoreDirectory = true, DereferenceLinks = false })
                     {
                         if (sfd.ShowDialog(form) == DialogResult.OK)
                         {

@@ -14,7 +14,9 @@ namespace OKO.Core.Excel.Audit
         public static Dictionary<string, FormulaMapSheet> BuildAll(
             WorkbookSnapshot snapshot,
             WorkbookAuditOptions options = null,
-            HashSet<string> inconsistentCellKeys = null)
+            HashSet<string> inconsistentCellKeys = null,
+            Dictionary<string, HashSet<long>> inconsistentBySheet = null,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             var result = new Dictionary<string, FormulaMapSheet>(StringComparer.OrdinalIgnoreCase);
             if (snapshot == null) return result;
@@ -28,7 +30,12 @@ namespace OKO.Core.Excel.Audit
 
             foreach (var sheet in sheets)
             {
-                result[sheet.Name] = BuildSheet(sheet, inconsistentCellKeys, snapshot);
+                HashSet<long> sheetInconsistent = null;
+                if (inconsistentBySheet != null)
+                {
+                    inconsistentBySheet.TryGetValue(sheet.Name, out sheetInconsistent);
+                }
+                result[sheet.Name] = BuildSheet(sheet, inconsistentCellKeys, snapshot, sheetInconsistent, parseCache);
             }
             return result;
         }
@@ -36,7 +43,9 @@ namespace OKO.Core.Excel.Audit
         public static FormulaMapSheet BuildSheet(
             SheetSnapshot sheet,
             HashSet<string> inconsistentCellKeys = null,
-            WorkbookSnapshot workbook = null)
+            WorkbookSnapshot workbook = null,
+            HashSet<long> sheetInconsistentKeys = null,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             var map = new FormulaMapSheet
             {
@@ -59,7 +68,9 @@ namespace OKO.Core.Excel.Audit
             }
 
             // Pre-compute which Defined Names point to another sheet or external workbook
-            var crossSheetNameLookup = BuildCrossSheetDefinedNameLookup(workbook, sheet.Name);
+            var crossSheetNameLookup = BuildCrossSheetDefinedNameLookup(workbook, sheet.Name, parseCache);
+            bool useFastInconsistent = sheetInconsistentKeys != null;
+            bool useStringInconsistent = !useFastInconsistent && inconsistentCellKeys != null && inconsistentCellKeys.Count > 0;
 
             foreach (var cell in sheet.Cells.Values)
             {
@@ -73,8 +84,8 @@ namespace OKO.Core.Excel.Audit
                     map.ErrorCount++;
                     if (cell.HasFormula) map.FormulaCount++;
                 }
-                else if (inconsistentCellKeys != null &&
-                         inconsistentCellKeys.Contains(WorkbookRiskAnalyzer.BuildCellKey(sheet.Name, cell.Row, cell.Col)))
+                else if ((useFastInconsistent && sheetInconsistentKeys.Contains(key)) ||
+                         (useStringInconsistent && inconsistentCellKeys.Contains(WorkbookRiskAnalyzer.BuildCellKey(sheet.Name, cell.Row, cell.Col))))
                 {
                     kind = FormulaMapCellKind.InconsistentAnomaly;
                     map.AnomalyCount++;
@@ -109,7 +120,7 @@ namespace OKO.Core.Excel.Audit
                     }
                     else
                     {
-                        ParsedFormulaInfo parsed = ExcelFormulaReferenceParser.Parse(cell.Formula);
+                        ParsedFormulaInfo parsed = WorkbookRiskAnalyzer.GetOrParseFormula(cell.Formula, parseCache);
                         bool hasCrossSheet = parsed.HasExternalLink ||
                             parsed.References.Any(r =>
                                 !string.IsNullOrEmpty(r.EndSheetName) ||
@@ -148,7 +159,10 @@ namespace OKO.Core.Excel.Audit
             return map;
         }
 
-        private static HashSet<string> BuildCrossSheetDefinedNameLookup(WorkbookSnapshot workbook, string currentSheetName)
+        private static HashSet<string> BuildCrossSheetDefinedNameLookup(
+            WorkbookSnapshot workbook,
+            string currentSheetName,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (workbook == null || workbook.DefinedNames.Count == 0) return result;
@@ -159,7 +173,7 @@ namespace OKO.Core.Excel.Audit
                 var resolved = WorkbookRiskAnalyzer.ResolveDefinedName(workbook, currentSheetName, dn.Name);
                 if (!ReferenceEquals(resolved, dn)) continue;
 
-                var parsed = ExcelFormulaReferenceParser.Parse(dn.RefersTo);
+                var parsed = WorkbookRiskAnalyzer.GetOrParseFormula(dn.RefersTo, parseCache);
                 bool crosses = parsed.HasExternalLink || parsed.References.Any(r =>
                     !string.IsNullOrEmpty(r.EndSheetName) ||
                     (!string.IsNullOrEmpty(r.SheetName) && !string.Equals(r.SheetName, currentSheetName, StringComparison.OrdinalIgnoreCase)));

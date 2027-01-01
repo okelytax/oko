@@ -156,18 +156,21 @@ namespace OKO.Excel
                 "Name", "Value", "Refers To", "Scope", "Comment",
                 "Installation Status", "Usage Status", "Used By"
             };
-            for (int c = 0; c < headers.Length; c++)
-            {
-                reportWs.Cells[1, c + 1].Value2 = headers[c];
-            }
-            reportWs.Range["A1:H1"].Font.Bold = true;
 
             List<Tuple<string, string>> surfaceFormulas = CollectAllWorkbookSurfaceFormulas((object)wb);
             var allNameRefers = SnapshotAllNamesWithScope((object)wb, includeValuePreview: true);
+            var usageIndex = BuildIdentifierUsageIndex(surfaceFormulas, allNameRefers);
 
-            int row = 2;
-            foreach (var entry in allNameRefers)
+            int nameCount = allNameRefers.Count;
+            object[,] rows = new object[nameCount + 1, 8];
+            for (int c = 0; c < headers.Length; c++)
             {
+                rows[0, c] = headers[c];
+            }
+
+            for (int i = 0; i < nameCount; i++)
+            {
+                var entry = allNameRefers[i];
                 string rawName = entry.Name;
                 int bang = rawName.LastIndexOf('!');
                 string lookupIdent = bang >= 0 ? rawName.Substring(bang + 1) : rawName;
@@ -182,28 +185,62 @@ namespace OKO.Excel
                     installStatus = "Invalid / Broken reference";
                 }
 
-                var usedBy = FindUsageLocations(lookupIdent, rawName, surfaceFormulas, allNameRefers, MaxUsageLocationsPerName);
+                var usedBy = LookupIndexedUsageLocations(lookupIdent, rawName, usageIndex, MaxUsageLocationsPerName);
                 string usageStatus = usedBy.Count > 0 ? $"In use ({usedBy.Count}{(usedBy.Count >= MaxUsageLocationsPerName ? "+" : "")})" : "Unused (inspected surfaces)";
                 string usedByText = usedBy.Count > 0 ? string.Join("; ", usedBy) : string.Empty;
 
-                reportWs.Cells[row, 1].NumberFormat = "@";
-                reportWs.Cells[row, 1].Value2 = rawName;
-                reportWs.Cells[row, 2].NumberFormat = "@";
-                reportWs.Cells[row, 2].Value2 = entry.ValuePreview;
-                reportWs.Cells[row, 3].NumberFormat = "@";
-                reportWs.Cells[row, 3].Value2 = displayRefers;
-                reportWs.Cells[row, 4].Value2 = entry.Scope;
-                reportWs.Cells[row, 5].NumberFormat = "@";
-                reportWs.Cells[row, 5].Value2 = entry.Comment;
-                reportWs.Cells[row, 6].Value2 = installStatus;
-                reportWs.Cells[row, 7].Value2 = usageStatus;
-                reportWs.Cells[row, 8].NumberFormat = "@";
-                reportWs.Cells[row, 8].Value2 = usedByText;
-                row++;
+                int rIdx = i + 1;
+                rows[rIdx, 0] = rawName;
+                rows[rIdx, 1] = entry.ValuePreview;
+                rows[rIdx, 2] = displayRefers;
+                rows[rIdx, 3] = entry.Scope;
+                rows[rIdx, 4] = entry.Comment;
+                rows[rIdx, 5] = installStatus;
+                rows[rIdx, 6] = usageStatus;
+                rows[rIdx, 7] = usedByText;
             }
 
-            try { reportWs.Columns["A:H"].AutoFit(); } catch { }
-            reportWs.Activate();
+            bool origUpdating = true;
+            bool hasUpdating = false;
+            try
+            {
+                origUpdating = Convert.ToBoolean(_ctrl.App.ScreenUpdating);
+                hasUpdating = true;
+                _ctrl.App.ScreenUpdating = false;
+            }
+            catch { }
+
+            try
+            {
+                bool bulkWritten = false;
+                try
+                {
+                    dynamic destRange = reportWs.Range[reportWs.Cells[1, 1], reportWs.Cells[nameCount + 1, 8]];
+                    destRange.NumberFormat = "@";
+                    destRange.Value2 = rows;
+                    bulkWritten = true;
+                }
+                catch { }
+
+                if (!bulkWritten)
+                {
+                    for (int r = 0; r <= nameCount; r++)
+                    {
+                        for (int c = 0; c < 8; c++)
+                        {
+                            reportWs.Cells[r + 1, c + 1].NumberFormat = "@";
+                            reportWs.Cells[r + 1, c + 1].Value2 = rows[r, c];
+                        }
+                    }
+                }
+                reportWs.Range["A1:H1"].Font.Bold = true;
+                try { reportWs.Columns["A:H"].AutoFit(); } catch { }
+                reportWs.Activate();
+            }
+            finally
+            {
+                if (hasUpdating) { try { _ctrl.App.ScreenUpdating = origUpdating; } catch { } }
+            }
         }
 
         public void RunRemoveNames()
@@ -464,59 +501,99 @@ namespace OKO.Excel
             }
 
             dynamic backupWs = GetOrCreateEmbedBackupSheet(wb);
-            int nextRow = Convert.ToInt32(backupWs.Cells[backupWs.Rows.Count, 1].End(-4162).Row) + 1;
+            int startLogRow = Convert.ToInt32(backupWs.Cells[backupWs.Rows.Count, 1].End(-4162).Row) + 1;
             string stamp = TimeService.FormatLocalTimestamp(TimeService.NowUtc, _ctrl.ActiveTimeZone);
 
             int failedWrites = 0;
-            foreach (var conv in conversions)
-            {
-                backupWs.Cells[nextRow, 1].NumberFormat = "@";
-                backupWs.Cells[nextRow, 1].Value2 = stamp;
-                backupWs.Cells[nextRow, 2].NumberFormat = "@";
-                backupWs.Cells[nextRow, 2].Value2 = activeSheetName;
-                backupWs.Cells[nextRow, 3].NumberFormat = "@";
-                backupWs.Cells[nextRow, 3].Value2 = conv.Item2;
-                backupWs.Cells[nextRow, 4].NumberFormat = "@";
-                backupWs.Cells[nextRow, 4].Value2 = conv.Item3.OriginalFormula;
-                backupWs.Cells[nextRow, 5].NumberFormat = "@";
-                backupWs.Cells[nextRow, 5].Value2 = conv.Item3.InlinedFormula;
-                int logRow = nextRow;
-                nextRow++;
+            bool origUpdating = true;
+            bool hasUpdating = false;
+            bool origEvents = true;
+            bool hasEvents = false;
+            object origCalc = null;
+            bool hasCalc = false;
+            try { origUpdating = Convert.ToBoolean(_ctrl.App.ScreenUpdating); _ctrl.App.ScreenUpdating = false; hasUpdating = true; } catch { }
+            try { origEvents = Convert.ToBoolean(_ctrl.App.EnableEvents); _ctrl.App.EnableEvents = false; hasEvents = true; } catch { }
+            try { origCalc = _ctrl.App.Calculation; _ctrl.App.Calculation = -4135; hasCalc = true; } catch { }
 
-                dynamic targetCell = conv.Item1;
+            try
+            {
+                // Bulk-write backup sheet BEFORE mutating any formula cells
+                object[,] logBlock = new object[conversions.Count, 5];
+                for (int idx = 0; idx < conversions.Count; idx++)
+                {
+                    var conv = conversions[idx];
+                    logBlock[idx, 0] = stamp;
+                    logBlock[idx, 1] = activeSheetName;
+                    logBlock[idx, 2] = conv.Item2;
+                    logBlock[idx, 3] = conv.Item3.OriginalFormula;
+                    logBlock[idx, 4] = conv.Item3.InlinedFormula;
+                }
+                bool bulkLogged = false;
                 try
                 {
-                    string actual;
-                    try
-                    {
-                        targetCell.Formula2 = conv.Item3.InlinedFormula;
-                        actual = Convert.ToString(targetCell.Formula2) ?? string.Empty;
-                    }
-                    catch
-                    {
-                        // Office 2019 fallback (Formula2 was introduced in Excel 365)
-                        targetCell.Formula = conv.Item3.InlinedFormula;
-                        actual = Convert.ToString(targetCell.Formula) ?? string.Empty;
-                    }
-                    if (string.IsNullOrEmpty(actual) || !actual.StartsWith("=", StringComparison.Ordinal))
-                    {
-                        throw new InvalidOperationException("Embedded formula verification failed.");
-                    }
+                    dynamic dest = backupWs.Range[backupWs.Cells[startLogRow, 1], backupWs.Cells[startLogRow + conversions.Count - 1, 5]];
+                    dest.NumberFormat = "@";
+                    dest.Value2 = logBlock;
+                    bulkLogged = true;
                 }
-                catch (Exception ex)
+                catch { }
+                if (!bulkLogged)
                 {
-                    failedWrites++;
-                    try
+                    for (int idx = 0; idx < conversions.Count; idx++)
                     {
-                        targetCell.Formula2 = conv.Item3.OriginalFormula;
-                        backupWs.Cells[logRow, 6].Value2 = "FAILED & RESTORED: " + ex.Message;
-                    }
-                    catch
-                    {
-                        try { targetCell.Formula = conv.Item3.OriginalFormula; } catch { }
-                        backupWs.Cells[logRow, 6].Value2 = "FAILED: " + ex.Message;
+                        for (int c = 0; c < 5; c++)
+                        {
+                            backupWs.Cells[startLogRow + idx, c + 1].NumberFormat = "@";
+                            backupWs.Cells[startLogRow + idx, c + 1].Value2 = logBlock[idx, c];
+                        }
                     }
                 }
+
+                for (int idx = 0; idx < conversions.Count; idx++)
+                {
+                    var conv = conversions[idx];
+                    int logRow = startLogRow + idx;
+                    dynamic targetCell = conv.Item1;
+                    try
+                    {
+                        string actual;
+                        try
+                        {
+                            targetCell.Formula2 = conv.Item3.InlinedFormula;
+                            actual = Convert.ToString(targetCell.Formula2) ?? string.Empty;
+                        }
+                        catch
+                        {
+                            // Office 2019 fallback (Formula2 was introduced in Excel 365)
+                            targetCell.Formula = conv.Item3.InlinedFormula;
+                            actual = Convert.ToString(targetCell.Formula) ?? string.Empty;
+                        }
+                        if (string.IsNullOrEmpty(actual) || !actual.StartsWith("=", StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException("Embedded formula verification failed.");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failedWrites++;
+                        try
+                        {
+                            targetCell.Formula2 = conv.Item3.OriginalFormula;
+                            backupWs.Cells[logRow, 6].Value2 = "FAILED & RESTORED: " + ex.Message;
+                        }
+                        catch
+                        {
+                            try { targetCell.Formula = conv.Item3.OriginalFormula; } catch { }
+                            backupWs.Cells[logRow, 6].Value2 = "FAILED: " + ex.Message;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (hasCalc) { try { _ctrl.App.Calculation = origCalc; } catch { } }
+                if (hasEvents) { try { _ctrl.App.EnableEvents = origEvents; } catch { } }
+                if (hasUpdating) { try { _ctrl.App.ScreenUpdating = origUpdating; } catch { } }
             }
 
             if (failedWrites > 0)
@@ -714,23 +791,58 @@ namespace OKO.Excel
             {
                 string wsName = Convert.ToString(ws.Name);
 
-                // 1. Worksheet formula cells in UsedRange
+                // 1. Worksheet formula cells in UsedRange (bulk 2D array read per SpecialCells area!)
                 try
                 {
                     dynamic formulaCells = ws.UsedRange.SpecialCells(-4123); // xlCellTypeFormulas
                     if (formulaCells != null)
                     {
-                        foreach (dynamic cell in formulaCells.Cells)
+                        foreach (dynamic area in formulaCells.Areas)
                         {
                             try
                             {
-                                string f = Convert.ToString(cell.Formula);
-                                if (!string.IsNullOrEmpty(f))
+                                int baseRow = Convert.ToInt32(area.Row);
+                                int baseCol = Convert.ToInt32(area.Column);
+                                object raw = area.Formula;
+                                if (raw is object[,] arr)
                                 {
-                                    results.Add(Tuple.Create($"{wsName}!{cell.Address[false, false]}", f));
+                                    int rLo = arr.GetLowerBound(0);
+                                    int rHi = arr.GetUpperBound(0);
+                                    int cLo = arr.GetLowerBound(1);
+                                    int cHi = arr.GetUpperBound(1);
+                                    for (int r = rLo; r <= rHi; r++)
+                                    {
+                                        int exRow = baseRow + (r - rLo);
+                                        for (int c = cLo; c <= cHi; c++)
+                                        {
+                                            if (arr[r, c] is string f && f.Length > 0 && f[0] == '=')
+                                            {
+                                                int exCol = baseCol + (c - cLo);
+                                                results.Add(Tuple.Create($"{wsName}!{OKO.Core.Excel.Audit.ExcelFormulaReferenceParser.FormatCellAddress(exRow, exCol)}", f));
+                                            }
+                                        }
+                                    }
+                                }
+                                else if (raw is string singleF && singleF.Length > 0)
+                                {
+                                    results.Add(Tuple.Create($"{wsName}!{OKO.Core.Excel.Audit.ExcelFormulaReferenceParser.FormatCellAddress(baseRow, baseCol)}", singleF));
                                 }
                             }
-                            catch { }
+                            catch
+                            {
+                                foreach (dynamic cell in area.Cells)
+                                {
+                                    try
+                                    {
+                                        string f = Convert.ToString(cell.Formula);
+                                        if (!string.IsNullOrEmpty(f))
+                                        {
+                                            results.Add(Tuple.Create($"{wsName}!{cell.Address[false, false]}", f));
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
                         }
                     }
                 }
@@ -827,30 +939,85 @@ namespace OKO.Excel
             catch { }
         }
 
-        private static List<string> FindUsageLocations(
+        private static Dictionary<string, List<string>> BuildIdentifierUsageIndex(
+            List<Tuple<string, string>> surfaceFormulas,
+            List<NameScopeEntry> allNames)
+        {
+            var index = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            void IndexFormula(string location, string formula)
+            {
+                if (string.IsNullOrEmpty(formula)) return;
+                var tokens = ExtractIdentifiersOutsideStrings(formula);
+                foreach (string tok in tokens)
+                {
+                    if (!index.TryGetValue(tok, out var list))
+                    {
+                        list = new List<string>();
+                        index[tok] = list;
+                    }
+                    if (list.Count < MaxUsageLocationsPerName + 2)
+                    {
+                        list.Add(location);
+                    }
+                }
+            }
+
+            foreach (var sf in surfaceFormulas)
+            {
+                IndexFormula(sf.Item1, sf.Item2);
+            }
+            foreach (var nm in allNames)
+            {
+                IndexFormula("Name:" + nm.Name, nm.RefersTo);
+            }
+            return index;
+        }
+
+        private static HashSet<string> ExtractIdentifiersOutsideStrings(string formula)
+        {
+            var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(formula)) return tokens;
+            string clean = FormulaTransformer.StripXlfnPrefixesForDisplay(formula);
+            bool inQuotes = false;
+            int len = clean.Length;
+            int i = 0;
+            while (i < len)
+            {
+                char c = clean[i];
+                if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                    i++;
+                    continue;
+                }
+                if (inQuotes) { i++; continue; }
+                if (char.IsLetter(c) || c == '_' || c == '\\')
+                {
+                    int start = i;
+                    i++;
+                    while (i < len && (char.IsLetterOrDigit(clean[i]) || clean[i] == '_' || clean[i] == '.' || clean[i] == '\\')) i++;
+                    tokens.Add(clean.Substring(start, i - start));
+                    continue;
+                }
+                i++;
+            }
+            return tokens;
+        }
+
+        private static List<string> LookupIndexedUsageLocations(
             string identifier,
             string ownFullName,
-            List<Tuple<string, string>> surfaceFormulas,
-            List<NameScopeEntry> allNames,
+            Dictionary<string, List<string>> usageIndex,
             int maxLocations)
         {
             var hits = new List<string>();
-            foreach (var sf in surfaceFormulas)
+            if (!usageIndex.TryGetValue(identifier, out var raw)) return hits;
+            string selfTag = "Name:" + ownFullName;
+            for (int i = 0; i < raw.Count && hits.Count < maxLocations; i++)
             {
-                if (FormulaTransformer.FormulaReferencesIdentifier(sf.Item2, identifier))
-                {
-                    hits.Add(sf.Item1);
-                    if (hits.Count >= maxLocations) return hits;
-                }
-            }
-            foreach (var other in allNames)
-            {
-                if (string.Equals(other.Name, ownFullName, StringComparison.OrdinalIgnoreCase)) continue;
-                if (FormulaTransformer.FormulaReferencesIdentifier(other.RefersTo, identifier))
-                {
-                    hits.Add($"Name:{other.Name}");
-                    if (hits.Count >= maxLocations) return hits;
-                }
+                if (string.Equals(raw[i], selfTag, StringComparison.OrdinalIgnoreCase)) continue;
+                hits.Add(raw[i]);
             }
             return hits;
         }
@@ -862,36 +1029,56 @@ namespace OKO.Excel
             var candidates = new HashSet<string>(candidateNames, StringComparer.OrdinalIgnoreCase);
             var inUse = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+            // O(F) inverted index over all surface formulas (replaces O(N * F) repeated regex scans)
+            var surfaceTokenSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sf in surfaceFormulas)
+            {
+                foreach (string tok in ExtractIdentifiersOutsideStrings(sf.Item2))
+                {
+                    surfaceTokenSet.Add(tok);
+                }
+            }
+
+            var nameRefTokens = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var nm in allNames)
+            {
+                nameRefTokens[nm.Name] = ExtractIdentifiersOutsideStrings(nm.RefersTo);
+            }
+
             // 1. Direct usage on sheet/chart/CF/DV surfaces or from non-candidate names
             foreach (string cand in candidates)
             {
-                bool usedOnSurface = surfaceFormulas.Any(sf => FormulaTransformer.FormulaReferencesIdentifier(sf.Item2, cand));
-                bool usedByOtherName = allNames.Any(other =>
-                    !string.Equals(other.Name, cand, StringComparison.OrdinalIgnoreCase) &&
-                    !candidates.Contains(other.Name) &&
-                    FormulaTransformer.FormulaReferencesIdentifier(other.RefersTo, cand));
-                if (usedOnSurface || usedByOtherName)
+                if (surfaceTokenSet.Contains(cand))
                 {
                     inUse.Add(cand);
+                    continue;
+                }
+                foreach (var other in allNames)
+                {
+                    if (string.Equals(other.Name, cand, StringComparison.OrdinalIgnoreCase) || candidates.Contains(other.Name))
+                    {
+                        continue;
+                    }
+                    if (nameRefTokens.TryGetValue(other.Name, out var toks) && toks.Contains(cand))
+                    {
+                        inUse.Add(cand);
+                        break;
+                    }
                 }
             }
 
             // 2. Transitive dependency propagation among in-use names
-            bool expanded = true;
-            while (expanded)
+            var queue = new Queue<string>(inUse);
+            while (queue.Count > 0)
             {
-                expanded = false;
-                foreach (string active in inUse.ToList())
+                string active = queue.Dequeue();
+                if (!nameRefTokens.TryGetValue(active, out var toks)) continue;
+                foreach (string cand in candidates)
                 {
-                    var entry = allNames.FirstOrDefault(n => n.IsWorkbookScope && string.Equals(n.Name, active, StringComparison.OrdinalIgnoreCase));
-                    if (entry == null) continue;
-                    foreach (string cand in candidates)
+                    if (!inUse.Contains(cand) && toks.Contains(cand))
                     {
-                        if (!inUse.Contains(cand) && FormulaTransformer.FormulaReferencesIdentifier(entry.RefersTo, cand))
-                        {
-                            inUse.Add(cand);
-                            expanded = true;
-                        }
+                        inUse.Add(cand);
+                        queue.Enqueue(cand);
                     }
                 }
             }

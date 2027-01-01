@@ -14,7 +14,7 @@ on:
         default: '2026-12-15'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-validate:
@@ -26,25 +26,31 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Determine version, build date, and signing mode
         id: meta
         shell: pwsh
         env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $ver = '2026-12-15'
-          if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            $ver = $env:GITHUB_REF.Substring('refs/tags/v'.Length)
-          } elseif (-not [string]::IsNullOrWhiteSpace('${{ github.event.inputs.version }}')) {
-            $ver = '${{ github.event.inputs.version }}'
-          }
-          $date = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd')
           $isTag = $env:GITHUB_REF -like 'refs/tags/v*'
-          $hasSignPath = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
-          $signEnabled = if ($isTag -and $hasSignPath) { 'true' } else { 'false' }
+          if ($isTag) {
+            $ver = $env:GITHUB_REF.Substring('refs/tags/v'.Length)
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $ver = $env:INPUT_VERSION.Trim()
+          }
+          if ($ver -notmatch '^[0-9A-Za-z._-]{1,64}$') {
+            throw "Invalid version format: must match ^[0-9A-Za-z._-]{1,64}$."
+          }
+
+          $date = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd')
+          $signEnabled = if ($isTag -and $env:SIGNPATH_ENABLED -eq 'true') { 'true' } else { 'false' }
 
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "build_date=$date" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -53,27 +59,35 @@ jobs:
 
       - name: Build Release suite, native COM shims, and single-file installer
         shell: pwsh
+        env:
+          OKO_VERSION: ${{ steps.meta.outputs.version }}
+          OKO_BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+          OKO_SIGN_ENABLED: ${{ steps.meta.outputs.sign_enabled }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $stageArgs = @{}
-          if ('${{ steps.meta.outputs.sign_enabled }}' -eq 'true') {
+          if ($env:OKO_SIGN_ENABLED -eq 'true') {
             $stageArgs['StageUnsignedDllsDir'] = (Join-Path $env:RUNNER_TEMP 'unsigned-dlls')
           }
-          .\scripts\build.ps1 -Configuration Release -Version '${{ steps.meta.outputs.version }}' -BuildDate '${{ steps.meta.outputs.build_date }}' @stageArgs
+          .\scripts\build.ps1 -Configuration Release -Version $env:OKO_VERSION -BuildDate $env:OKO_BUILD_DATE @stageArgs
 
       - name: Run unit tests, safe adapter/package regressions, and validator regressions
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           .\scripts\test.ps1 -Configuration Release -Integration
 
       - name: Run read-only installer validation and clean-room audit
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           .\dist\OKOSetup.exe --validate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\validate.ps1
 
       - name: Upload unsigned DLLs for Stage 1 SignPath signing
         if: steps.meta.outputs.sign_enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-dlls
           path: ${{ runner.temp }}/unsigned-dlls
@@ -82,10 +96,13 @@ jobs:
       - name: Generate SHA-256 checksums for unsigned release assets
         if: steps.meta.outputs.sign_enabled != 'true'
         shell: pwsh
+        env:
+          OKO_VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $assets = @(
             'dist\OKOSetup.exe',
-            "dist\OKO-${{ steps.meta.outputs.version }}-portable.zip",
+            "dist\OKO-$($env:OKO_VERSION)-portable.zip",
             'dist\manifest.json'
           )
           $lines = foreach ($path in $assets) {
@@ -97,7 +114,7 @@ jobs:
 
       - name: Upload build artefacts (unsigned / PR / branch)
         if: steps.meta.outputs.sign_enabled != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OKO-${{ steps.meta.outputs.version }}
           path: |
@@ -107,14 +124,30 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish unsigned GitHub Release on version tag (when SignPath secrets are not configured)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.sign_enabled != 'true'
+  publish-unsigned-release:
+    needs: build-and-validate
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-and-validate.outputs.sign_enabled != 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download unsigned release artefacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: OKO-${{ needs.build-and-validate.outputs.version }}
+          path: dist
+
+      - name: Publish unsigned GitHub Release on version tag
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OKO_VERSION: ${{ needs.build-and-validate.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          $ver = '${{ steps.meta.outputs.version }}'
+          $ver = $env:OKO_VERSION
+          if ($ver -notmatch '^[0-9A-Za-z._-]{1,64}$') { throw 'Invalid version format.' }
           $notes = @(
             "## OKO $ver",
             '',
@@ -143,14 +176,19 @@ jobs:
   sign-and-release:
     needs: build-and-validate
     if: startsWith(github.ref, 'refs/tags/v') && needs.build-and-validate.outputs.sign_enabled == 'true'
+    environment: release-signing
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-      - name: Stage 1 — Sign all 14 managed and native COM shim DLLs via SignPath
-        uses: signpath/github-action-submit-signing-request@v3
+      - name: Stage 1: Sign all 14 managed and native COM shim DLLs via SignPath
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -161,9 +199,30 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: ${{ runner.temp }}/signed-dlls-raw
 
-      - name: Prepare signed DLLs directory and repack signed portable ZIP + OKOSetup.exe
+      - name: Verify all 14 Stage 1 signed DLLs and repack signed portable ZIP + OKOSetup.exe
         shell: pwsh
+        env:
+          OKO_VERSION: ${{ needs.build-and-validate.outputs.version }}
+          OKO_BUILD_DATE: ${{ needs.build-and-validate.outputs.build_date }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+          function Expand-ZipSafe([string]$ZipPath, [string]$DestDir) {
+            $destFull = [IO.Path]::GetFullPath($DestDir).TrimEnd('\') + '\'
+            $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+            try {
+              foreach ($entry in $zip.Entries) {
+                $norm = $entry.FullName.Replace('/', '\')
+                if ($norm.EndsWith('\')) { continue }
+                if ($norm -match '(^\\|:|(?:^|\\)\.\.(?:\\|$))') { throw "Unsafe ZIP entry: $($entry.FullName)" }
+                $target = [IO.Path]::GetFullPath((Join-Path $DestDir $norm))
+                if (-not $target.StartsWith($destFull, [StringComparison]::OrdinalIgnoreCase)) { throw "Zip Slip detected: $($entry.FullName)" }
+                New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+              }
+            } finally { $zip.Dispose() }
+          }
+
           $rawDir = Join-Path $env:RUNNER_TEMP 'signed-dlls-raw'
           $signedDir = Join-Path $env:RUNNER_TEMP 'signed-dlls'
           if (Test-Path -LiteralPath $signedDir) { Remove-Item -LiteralPath $signedDir -Recurse -Force }
@@ -171,22 +230,46 @@ jobs:
 
           $zips = @(Get-ChildItem -LiteralPath $rawDir -Filter '*.zip' -File)
           if ($zips.Count -eq 1) {
-            Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $signedDir -Force
+            Expand-ZipSafe $zips[0].FullName $signedDir
           } else {
             Copy-Item -Path (Join-Path $rawDir '*') -Destination $signedDir -Recurse -Force
           }
 
-          .\scripts\build.ps1 -Configuration Release -Version '${{ needs.build-and-validate.outputs.version }}' -BuildDate '${{ needs.build-and-validate.outputs.build_date }}' -SignedDllsDir $signedDir
+          $expectedDlls = @(
+            'OKO.Core.dll','OKO.ComInterop.dll','OKO.Excel.dll','OKO.Word.dll','OKO.PowerPoint.dll','OKO.Outlook.dll',
+            'OKO.Excel.x64.dll','OKO.Word.x64.dll','OKO.PowerPoint.x64.dll','OKO.Outlook.x64.dll',
+            'x86\OKO.Excel.x86.dll','x86\OKO.Word.x86.dll','x86\OKO.PowerPoint.x86.dll','x86\OKO.Outlook.x86.dll'
+          )
+          $expectedThumbprint = $null
+          foreach ($relDll in $expectedDlls) {
+            $fullDll = Join-Path $signedDir $relDll
+            if (-not (Test-Path -LiteralPath $fullDll -PathType Leaf)) { throw "Signed DLL missing: $relDll" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $fullDll
+            if ($sig.Status -ne 'Valid') {
+              throw "Stage 1 Authenticode failed for ${relDll}: $($sig.Status) ($($sig.StatusMessage))"
+            }
+            if ($null -eq $sig.TimeStamperCertificate) {
+              throw "Stage 1 signed DLL missing RFC 3161 timestamp: $relDll"
+            }
+            if ($null -eq $expectedThumbprint) {
+              $expectedThumbprint = $sig.SignerCertificate.Thumbprint
+            } elseif ($sig.SignerCertificate.Thumbprint -ne $expectedThumbprint) {
+              throw "Signer thumbprint mismatch on $relDll"
+            }
+          }
+          Write-Host "[OK] Verified valid timestamped Authenticode signatures on all 14 Stage 1 DLLs (thumbprint $expectedThumbprint)."
+
+          .\scripts\build.ps1 -Configuration Release -Version $env:OKO_VERSION -BuildDate $env:OKO_BUILD_DATE -SignedDllsDir $signedDir
 
       - name: Upload unsigned OKOSetup.exe (containing signed inner DLLs) for Stage 2 signing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-installer
           path: dist/OKOSetup.exe
           if-no-files-found: error
 
-      - name: Stage 2 — Sign OKOSetup.exe via SignPath
-        uses: signpath/github-action-submit-signing-request@v3
+      - name: Stage 2: Sign OKOSetup.exe via SignPath
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -200,34 +283,57 @@ jobs:
       - name: Replace dist/OKOSetup.exe with signed installer and verify all signatures
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
           $rawDir = Join-Path $env:RUNNER_TEMP 'signed-installer-raw'
           $signedExe = Get-ChildItem -LiteralPath $rawDir -Filter 'OKOSetup.exe' -Recurse -File | Select-Object -First 1
           if (-not $signedExe) {
             $zip = Get-ChildItem -LiteralPath $rawDir -Filter '*.zip' -File | Select-Object -First 1
             if ($zip) {
               $unpack = Join-Path $env:RUNNER_TEMP 'signed-installer-unpacked'
-              Expand-Archive -LiteralPath $zip.FullName -DestinationPath $unpack -Force
+              if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
+              New-Item -ItemType Directory -Path $unpack -Force | Out-Null
+              $destFull = [IO.Path]::GetFullPath($unpack).TrimEnd('\') + '\'
+              $z = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+              try {
+                foreach ($entry in $z.Entries) {
+                  $norm = $entry.FullName.Replace('/', '\')
+                  if ($norm.EndsWith('\')) { continue }
+                  if ($norm -match '(^\\|:|(?:^|\\)\.\.(?:\\|$))') { throw "Unsafe ZIP entry: $($entry.FullName)" }
+                  $target = [IO.Path]::GetFullPath((Join-Path $unpack $norm))
+                  if (-not $target.StartsWith($destFull, [StringComparison]::OrdinalIgnoreCase)) { throw "Zip Slip detected: $($entry.FullName)" }
+                  New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+                }
+              } finally { $z.Dispose() }
               $signedExe = Get-ChildItem -LiteralPath $unpack -Filter 'OKOSetup.exe' -Recurse -File | Select-Object -First 1
             }
           }
           if (-not $signedExe) { throw 'Signed OKOSetup.exe not found in SignPath output.' }
           Copy-Item -LiteralPath $signedExe.FullName -Destination 'dist\OKOSetup.exe' -Force
 
-          $sig = Get-AuthenticodeSignature -FilePath 'dist\OKOSetup.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath 'dist\OKOSetup.exe'
           if ($sig.Status -ne 'Valid') {
             throw "Signed OKOSetup.exe failed Authenticode verification: $($sig.Status) ($($sig.StatusMessage))"
           }
-          Write-Host "[OK] Verified Authenticode signature on OKOSetup.exe: $($sig.SignerCertificate.Subject)"
+          if ($null -eq $sig.TimeStamperCertificate) {
+            throw 'Signed OKOSetup.exe is missing an RFC 3161 timestamp.'
+          }
+          Write-Host "[OK] Verified timestamped Authenticode signature on OKOSetup.exe: $($sig.SignerCertificate.Subject)"
 
           .\dist\OKOSetup.exe --validate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\scripts\validate.ps1
 
       - name: Generate SHA-256 checksums for signed release assets
         shell: pwsh
+        env:
+          OKO_VERSION: ${{ needs.build-and-validate.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $assets = @(
             'dist\OKOSetup.exe',
-            "dist\OKO-${{ needs.build-and-validate.outputs.version }}-portable.zip",
+            "dist\OKO-$($env:OKO_VERSION)-portable.zip",
             'dist\manifest.json'
           )
           $lines = foreach ($path in $assets) {
@@ -238,7 +344,7 @@ jobs:
           Get-Content .\dist\SHA256SUMS.txt
 
       - name: Upload signed release artefacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OKO-${{ needs.build-and-validate.outputs.version }}-signed
           path: |
@@ -252,9 +358,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OKO_VERSION: ${{ needs.build-and-validate.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          $ver = '${{ needs.build-and-validate.outputs.version }}'
+          $ver = $env:OKO_VERSION
+          if ($ver -notmatch '^[0-9A-Za-z._-]{1,64}$') { throw 'Invalid version format.' }
           $notes = @(
             "## OKO $ver (Code Signed)",
             '',
@@ -272,7 +381,7 @@ jobs:
             '3. Use **Settings** on the **OKO** tab (or **Advanced -> OKO Settings...** in Excel) to import a Brand Profile or set your time zone.',
             '',
             '### Verification',
-            'All managed DLLs, native COM shim DLLs, and `OKOSetup.exe` are Authenticode-signed and verified against `SHA256SUMS.txt`.'
+            'All 14 managed and native COM shim DLLs plus `OKOSetup.exe` are Authenticode-signed with RFC 3161 timestamps and verified against `SHA256SUMS.txt`.'
           ) -join "`n"
           gh release create $tag `
             "dist/OKOSetup.exe" `

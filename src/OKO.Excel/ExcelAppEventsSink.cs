@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using OKO.Core;
 
 namespace OKO.Excel
 {
@@ -50,37 +51,44 @@ namespace OKO.Excel
 
         public void SheetSelectionChange(object sh, object target)
         {
-            try { _controller.OnSheetSelectionChanged(sh, target); } catch { }
+            try { _controller.OnSheetSelectionChanged(sh, target); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.SheetSelectionChange", ex); }
         }
 
         public void SheetChange(object sh, object target)
         {
-            try { _controller.OnSheetChanged(); } catch { }
+            try { _controller.OnSheetChanged(); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.SheetChange", ex); }
         }
 
         public void SheetBeforeRightClick(object sh, object target, ref bool cancel)
         {
-            try { _controller.OnBeforeRightClick(sh, target); } catch { }
+            try { _controller.OnBeforeRightClick(sh, target); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.SheetBeforeRightClick", ex); }
         }
 
         public void SheetActivate(object sh)
         {
-            try { _controller.OnHostSelectionOrContextChanged(); } catch { }
+            try { _controller.OnHostSelectionOrContextChanged(); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.SheetActivate", ex); }
         }
 
         public void WorkbookActivate(object wb)
         {
-            try { _controller.OnWorkbookActivated(); } catch { }
+            try { _controller.OnWorkbookActivated(); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.WorkbookActivate", ex); }
         }
 
         public void WorkbookDeactivate(object wb)
         {
-            try { _controller.OnHostSelectionOrContextChanged(); } catch { }
+            try { _controller.OnHostSelectionOrContextChanged(); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.WorkbookDeactivate", ex); }
         }
 
         public void WorkbookBeforeClose(object wb, ref bool cancel)
         {
-            try { _controller.OnWorkbookClosing(wb); } catch { }
+            try { _controller.OnWorkbookClosing(wb); }
+            catch (Exception ex) { OkoDiagnostics.LogException("Excel.Events.WorkbookBeforeClose", ex); }
         }
     }
 }

@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using OKO.Shared;
 
 namespace OKO.Core.Excel.Audit
 {
@@ -36,6 +37,7 @@ namespace OKO.Core.Excel.Audit
         private const int MaxTotalWorkbookCells = 1000000;
         private const int MaxFormulaChars = 16384;
         private const long MaxExpandedFormulaChars = 32L * 1024L * 1024L;
+        private const int MaxPropagatedRegions = 4096;
 
         private static readonly HashSet<string> ReservedDosDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -127,56 +129,9 @@ namespace OKO.Core.Excel.Audit
         /// </summary>
         public static string ValidateLocalWorkbookPath(string filePath, bool requireWorkbookExtension = false)
         {
-            if (string.IsNullOrWhiteSpace(filePath))
+            if (!LocalPathGuard.TryValidateLocalPath(filePath, out string fullPath, out string error, requireExistingFile: false))
             {
-                throw new ArgumentException("File path is required.", nameof(filePath));
-            }
-            string s = filePath.Trim();
-            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"')
-            {
-                s = s.Substring(1, s.Length - 2).Trim();
-            }
-            if (string.IsNullOrWhiteSpace(s))
-            {
-                throw new ArgumentException("File path is required.", nameof(filePath));
-            }
-            for (int i = 0; i < s.Length; i++)
-            {
-                if (s[i] < 0x20) throw new ArgumentException("File path contains invalid control characters.", nameof(filePath));
-            }
-
-            string norm = s.Replace('/', '\\');
-            if (norm.StartsWith(@"\\.\", StringComparison.Ordinal) ||
-                norm.StartsWith(@"\\?\", StringComparison.Ordinal) ||
-                norm.StartsWith(@"\??\", StringComparison.Ordinal))
-            {
-                throw new ArgumentException("Windows device and pipe paths are not supported.", nameof(filePath));
-            }
-            if (norm.StartsWith(@"\\", StringComparison.Ordinal))
-            {
-                throw new ArgumentException("Network UNC and WebDAV paths are blocked to prevent outbound credential leaks. Copy the workbook locally first.", nameof(filePath));
-            }
-            if (norm.IndexOf("::", StringComparison.Ordinal) >= 0)
-            {
-                throw new ArgumentException("Invalid file path syntax.", nameof(filePath));
-            }
-
-            // Reject DOS reserved device names (CON, NUL, AUX, PRN, COM1-9, LPT1-9) in any path segment
-            foreach (string rawSeg in norm.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string seg = rawSeg.TrimEnd(' ', '.');
-                int dot = seg.IndexOf('.');
-                string baseName = dot >= 0 ? seg.Substring(0, dot) : seg;
-                if (ReservedDosDeviceNames.Contains(baseName))
-                {
-                    throw new ArgumentException($"Reserved Windows device name '{baseName}' is not allowed.", nameof(filePath));
-                }
-            }
-
-            string fullPath = Path.GetFullPath(norm);
-            if (fullPath.StartsWith(@"\\", StringComparison.Ordinal))
-            {
-                throw new ArgumentException("Network UNC paths are not supported. Copy the workbook locally first.", nameof(filePath));
+                throw new ArgumentException(error, nameof(filePath));
             }
 
             if (requireWorkbookExtension &&
@@ -212,10 +167,9 @@ namespace OKO.Core.Excel.Audit
             }
             if (!File.Exists(fullPath)) throw new FileNotFoundException("Workbook file not found.", fullPath);
 
-            FileAttributes attrs = File.GetAttributes(fullPath);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            if (!LocalPathGuard.TryValidateLocalPath(fullPath, out fullPath, out string guardError, requireExistingFile: true))
             {
-                throw new InvalidDataException("Symbolic links and reparse-point workbook files are blocked for security. Copy the workbook directly to a local folder.");
+                throw new InvalidDataException(guardError);
             }
 
             using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -480,6 +434,10 @@ namespace OKO.Core.Excel.Audit
                         }
                         bool hidden = IsTruthyXmlBool((string)dnEl.Attribute("hidden"));
                         string refersTo = (dnEl.Value ?? string.Empty).Trim();
+                        if (refersTo.Length > MaxFormulaChars)
+                        {
+                            refersTo = refersTo.Substring(0, MaxFormulaChars);
+                        }
                         if (!string.IsNullOrEmpty(refersTo) && !refersTo.StartsWith("=", StringComparison.Ordinal))
                         {
                             refersTo = "=" + refersTo;
@@ -783,11 +741,14 @@ namespace OKO.Core.Excel.Audit
             ref long expandedFormulaChars,
             List<string> warnings)
         {
-            var hiddenColRanges = new List<Tuple<int, int>>();
+            bool[] hiddenCols = null;
             var sharedMasters = new Dictionary<int, SharedMasterInfo>();
             var pendingSlaves = new List<Tuple<CellSnapshot, int>>();
             var dataTablesToPropagate = new List<Tuple<string, int, int, int, int>>();
             var arrayFormulasToPropagate = new List<Tuple<string, int, int, int, int>>();
+            var seenRegionBounds = new HashSet<string>(StringComparer.Ordinal);
+            int cellElementsSeen = 0;
+            int maxCellElements = Math.Max(maxCells * 2, 10000);
 
             int dimMaxRow = 0;
             int dimMaxCol = 0;
@@ -833,7 +794,15 @@ namespace OKO.Core.Excel.Audit
                             int.TryParse(xr.GetAttribute("max"), NumberStyles.None, CultureInfo.InvariantCulture, out int cMax) &&
                             cMin >= 1 && cMax >= cMin)
                         {
-                            hiddenColRanges.Add(Tuple.Create(cMin, Math.Min(cMax, ExcelFormulaReferenceParser.MaxExcelCols)));
+                            if (hiddenCols == null)
+                            {
+                                hiddenCols = new bool[ExcelFormulaReferenceParser.MaxExcelCols + 1];
+                            }
+                            int hi = Math.Min(cMax, ExcelFormulaReferenceParser.MaxExcelCols);
+                            for (int colIdx = cMin; colIdx <= hi; colIdx++)
+                            {
+                                hiddenCols[colIdx] = true;
+                            }
                         }
                     }
                     else if (local == "row")
@@ -852,6 +821,12 @@ namespace OKO.Core.Excel.Audit
                     }
                     else if (local == "c")
                     {
+                        cellElementsSeen++;
+                        if (cellElementsSeen > maxCellElements)
+                        {
+                            sheet.WasTruncated = true;
+                            continue;
+                        }
                         autoCol++;
                         string cellRef = xr.GetAttribute("r");
                         string cellType = xr.GetAttribute("t") ?? string.Empty;
@@ -980,8 +955,15 @@ namespace OKO.Core.Excel.Audit
                                 else
                                 {
                                     // Buffer slave for pass 2 so out-of-order slaves BEFORE their master still resolve!
-                                    pendingSlaves.Add(Tuple.Create(snapCell, si));
-                                    queuedAsSharedSlave = true;
+                                    if (sheet.Cells.Count + pendingSlaves.Count < maxCells)
+                                    {
+                                        pendingSlaves.Add(Tuple.Create(snapCell, si));
+                                        queuedAsSharedSlave = true;
+                                    }
+                                    else
+                                    {
+                                        sheet.WasTruncated = true;
+                                    }
                                 }
                             }
                             else if (string.Equals(fType, "dataTable", StringComparison.OrdinalIgnoreCase))
@@ -989,9 +971,14 @@ namespace OKO.Core.Excel.Audit
                                 string tblFormula = BuildDataTableFormula(dt2d, dtr, dtR1, dtR2);
                                 snapCell.Formula = tblFormula;
                                 if (!string.IsNullOrEmpty(fRef) &&
+                                    dataTablesToPropagate.Count < MaxPropagatedRegions &&
                                     ExcelFormulaReferenceParser.TryParseSimpleRange(fRef, out int tr1, out int tc1, out int tr2, out int tc2))
                                 {
-                                    dataTablesToPropagate.Add(Tuple.Create(tblFormula, tr1, tc1, tr2, tc2));
+                                    string key = $"DT:{tr1}:{tc1}:{tr2}:{tc2}";
+                                    if (seenRegionBounds.Add(key))
+                                    {
+                                        dataTablesToPropagate.Add(Tuple.Create(tblFormula, tr1, tc1, tr2, tc2));
+                                    }
                                 }
                             }
                             else if (!string.IsNullOrWhiteSpace(rawF))
@@ -1001,10 +988,15 @@ namespace OKO.Core.Excel.Audit
                                 if (!isDynamicArrayCell &&
                                     string.Equals(fType, "array", StringComparison.OrdinalIgnoreCase) &&
                                     !string.IsNullOrEmpty(fRef) &&
+                                    arrayFormulasToPropagate.Count < MaxPropagatedRegions &&
                                     ExcelFormulaReferenceParser.TryParseSimpleRange(fRef, out int ar1, out int ac1, out int ar2, out int ac2) &&
                                     (ar2 > ar1 || ac2 > ac1))
                                 {
-                                    arrayFormulasToPropagate.Add(Tuple.Create(snapCell.Formula, ar1, ac1, ar2, ac2));
+                                    string key = $"AR:{ar1}:{ac1}:{ar2}:{ac2}";
+                                    if (seenRegionBounds.Add(key))
+                                    {
+                                        arrayFormulasToPropagate.Add(Tuple.Create(snapCell.Formula, ar1, ac1, ar2, ac2));
+                                    }
                                 }
                             }
                         }
@@ -1096,16 +1088,15 @@ namespace OKO.Core.Excel.Audit
 
             // Count hidden columns strictly within the sheet's populated span (matches COM snapshotter!)
             int colBound = sheet.MaxCol > 0 ? sheet.MaxCol : Math.Min(sheet.UsedRangeColCount, 150);
-            if (colBound > 0 && hiddenColRanges.Count > 0)
+            if (colBound > 0 && hiddenCols != null)
             {
-                var hiddenCols = new HashSet<int>();
-                foreach (var rg in hiddenColRanges)
+                int hiddenCount = 0;
+                int limit = Math.Min(colBound, ExcelFormulaReferenceParser.MaxExcelCols);
+                for (int colIdx = 1; colIdx <= limit; colIdx++)
                 {
-                    int lo = rg.Item1;
-                    int hi = Math.Min(rg.Item2, colBound);
-                    for (int c = lo; c <= hi; c++) hiddenCols.Add(c);
+                    if (hiddenCols[colIdx]) hiddenCount++;
                 }
-                sheet.HiddenColCount = hiddenCols.Count;
+                sheet.HiddenColCount = hiddenCount;
             }
 
             if (sheet.WasTruncated)

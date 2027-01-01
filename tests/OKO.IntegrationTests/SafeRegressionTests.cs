@@ -21,9 +21,25 @@ namespace OKO.IntegrationTests
         private static string _payload;
         private static Assembly _setupAssembly;
         private static readonly Dictionary<string, Assembly> Assemblies = new Dictionary<string, Assembly>();
+        private static string _activeFilter;
+        private static string _activeHosts = "all";
+        private static bool _listOnly;
+        private static int _matchedCount;
 
-        public static int Run(string setup, bool directOffice = false, string hosts = "all")
+        public static int Run(
+            string setup,
+            bool directOffice = false,
+            string hosts = "all",
+            string filter = null,
+            bool listOnly = false,
+            string repoRoot = null,
+            string configuration = "Release")
         {
+            _activeFilter = filter;
+            _activeHosts = string.IsNullOrWhiteSpace(hosts) ? "all" : hosts.ToLowerInvariant();
+            _listOnly = listOnly;
+            _matchedCount = 0;
+
             string work = Path.Combine(Path.GetTempPath(), "OKO_Safe_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             _payload = Path.Combine(work, "payload"); Directory.CreateDirectory(_payload);
@@ -38,20 +54,42 @@ namespace OKO.IntegrationTests
             var ctx = new IntegrationContext { WorkDir = work, DisposableInstallDir = _payload, DirectOffice = directOffice };
             try
             {
-                Assembly setupAssembly = Assembly.Load(File.ReadAllBytes(setup));
-                _setupAssembly = setupAssembly;
-                using (Stream stream = setupAssembly.GetManifestResourceStream("OKO.Setup.Payload.zip"))
-                using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                Assembly setupAssembly = null;
+                if (!listOnly)
                 {
-                    foreach (var entry in zip.Entries)
+                    bool useBuildOutputs = !string.IsNullOrWhiteSpace(repoRoot) && Directory.Exists(repoRoot);
+                    if (useBuildOutputs)
                     {
-                        if (entry.Name != entry.FullName) throw new IOException("Unexpected nested payload path.");
-                        using (Stream input = entry.Open())
-                        using (Stream output = File.Create(Path.Combine(_payload, entry.Name))) input.CopyTo(output);
+                        string cfg = string.IsNullOrWhiteSpace(configuration) ? "Release" : configuration;
+                        foreach (string proj in new[] { "OKO.Core", "OKO.ComInterop", "OKO.Excel", "OKO.Word", "OKO.PowerPoint", "OKO.Outlook" })
+                        {
+                            string srcDll = Path.Combine(repoRoot, "src", proj, "bin", cfg, proj + ".dll");
+                            if (!File.Exists(srcDll)) throw new FileNotFoundException("Build output missing: " + srcDll, srcDll);
+                            File.Copy(srcDll, Path.Combine(_payload, proj + ".dll"), overwrite: true);
+                        }
+                        if (!string.IsNullOrWhiteSpace(setup) && File.Exists(setup))
+                        {
+                            setupAssembly = Assembly.Load(File.ReadAllBytes(setup));
+                        }
                     }
+                    else
+                    {
+                        setupAssembly = Assembly.Load(File.ReadAllBytes(setup));
+                        using (Stream stream = setupAssembly.GetManifestResourceStream("OKO.Setup.Payload.zip"))
+                        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                        {
+                            foreach (var entry in zip.Entries)
+                            {
+                                if (entry.Name != entry.FullName) throw new IOException("Unexpected nested payload path.");
+                                using (Stream input = entry.Open())
+                                using (Stream output = File.Create(Path.Combine(_payload, entry.Name))) input.CopyTo(output);
+                            }
+                        }
+                    }
+                    _setupAssembly = setupAssembly;
+                    foreach (string host in new[] { "Excel", "Word", "PowerPoint", "Outlook" })
+                        Assemblies[host] = Assembly.Load(File.ReadAllBytes(Path.Combine(_payload, "OKO." + host + ".dll")));
                 }
-                foreach (string host in new[] { "Excel", "Word", "PowerPoint", "Outlook" })
-                    Assemblies[host] = Assembly.Load(File.ReadAllBytes(Path.Combine(_payload, "OKO." + host + ".dll")));
                 Check(ctx, "Setup", "D1 Office process names guarded", () => { Require(Program.IsOfficeProcessName("WINWORD") && !Program.IsOfficeProcessName("test")); });
                 Check(ctx, "Excel", "Compact Home controls reuse full-tab actions, native gallery remains, and custom tab appends by default", ExcelHomeRibbon);
                 Check(ctx, "Setup", "Setup ImportProfile validates JSON, saves cleanly, protects existing profile on error, and resets", () => SetupProfileImport(setupAssembly));
@@ -98,7 +136,18 @@ namespace OKO.IntegrationTests
                 Check(ctx, "AllHosts", "In-Ribbon OKO Settings controls, live Brand Profile import/reset, and Time Zone reload invalidate Ribbons across all 4 Office apps", OkoSettingsRibbonControlsAndLiveReloadWorkAcrossAllFourHosts);
                 Check(ctx, "Portable", "Portable ZIP ships hardened x64/x86 native COM shims with embedded TypeLibs, exact PE exports, and live in-process COM activation", () => PortableZipContainsValidNativeComShimsWithTypeLibsAndLiveComActivation(setup));
                 Check(ctx, "AllHosts", "Word, PowerPoint, and Classic Outlook expose 1st L / Rest R and 1st L / Rest R / Last L with bracket-negative spacing", CrossHostTableColumnAlignmentAndBracketSpacing);
+                Check(ctx, "Security", "Wave 1 hardening: Setup CLI rejects unknown flags, clipboard sanitizes formula triggers, and Outlook Bcc guard upgrades legacy donotsend and aborts if Resolve() succeeds", () => Wave1CliClipboardAndBccResolveHardening(setup));
                 UiPrompts.ClearLastNotification();
+                if (listOnly)
+                {
+                    Console.WriteLine($"OKO.IntegrationTests: {_matchedCount} matching safe regression(s).");
+                    return _matchedCount > 0 || string.IsNullOrEmpty(filter) ? 0 : 2;
+                }
+                if (_matchedCount == 0 && (!string.IsNullOrEmpty(filter) || _activeHosts != "all"))
+                {
+                    Console.Error.WriteLine($"ERROR: No safe regression tests matched filter='{filter ?? ""}' hosts='{_activeHosts}'.");
+                    return 2;
+                }
                 if (directOffice)
                 {
                     if (hosts == "all" || hosts.Contains("excel")) ExcelIntegrationTests.Run(ctx);
@@ -136,9 +185,47 @@ namespace OKO.IntegrationTests
         }
         private static void Require(bool value) { if (!value) throw new InvalidOperationException("Regression assertion failed."); }
         private static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message ?? "Regression assertion failed."); }
+        private static bool MatchesHostAndFilter(string host, string name)
+        {
+            if (_activeHosts != "all")
+            {
+                string h = (host ?? string.Empty).ToLowerInvariant();
+                if (h != "allhosts" && _activeHosts.IndexOf(h, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return false;
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(_activeFilter))
+            {
+                string combined = "[" + host + "] " + name;
+                if (combined.IndexOf(_activeFilter, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static void Check(IntegrationContext ctx, string host, string name, Action action)
         {
-            try { UiPrompts.ClearLastNotification(); action(); ctx.Pass(host, name); }
+            if (!MatchesHostAndFilter(host, name)) return;
+            _matchedCount++;
+            if (_listOnly)
+            {
+                Console.WriteLine($"[{host}] {name}");
+                return;
+            }
+            try
+            {
+                if (_setupAssembly == null && (string.Equals(host, "Setup", StringComparison.OrdinalIgnoreCase) || string.Equals(host, "Portable", StringComparison.OrdinalIgnoreCase) || string.Equals(host, "Lifecycle", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ctx.Skip(host, name, "Requires OKOSetup.exe (omit -UseBuildOutputs or run full build).");
+                    return;
+                }
+                UiPrompts.ClearLastNotification();
+                action();
+                ctx.Pass(host, name);
+            }
             catch (Exception ex) { ctx.Fail(host, name, (ex.InnerException ?? ex).ToString()); }
         }
 
@@ -716,7 +803,7 @@ namespace OKO.IntegrationTests
 
                     Require(selectedReplyAll == 1 && inlineReplyAll == 0);
                     Require(replyPack.Item3[0] == 1 && replyPack.Item3[1] == 0 && replyPack.Item3[2] == 0);
-                    Require(replyPack.Item2.Any(r => Convert.ToInt32(r.Values["Type"]) == 3 && Convert.ToString(r.Values["Address"]) == "donotsend"));
+                    Require(replyPack.Item2.Any(r => Convert.ToInt32(r.Values["Type"]) == 3 && Convert.ToString(r.Values["Address"]) == "[OKO-DO-NOT-SEND-GUARD]"));
                 }
                 finally
                 {
@@ -2797,6 +2884,8 @@ namespace OKO.IntegrationTests
                         if (wordMutated)
                         {
                             target.Values["Body"] = liveBody;
+                            liveHtml = "<html><body><p>" + System.Net.WebUtility.HtmlEncode(liveBody).Replace("\r\n", "<br>").Replace("\r", "<br>").Replace("\n", "<br>") + "</p></body></html>";
+                            target.Values["HTMLBody"] = liveHtml;
                         }
                         else if (htmlMutated)
                         {
@@ -2900,34 +2989,34 @@ namespace OKO.IntegrationTests
 
                 Call(controller, "ExecuteExportOrApprovalAction", "Respond", explorer);
                 string[] respondFiles = Directory.GetFiles(exportDir, "*_respond.msg");
-                Require(respondFiles.Length == 1);
-                Require(appHarness.LastInternetCodepage == 65001);
-                Require(appHarness.DetachedCopySaves == 1);
-                Require(appHarness.OpenSharedItemCalls == 2); // 1 for temp source.msg + 1 for read-back verification of output .msg
-                Require(appHarness.DetachedCopyCloses == 2);
-                Require(appHarness.LastSavedHtml.Contains("charset=utf-8") && !appHarness.LastSavedHtml.Contains("windows-1252"));
-                Require(appHarness.LastSavedHtml.Contains("&#8212;") && appHarness.LastSavedHtml.Contains("&#8217;") && appHarness.LastSavedHtml.Contains("&#128204;"));
-                Require(appHarness.LastSavedBody.Contains("# Executive Reply \u2014 Don\u2019t miss details"));
-                Require(received.SaveCalls == 0 && received.MoveCalls == 0 && received.SendCalls == 0);
+                Require(respondFiles.Length == 1, "respondFiles=" + respondFiles.Length + " notify=" + UiPrompts.LastNotification);
+                Require(appHarness.LastInternetCodepage == 65001, "codepage=" + appHarness.LastInternetCodepage);
+                Require(appHarness.DetachedCopySaves == 1, "saves=" + appHarness.DetachedCopySaves);
+                Require(appHarness.OpenSharedItemCalls == 2, "openShared=" + appHarness.OpenSharedItemCalls); // 1 for temp source.msg + 1 for read-back verification of output .msg
+                Require(appHarness.DetachedCopyCloses == 2, "closes=" + appHarness.DetachedCopyCloses);
+                Require(appHarness.LastSavedHtml.Contains("charset=utf-8") && !appHarness.LastSavedHtml.Contains("windows-1252"), "htmlCharset=" + appHarness.LastSavedHtml);
+                Require(appHarness.LastSavedHtml.Contains("&#8212;") && appHarness.LastSavedHtml.Contains("&#8217;") && appHarness.LastSavedHtml.Contains("&#128204;"), "entities=" + appHarness.LastSavedHtml);
+                Require(appHarness.LastSavedBody.Contains("# Executive Reply \u2014 Don\u2019t miss details"), "body=" + appHarness.LastSavedBody);
+                Require(received.SaveCalls == 0 && received.MoveCalls == 0 && received.SendCalls == 0, "receivedMutated");
 
                 // 2. Unsent draft in Inspector -> ReviewDraft (WordEditor branch): normalises line endings to Word \r, flushes via detached copy Save() before SaveAs, verifies read-back
                 var draft = MakeMailHarness(drafts, entryId: "draft-unicode-1", sent: false, submitted: false, bodyFormat: 2, bodyText: "Original incoming email body.");
                 draft.Mail.Values["Attachments"] = new FakeCom().Value("Count", 1);
                 Call(controller, "ExecuteExportOrApprovalAction", "ReviewDraft", draft.Inspector);
                 string[] reviewFiles = Directory.GetFiles(exportDir, "*_review-draft.msg");
-                Require(reviewFiles.Length == 1);
-                Require(appHarness.DetachedCopySaves == 2);
-                Require(appHarness.LastWordInsertedHeader != null && !appHarness.LastWordInsertedHeader.Contains("\n"));
-                Require(appHarness.LastWordInsertedHeader.Contains("# Executive Reply \u2014 Don\u2019t miss details \u2022 \uD83D\uDCCC\r"));
-                Require(draft.SaveCalls == 0 && draft.MoveCalls == 0 && draft.SendCalls == 0);
+                Require(reviewFiles.Length == 1, "reviewFiles=" + reviewFiles.Length + " notify=" + UiPrompts.LastNotification);
+                Require(appHarness.DetachedCopySaves == 2, "saves2=" + appHarness.DetachedCopySaves);
+                Require(appHarness.LastWordInsertedHeader != null && !appHarness.LastWordInsertedHeader.Contains("\n"), "wordHdrNl");
+                Require(appHarness.LastWordInsertedHeader.Contains("# Executive Reply \u2014 Don\u2019t miss details \u2022 \uD83D\uDCCC\r"), "wordHdrText");
+                Require(draft.SaveCalls == 0 && draft.MoveCalls == 0 && draft.SendCalls == 0, "draftMutated");
 
                 // 3. Corrupt/stale read-back fails verification and removes the broken .msg file from disk
                 string failDir = CreateTempExportDir();
                 controller.GetType().GetProperty("SessionExportFolder").SetValue(controller, failDir);
                 appHarness.CorruptReadBackBody = true;
                 Call(controller, "ExecuteExportOrApprovalAction", "Respond", explorer);
-                Require(Directory.GetFiles(failDir, "*.msg").Length == 0);
-                Require((UiPrompts.LastNotification ?? "").Contains("readable plain-text prompt"));
+                Require(Directory.GetFiles(failDir, "*.msg").Length == 0, "failDirFiles");
+                Require((UiPrompts.LastNotification ?? "").Contains("security boundary"), "notify3=" + UiPrompts.LastNotification);
             }
             finally
             {
@@ -4329,7 +4418,7 @@ namespace OKO.IntegrationTests
                 AssertTrue((string)Call(exporterType, "SanitizeSpreadsheetCellText", "\v=1+1") == "'\v=1+1", "Sanitize VT");
                 Type sidePaneType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlSidePaneHost", true);
                 string cleanClip = (string)Call(sidePaneType, "SanitizeClipboardText", "Audit\n=CMD|'calc'!A0\tCol2");
-                AssertTrue(!cleanClip.Contains("\t") && cleanClip.Contains("\n =CMD|'calc'!A0  Col2"), "cleanClip=" + cleanClip);
+                AssertTrue(!cleanClip.Contains("\t") && cleanClip.Contains("'=CMD|'calc'!A0  Col2"), "cleanClip=" + cleanClip);
 
                 // Live compare + OnWorkbookClosing clears BOTH LastBundle and LastDiff
                 string liveCmp = (string)Call(ctrl, "InvokeCommandForAutomation", "CompareOpenXml", "ACTIVE|" + revXlsx);
@@ -4578,6 +4667,93 @@ namespace OKO.IntegrationTests
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         private delegate int DllCanUnloadNowDelegate();
+
+        private static void Wave1CliClipboardAndBccResolveHardening(string setupExePath)
+        {
+            // 1. OkoXlSidePaneHost.SanitizeClipboardText prepends apostrophe for every formula trigger & leading apostrophe
+            Type sidePaneType = Assemblies["Excel"].GetType("OKO.Excel.Audit.OkoXlSidePaneHost", true);
+            foreach (string payload in new[] { "=1+1", "+CMD", "-SUM(1)", "@SUM(1)", "|calc", "'quote" })
+            {
+                string sanitized = (string)Call(sidePaneType, "SanitizeClipboardText", payload);
+                Require(sanitized.StartsWith("'", StringComparison.Ordinal) && sanitized == "'" + payload, "SanitizeClipboardText failed for " + payload + " -> " + sanitized);
+            }
+
+            // 2. Outlook SafeReplyAll upgrades legacy "donotsend" profile override to "[OKO-DO-NOT-SEND-GUARD]", calls Resolve(), and aborts+discards if Resolve() returns true
+            string prevData = Environment.GetEnvironmentVariable("OKO_DATA_DIR");
+            string legacyDir = Path.Combine(Path.GetDirectoryName(_payload), "legacy_bcc_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(legacyDir);
+            File.WriteAllText(Path.Combine(legacyDir, "OfficeProfile.ini"), "Schema=1\nApprovalBccPlaceholder=donotsend");
+            Environment.SetEnvironmentVariable("OKO_DATA_DIR", legacyDir);
+            try
+            {
+                var store = MakeStore("outbox-bcc-resolve");
+                var inbox = MakeFolder("Inbox", "inbox-bcc-resolve", store);
+
+                // 2a. Legacy "donotsend" upgraded + Resolve() called and returns false -> draft displayed safely
+                int resolveCalls = 0, displayCalls = 0, discardCalls = 0;
+                string addedBcc = null;
+                var recipsList = new List<FakeCom>();
+                var recips = new FakeCom { OnGet = n => n == "Count" ? (object)recipsList.Count : null, OnIndex = args => recipsList[Convert.ToInt32(args[0]) - 1] };
+                recips.Method("Add", args =>
+                {
+                    addedBcc = Convert.ToString(args[0]);
+                    var r = new FakeCom().Value("Address", addedBcc).Value("Type", 1).Value("Resolved", false)
+                        .Method("Resolve", _ => { resolveCalls++; return false; });
+                    recipsList.Add(r);
+                    return r;
+                });
+                var replyOk = new FakeCom().Value("Class", 43).Value("Recipients", recips)
+                    .Method("Display", _ => { displayCalls++; return null; })
+                    .Method("Close", args => { if (args.Length > 0 && Convert.ToInt32(args[0]) == 1) discardCalls++; return null; });
+                var sourceOk = new FakeCom().Value("Class", 43).Value("EntryID", "rx-bcc-1").Value("Sent", true).Value("Submitted", false).Value("Parent", inbox)
+                    .Method("ReplyAll", _ => replyOk);
+                object ctrl = Create("Outlook", "OutlookController", new FakeCom());
+                Call(ctrl, "ExecuteExportOrApprovalAction", "SafeReplyAll", new FakeCom().Value("Class", 35).Value("CurrentItem", sourceOk));
+                Require(addedBcc == "[OKO-DO-NOT-SEND-GUARD]", "Expected legacy donotsend upgrade, got: " + addedBcc);
+                Require(resolveCalls == 1 && displayCalls == 1 && discardCalls == 0, $"resolve={resolveCalls}, display={displayCalls}, discard={discardCalls}");
+
+                // 2b. If Resolve() returns true (e.g. malicious GAL entry), draft MUST abort & discard (Close(1)) without Display()
+                int badDisplay = 0, badDiscard = 0;
+                var badRecips = new FakeCom().Value("Count", 0).Method("Add", args =>
+                    new FakeCom().Value("Address", Convert.ToString(args[0])).Value("Type", 1).Value("Resolved", true)
+                        .Method("Resolve", _ => true));
+                var replyBad = new FakeCom().Value("Class", 43).Value("Recipients", badRecips)
+                    .Method("Display", _ => { badDisplay++; return null; })
+                    .Method("Close", args => { if (args.Length > 0 && Convert.ToInt32(args[0]) == 1) badDiscard++; return null; });
+                var sourceBad = new FakeCom().Value("Class", 43).Value("EntryID", "rx-bcc-2").Value("Sent", true).Value("Submitted", false).Value("Parent", inbox)
+                    .Method("ReplyAll", _ => replyBad);
+                Call(ctrl, "ExecuteExportOrApprovalAction", "SafeReplyAll", new FakeCom().Value("Class", 35).Value("CurrentItem", sourceBad));
+                Require(badDisplay == 0 && badDiscard == 1, $"Resolve()==true must discard draft! display={badDisplay}, discard={badDiscard}");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevData);
+            }
+
+            // 3. OKOSetup.exe CLI rejects unknown flags and missing flag values with exit code 2
+            if (!string.IsNullOrWhiteSpace(setupExePath) && File.Exists(setupExePath))
+            {
+                foreach (string badArgs in new[] { "--bogus-unknown-flag", "--hosts", "--install-dir" })
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = setupExePath,
+                        Arguments = badArgs,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true
+                    };
+                    using (var proc = System.Diagnostics.Process.Start(psi))
+                    {
+                        string stdout = proc.StandardOutput.ReadToEnd();
+                        string stderr = proc.StandardError.ReadToEnd();
+                        proc.WaitForExit(15000);
+                        Require(proc.ExitCode == 2, $"Expected OKOSetup.exe {badArgs} exit code 2, got {proc.ExitCode}. out={stdout} err={stderr}");
+                    }
+                }
+            }
+        }
 
         [DllImport("oleaut32.dll", CharSet = CharSet.Unicode)]
         private static extern int LoadTypeLibEx(string szFile, int regkind, out IntPtr pptlib);

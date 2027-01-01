@@ -41,6 +41,15 @@ namespace OKO.Outlook
         // Session-only export folder: defaults to OS Downloads (including redirected) and resets on next Outlook session!
         private string _sessionExportFolder;
         private string _cachedManagePromptsSupertip;
+        private string _cachedTimeZoneId;
+        private TimeZoneInfo _cachedTimeZone;
+        private string _cachedTimeZoneLabelKey;
+        private string _cachedTimeZoneLabel;
+
+        // Session cache for real COM store Outbox EntryIDs (eliminates repeated store.GetDefaultFolder(4) MAPI calls)
+        private static readonly object OutboxCacheLock = new object();
+        private static readonly Dictionary<string, Tuple<string, bool>> StoreOutboxCache =
+            new Dictionary<string, Tuple<string, bool>>(StringComparer.OrdinalIgnoreCase);
 
         public OutlookController(object application)
         {
@@ -62,8 +71,34 @@ namespace OKO.Outlook
         public ProfileConfig Profile => _profile;
         public TablePresetStore TablePresets => _tablePresets;
         public bool ZuluUtc => _settings.OutlookZuluUtc;
-        public TimeZoneInfo ActiveTimeZone => TimeService.ResolveTimeZone(_settings.TimeZoneId);
-        public string ActiveTimeZoneLabel => TimeService.ResolveDisplayLabel(ActiveTimeZone, _settings.TimeZoneLabel);
+        public TimeZoneInfo ActiveTimeZone
+        {
+            get
+            {
+                string id = _settings.TimeZoneId ?? string.Empty;
+                if (_cachedTimeZone == null || !string.Equals(id, _cachedTimeZoneId, StringComparison.Ordinal))
+                {
+                    _cachedTimeZone = TimeService.ResolveTimeZone(id);
+                    _cachedTimeZoneId = id;
+                    _cachedTimeZoneLabel = null;
+                }
+                return _cachedTimeZone;
+            }
+        }
+        public string ActiveTimeZoneLabel
+        {
+            get
+            {
+                TimeZoneInfo tz = ActiveTimeZone;
+                string key = (tz?.Id ?? string.Empty) + "|" + (_settings.TimeZoneLabel ?? string.Empty);
+                if (_cachedTimeZoneLabel == null || !string.Equals(key, _cachedTimeZoneLabelKey, StringComparison.Ordinal))
+                {
+                    _cachedTimeZoneLabel = TimeService.ResolveDisplayLabel(tz, _settings.TimeZoneLabel);
+                    _cachedTimeZoneLabelKey = key;
+                }
+                return _cachedTimeZoneLabel;
+            }
+        }
         public string GetTimeButtonLabel() => ZuluUtc ? "Time (UTC)" : $"Time ({ActiveTimeZoneLabel})";
         public bool ColorTextMode => _colorText;
         public bool ColorFillMode => _colorFill;
@@ -72,12 +107,14 @@ namespace OKO.Outlook
 
         public string GetProfileGroupLabel()
         {
-            return string.IsNullOrWhiteSpace(_profile.Label) ? "Profile Colours" : _profile.Label;
+            string raw = string.IsNullOrWhiteSpace(_profile.Label) ? "Profile Colours" : _profile.Label;
+            return raw.Replace("&", "&&");
         }
 
         public string GetSwatchLabel(string tag)
         {
-            return Enum.TryParse(tag, true, out SwatchKind kind) ? _profile.GetSwatchLabel(kind) : tag;
+            string raw = Enum.TryParse(tag, true, out SwatchKind kind) ? _profile.GetSwatchLabel(kind) : tag;
+            return (raw ?? string.Empty).Replace("&", "&&");
         }
 
         public string GetSaveFolderSupertip()
@@ -546,26 +583,74 @@ namespace OKO.Outlook
                 store = folder.Store;
                 if (store != null)
                 {
-                    try
+                    string storeId = null;
+                    bool isRealComStore = Marshal.IsComObject((object)store);
+                    if (isRealComStore)
                     {
-                        outbox = store.GetDefaultFolder(4); // olFolderOutbox = 4
-                        if (outbox != null)
+                        try { storeId = Convert.ToString(store.StoreID); } catch { }
+                    }
+
+                    Tuple<string, bool> cachedEntry = null;
+                    if (!string.IsNullOrEmpty(storeId))
+                    {
+                        lock (OutboxCacheLock)
                         {
-                            object rawOutboxId = outbox.EntryID;
-                            if (rawOutboxId is string outboxId && !string.IsNullOrWhiteSpace(outboxId))
-                            {
-                                ev.StoreOutboxChecked = true;
-                                ev.StoreOutboxEntryIdReadable = true;
-                                ev.StoreOutboxEntryId = outboxId;
-                            }
+                            StoreOutboxCache.TryGetValue(storeId, out cachedEntry);
                         }
                     }
-                    catch (COMException comEx) when (Marshal.IsComObject((object)store) && comEx.ErrorCode == unchecked((int)0x8004010F))
+
+                    if (cachedEntry != null)
                     {
-                        // Real MAPI store genuinely lacks a default Outbox (MAPI_E_NOT_FOUND), e.g., auxiliary archive PST.
-                        ev.StoreReportsNoOutboxFolder = true;
+                        if (cachedEntry.Item2)
+                        {
+                            ev.StoreReportsNoOutboxFolder = true;
+                        }
+                        else if (!string.IsNullOrEmpty(cachedEntry.Item1))
+                        {
+                            ev.StoreOutboxChecked = true;
+                            ev.StoreOutboxEntryIdReadable = true;
+                            ev.StoreOutboxEntryId = cachedEntry.Item1;
+                        }
                     }
-                    catch { }
+                    else
+                    {
+                        try
+                        {
+                            outbox = store.GetDefaultFolder(4); // olFolderOutbox = 4
+                            if (outbox != null)
+                            {
+                                object rawOutboxId = outbox.EntryID;
+                                if (rawOutboxId is string outboxId && !string.IsNullOrWhiteSpace(outboxId))
+                                {
+                                    ev.StoreOutboxChecked = true;
+                                    ev.StoreOutboxEntryIdReadable = true;
+                                    ev.StoreOutboxEntryId = outboxId;
+                                    if (!string.IsNullOrEmpty(storeId))
+                                    {
+                                        lock (OutboxCacheLock)
+                                        {
+                                            if (StoreOutboxCache.Count > 32) StoreOutboxCache.Clear();
+                                            StoreOutboxCache[storeId] = Tuple.Create(outboxId, false);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch (COMException comEx) when (isRealComStore && comEx.ErrorCode == unchecked((int)0x8004010F))
+                        {
+                            // Real MAPI store genuinely lacks a default Outbox (MAPI_E_NOT_FOUND), e.g., auxiliary archive PST.
+                            ev.StoreReportsNoOutboxFolder = true;
+                            if (!string.IsNullOrEmpty(storeId))
+                            {
+                                lock (OutboxCacheLock)
+                                {
+                                    if (StoreOutboxCache.Count > 32) StoreOutboxCache.Clear();
+                                    StoreOutboxCache[storeId] = Tuple.Create(string.Empty, true);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                 }
             }
             catch { }
@@ -954,8 +1039,9 @@ namespace OKO.Outlook
                     ShowOkoSettings();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowInfo("OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Classic Microsoft Outlook (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019 (Classic Outlook)"));
+                    UiPrompts.ShowBuildInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Classic Microsoft Outlook (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019 (Classic Outlook)"),
+                        "Classic Microsoft Outlook");
                     break;
             }
         }

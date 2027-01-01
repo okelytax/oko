@@ -31,7 +31,7 @@
   "tableGridHex": "#D8D8D8",
   "approvalGreeting": "Hi",
   "approvalColourHex": "#0E2841",
-  "approvalBccPlaceholder": "donotsend",
+  "approvalBccPlaceholder": "[OKO-DO-NOT-SEND-GUARD]",
   "bulletFont": "Aptos",
   "bulletPreset": {
     "marginToBulletCm": 0.0,

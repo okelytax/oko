@@ -77,7 +77,7 @@ Unified bullet ruler and cell/shape margins, **`1st L / Rest R`** and **`1st L /
 Context-specific ribbons for **Mail Compose**, **Mail Read**, **Main Window (Explorer & Inline Replies)**, and **Calendar / Appointments**:
 
 - **Draft Formatting:** `Paste & Format`, `Paste Overwrite`, `Format Selection` (single spacing, smart table styling & numeric right-alignment with closing-bracket spacing, preserves lists, links, and signatures; works on unsaved compose drafts while blocking Outbox and submitted mail), `1st L / Rest R` & `1st L / Rest R / Last L` table alignment, cross-host Table Formats, and one-shot Cell Colour Painters.
-- **Safe Review Drafts:** `Approval` (unsent review draft with blank `To`/`Cc`, mandatory `donotsend` `Bcc` guard, current user removed from proposed `Cc`, and inline attachments preserved) and `Safe Reply All` (keeps original `To`/`Cc` with the `donotsend` `Bcc` guard; never auto-sends).
+- **Safe Review Drafts:** `Approval` (unsent review draft with blank `To`/`Cc`, mandatory `[OKO-DO-NOT-SEND-GUARD]` `Bcc` guard verified not to resolve, current user removed from proposed `Cc`, and inline attachments preserved) and `Safe Reply All` (keeps original `To`/`Cc` with the `[OKO-DO-NOT-SEND-GUARD]` `Bcc` guard; never auto-sends).
 - **AI Prompt Exports & Archiving:** `Respond`, `Review draft`, and `Change draft` export standalone Unicode `.msg` briefs with an untrusted-source security boundary and in-Outlook `.txt`/`.md` **Load Prompts**; `Save Email` exports timestamped `.msg` files via the standard Windows folder picker.
 - **Copy Details & Taskbar Badge:** Store-aware `Email/Meeting time` and `Sender/Organiser` timestamps in your configured local time zone + GMT, plus a stateless `Clear Taskbar Badge` button for stuck unread-mail taskbar overlays.
 
@@ -176,7 +176,7 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 - **Licence:** [MIT License](LICENSE).
 - **Security & Code Signing Policy:** See **[SECURITY.md](SECURITY.md)** for vulnerability reporting and my open-source code signing policy.
 - **AI, Open-Source & Creator Credits:** See **[ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md)** for LLM assistance disclosure, zero third-party runtime dependency confirmation, open-source spreadsheet-engineering credits (`ExceLint`, TU Delft `XLParser`, `workbook-trace`, `daff`, `git-xl`, and others), Excel community educator credits (including **Mark Proctor / Excel Off The Grid**), credited platform specifications, and my clean-room IP boundary.
-- **Local-only & Safe by Design:** Zero network calls, zero telemetry, mandatory `donotsend` `Bcc` guard on Approval and Safe Reply All drafts, and fail-closed Outbox/submitted-message protection.
+- **Local-only & Safe by Design:** Zero network calls, zero telemetry, mandatory `[OKO-DO-NOT-SEND-GUARD]` `Bcc` guard on Approval and Safe Reply All drafts (verified not to resolve before showing the draft), in-memory-only diagnostics (`Build info` -> `Copy Diagnostics`), and fail-closed Outbox/submitted-message protection.
 
 ---
 
@@ -185,6 +185,8 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 OKO is built as four **per-user `.NET Framework 4.8` AnyCPU COM Add-ins (`IDTExtensibility2` + `IRibbonExtensibility`)** with **zero NuGet or third-party runtime dependencies**, backed by a pure core library (`OKO.Core`), thin static-CRT native C++ COM shims (`OKO.ComShim`, `x64` + `x86`), and a transactional single-file installer (`OKOSetup.exe`).
 
 > **Need IT / InfoSec sign-off?** Send your IT or security team the **[1-Page IT & InfoSec Summary](docs/IT-SECURITY-SUMMARY.md)** (covers MIT licence, zero telemetry/network calls, zero third-party packages, `HKCU`-only footprint, zero-`.exe` COM shims, `SHA256SUMS.txt`, and `scripts/validate.ps1`).
+
+> **Contributing or automating edits?** See **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[AGENTS.md](AGENTS.md)** for repository architecture, invariants, and fast inner-loop build/test flags (`-SkipShims`, `-Filter`, `-UseBuildOutputs`).
 
 ### Build, Test, and Audit from Source
 

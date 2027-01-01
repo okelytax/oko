@@ -112,7 +112,25 @@ namespace OKO.Core.Excel
             RegexOptions.Compiled);
         private static readonly Regex ScaleSuffixLiteralRegex = new Regex(
             @"(?<quote>""(?<space>\s*)(?<letter>(?:bn|BN|Bn|bN|[kmbtKMBT]))"")",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex BillionsSuffixMatchRegex = new Regex(@"^""\s*(bn|b)""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex ThousandsSuffixMatchRegex = new Regex(@"^""\s*k""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex MillionsSuffixMatchRegex = new Regex(@"^""\s*m""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex TrillionsSuffixMatchRegex = new Regex(@"^""\s*t""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex LeftCurrencyPrefixRegex = new Regex(@"^(""[^""]+\s*""\s*\*\s*)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripQuotedMinusStarRegex = new Regex(@"^""-\s*""\s*\*\s*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripDashStarRegex = new Regex(@"^-\*\s*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripLeadingMinusRegex = new Regex(@"^-\s*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex AdjacentCurrencyLeadRegex = new Regex(@"^((?:\[[^\]]+\])*(?:\(|""-\s*""\s*\*\s*|-\*\s*|-)?)", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex ZeroNilRegex = new Regex(@"""\s*nil\s*""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex ZeroDashRegex = new Regex(@"""\s*[-–—]\s*""", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex BracketCurrencyRegex = new Regex(@"\[\$(?<sym>[^-\]]+)(?:-[^\]]*)?\]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex QuotedCurrencyRegex = new Regex(@"""\s*(?<sym>(?:AUD|USD|EUR|GBP|NZD|CAD|SGD|HKD|JPY|CHF)\s*|(?:A|AU|US|NZ|CA|HK|SG)?\$|€|£|¥)\s*""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripDrCrStarRegex = new Regex(@"""(?:DR|CR)\s*""\s*\*\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripDrCrRightRegex = new Regex(@"""\s*(?:DR|CR)""", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripDrCrLeftRegex = new Regex(@"""(?:DR|CR)\s*""\s*", RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripArrowStarRegex = new Regex(@"""[↑↓▲▼]\s*""\s*\*\s*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly Regex StripArrowPlainRegex = new Regex(@"""[↑↓▲▼]\s*""\s*", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         public static List<string> SplitSections(string format)
         {
@@ -325,17 +343,26 @@ namespace OKO.Core.Excel
 
         public static int GetNextDecimalTarget(IEnumerable<string> currentFormats)
         {
-            var distinct = new HashSet<int?>();
+            int? first = null;
+            bool hasAny = false;
             foreach (string fmt in currentFormats)
             {
-                distinct.Add(DetectDecimalPlaces(fmt));
+                int? dp = DetectDecimalPlaces(fmt);
+                if (!hasAny)
+                {
+                    first = dp;
+                    hasAny = true;
+                }
+                else if (dp != first)
+                {
+                    return 2;
+                }
             }
-            if (distinct.Count == 1)
+            if (hasAny)
             {
-                int? only = distinct.First();
-                if (only == 0) return 1;
-                if (only == 1) return 2;
-                if (only == 2) return 0;
+                if (first == 0) return 1;
+                if (first == 1) return 2;
+                if (first == 2) return 0;
             }
             return 2;
         }
@@ -748,15 +775,24 @@ namespace OKO.Core.Excel
             FindNumericCoreBounds(section, out int lastDigitIdx, out int afterCommasIdx);
             if (lastDigitIdx < 0) return false;
             string tail = section.Substring(afterCommasIdx);
-            if (unit == ScaleUnit.Billions)
+            switch (unit)
             {
-                Match bm = Regex.Match(tail, @"^""\s*(bn|b)""", RegexOptions.IgnoreCase);
-                if (!bm.Success) return false;
-                usesLongBillionsSuffix = string.Equals(bm.Groups[1].Value, "bn", StringComparison.OrdinalIgnoreCase);
-                return true;
+                case ScaleUnit.Billions:
+                {
+                    Match bm = BillionsSuffixMatchRegex.Match(tail);
+                    if (!bm.Success) return false;
+                    usesLongBillionsSuffix = string.Equals(bm.Groups[1].Value, "bn", StringComparison.OrdinalIgnoreCase);
+                    return true;
+                }
+                case ScaleUnit.Thousands:
+                    return ThousandsSuffixMatchRegex.IsMatch(tail);
+                case ScaleUnit.Millions:
+                    return MillionsSuffixMatchRegex.IsMatch(tail);
+                case ScaleUnit.Trillions:
+                    return TrillionsSuffixMatchRegex.IsMatch(tail);
+                default:
+                    return false;
             }
-            string suf = GetScaleSuffix(unit);
-            return Regex.IsMatch(tail, $"^\"\\s*{suf}\"", RegexOptions.IgnoreCase);
         }
 
         private static string RewriteSectionScale(string section, ScaleUnit targetUnit, bool includeSuffix, bool useLongBillionsSuffix = false)
@@ -828,7 +864,7 @@ namespace OKO.Core.Excel
 
             // Preserve leading left-aligned currency prefix outside negative markers if present ("$ " * )
             string leftCurrencyPrefix = string.Empty;
-            Match leftCurrMatch = Regex.Match(negBody, @"^(""[^""]+\s*""\s*\*\s*)");
+            Match leftCurrMatch = LeftCurrencyPrefixRegex.Match(negBody);
             if (leftCurrMatch.Success && !leftCurrMatch.Value.StartsWith("\"-", StringComparison.Ordinal))
             {
                 leftCurrencyPrefix = leftCurrMatch.Groups[1].Value;
@@ -892,9 +928,9 @@ namespace OKO.Core.Excel
             {
                 s = s.Substring(1, s.Length - 2);
             }
-            s = Regex.Replace(s, @"^""-\s*""\s*\*\s*", string.Empty);
-            s = Regex.Replace(s, @"^-\*\s*", string.Empty);
-            s = Regex.Replace(s, @"^-\s*", string.Empty);
+            s = StripQuotedMinusStarRegex.Replace(s, string.Empty);
+            s = StripDashStarRegex.Replace(s, string.Empty);
+            s = StripLeadingMinusRegex.Replace(s, string.Empty);
             if (s.EndsWith("_)", StringComparison.Ordinal))
             {
                 s = s.Substring(0, s.Length - 2);
@@ -921,12 +957,25 @@ namespace OKO.Core.Excel
 
         public static CurrencyStyle GetNextCurrencyStyle(IEnumerable<string> formats)
         {
-            var distinct = new HashSet<CurrencyStyle>(formats.Select(DetectCurrencyStyle));
-            if (distinct.Count == 1)
+            CurrencyStyle first = CurrencyStyle.None;
+            bool hasAny = false;
+            foreach (string fmt in formats)
             {
-                CurrencyStyle only = distinct.First();
-                if (only == CurrencyStyle.Adjacent) return CurrencyStyle.LeftAligned;
-                if (only == CurrencyStyle.LeftAligned) return CurrencyStyle.None;
+                CurrencyStyle style = DetectCurrencyStyle(fmt);
+                if (!hasAny)
+                {
+                    first = style;
+                    hasAny = true;
+                }
+                else if (style != first)
+                {
+                    return CurrencyStyle.Adjacent;
+                }
+            }
+            if (hasAny)
+            {
+                if (first == CurrencyStyle.Adjacent) return CurrencyStyle.LeftAligned;
+                if (first == CurrencyStyle.LeftAligned) return CurrencyStyle.None;
             }
             return CurrencyStyle.Adjacent;
         }
@@ -991,7 +1040,7 @@ namespace OKO.Core.Excel
             }
 
             // Adjacent: place "$" right after leading colour token and optional '(' or minus prefix
-            Match lead = Regex.Match(cleaned, @"^((?:\[[^\]]+\])*(?:\(|""-\s*""\s*\*\s*|-\*\s*|-)?)");
+            Match lead = AdjacentCurrencyLeadRegex.Match(cleaned);
             int pos = lead.Success ? lead.Length : 0;
             return cleaned.Insert(pos, $"\"{symbol}\"");
         }
@@ -1016,23 +1065,30 @@ namespace OKO.Core.Excel
 
         public static int GetNextPercentDecimalTarget(IEnumerable<string> currentFormats)
         {
-            var distinct = new HashSet<int?>();
+            int? first = null;
             bool any = false;
             foreach (string fmt in currentFormats)
             {
-                any = true;
                 if (!IsPercentFormat(fmt))
                 {
                     return 2;
                 }
-                distinct.Add(DetectDecimalPlaces(fmt));
+                int? dp = DetectDecimalPlaces(fmt);
+                if (!any)
+                {
+                    first = dp;
+                    any = true;
+                }
+                else if (dp != first)
+                {
+                    return 2;
+                }
             }
-            if (any && distinct.Count == 1)
+            if (any)
             {
-                int? only = distinct.First();
-                if (only == 2) return 0;
-                if (only == 0) return 1;
-                if (only == 1) return 2;
+                if (first == 2) return 0;
+                if (first == 0) return 1;
+                if (first == 1) return 2;
             }
             return 2;
         }
@@ -1077,19 +1133,11 @@ namespace OKO.Core.Excel
                 };
             }
 
-            // Convert a non-percentage numeric format into percentage while preserving colours, negatives, zeros, and text sections.
-            string working = format;
-            var noCurr = ApplyCurrencyStyle(working, CurrencyStyle.None);
-            if (!noCurr.Skipped) working = noCurr.OutputFormat;
-            var unscaled = ApplyScale(working, ScaleUnit.None, false);
-            if (!unscaled.Skipped) working = unscaled.OutputFormat;
-            var withDp = SetDecimalPlaces(working, decimals);
-            if (!withDp.Skipped) working = withDp.OutputFormat;
-
-            var sections = SplitSections(working);
-            if (sections.Count == 1)
+            // Convert a non-percentage numeric format into percentage in a single split pass
+            // while preserving colours, negatives, zeros, and text sections.
+            if (initialSections.Count == 1)
             {
-                Match colorMatch = LeadingColorToken.Match(sections[0]);
+                Match colorMatch = LeadingColorToken.Match(initialSections[0]);
                 string colorPrefix = colorMatch.Success ? colorMatch.Value : string.Empty;
                 string singleResult = $"{colorPrefix}{core}_);({core});\"-\"_);@_)";
                 return new FormatTransformResult
@@ -1099,16 +1147,20 @@ namespace OKO.Core.Excel
                 };
             }
 
-            for (int i = 0; i < Math.Min(2, sections.Count); i++)
+            for (int i = 0; i < Math.Min(2, initialSections.Count); i++)
             {
-                sections[i] = AppendPercentToSection(sections[i]);
+                string sec = RewriteSectionCurrency(initialSections[i], CurrencyStyle.None, "$", isNegativeSection: i == 1);
+                sec = RewriteSectionScale(sec, ScaleUnit.None, includeSuffix: false);
+                sec = RewriteSectionDecimals(sec, decimals);
+                initialSections[i] = AppendPercentToSection(sec);
             }
-            if (sections.Count >= 3 && DetectSectionZeroMode(sections[2]) == ZeroDisplayMode.Zero)
+            if (initialSections.Count >= 3 && DetectSectionZeroMode(initialSections[2]) == ZeroDisplayMode.Zero)
             {
-                sections[2] = AppendPercentToSection(sections[2]);
+                string zSec = RewriteSectionDecimals(initialSections[2], decimals);
+                initialSections[2] = AppendPercentToSection(zSec);
             }
 
-            string result = JoinSections(sections);
+            string result = JoinSections(initialSections);
             return new FormatTransformResult
             {
                 Changed = !string.Equals(result, format, StringComparison.Ordinal),
@@ -1131,12 +1183,22 @@ namespace OKO.Core.Excel
 
         public static ZeroDisplayMode DetectZeroMode(IEnumerable<string> formats)
         {
-            var modes = new HashSet<ZeroDisplayMode>();
+            ZeroDisplayMode first = ZeroDisplayMode.Mixed;
+            bool hasAny = false;
             foreach (string fmt in formats)
             {
-                modes.Add(DetectZeroModeSingle(fmt));
+                ZeroDisplayMode mode = DetectZeroModeSingle(fmt);
+                if (!hasAny)
+                {
+                    first = mode;
+                    hasAny = true;
+                }
+                else if (mode != first)
+                {
+                    return ZeroDisplayMode.Mixed;
+                }
             }
-            return modes.Count == 1 ? modes.First() : ZeroDisplayMode.Mixed;
+            return hasAny ? first : ZeroDisplayMode.Mixed;
         }
 
         public static ZeroDisplayMode DetectZeroModeSingle(string format)
@@ -1160,11 +1222,11 @@ namespace OKO.Core.Excel
             {
                 return ZeroDisplayMode.Blank;
             }
-            if (Regex.IsMatch(trimmed, @"""\s*nil\s*""", RegexOptions.IgnoreCase))
+            if (ZeroNilRegex.IsMatch(trimmed))
             {
                 return ZeroDisplayMode.Nil;
             }
-            if (Regex.IsMatch(trimmed, @"""\s*[-–—]\s*""") || trimmed == "-" || trimmed == "\\-")
+            if (ZeroDashRegex.IsMatch(trimmed) || trimmed == "-" || trimmed == "\\-")
             {
                 return ZeroDisplayMode.Dash;
             }
@@ -1468,14 +1530,14 @@ namespace OKO.Core.Excel
             string pos = sections.Count > 0 ? sections[0] : format;
 
             // Check [$€-...] or [$£-...] or [$AUD-...] locale currency tokens first
-            Match bracketCurr = Regex.Match(pos, @"\[\$(?<sym>[^-\]]+)(?:-[^\]]*)?\]");
+            Match bracketCurr = BracketCurrencyRegex.Match(pos);
             if (bracketCurr.Success)
             {
                 string sym = bracketCurr.Groups["sym"].Value.Trim();
                 if (sym.Length > 0) return sym;
             }
             // Check quoted currency symbols/codes like "€ ", "£", "AUD ", "USD ", "$ "
-            Match quotedCurr = Regex.Match(pos, @"""\s*(?<sym>(?:AUD|USD|EUR|GBP|NZD|CAD|SGD|HKD|JPY|CHF)\s*|(?:A|AU|US|NZ|CA|HK|SG)?\$|€|£|¥)\s*""", RegexOptions.IgnoreCase);
+            Match quotedCurr = QuotedCurrencyRegex.Match(pos);
             if (quotedCurr.Success)
             {
                 string sym = quotedCurr.Groups["sym"].Value.Trim();
@@ -1588,11 +1650,11 @@ namespace OKO.Core.Excel
         private static string StripDrCrAndArrows(string section)
         {
             string s = section;
-            s = Regex.Replace(s, @"""(?:DR|CR)\s*""\s*\*\s*", string.Empty, RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, @"""\s*(?:DR|CR)""", string.Empty, RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, @"""(?:DR|CR)\s*""\s*", string.Empty, RegexOptions.IgnoreCase);
-            s = Regex.Replace(s, @"""[↑↓▲▼]\s*""\s*\*\s*", string.Empty);
-            s = Regex.Replace(s, @"""[↑↓▲▼]\s*""\s*", string.Empty);
+            s = StripDrCrStarRegex.Replace(s, string.Empty);
+            s = StripDrCrRightRegex.Replace(s, string.Empty);
+            s = StripDrCrLeftRegex.Replace(s, string.Empty);
+            s = StripArrowStarRegex.Replace(s, string.Empty);
+            s = StripArrowPlainRegex.Replace(s, string.Empty);
             return s.Trim();
         }
     }

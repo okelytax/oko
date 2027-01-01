@@ -208,19 +208,32 @@ namespace OKO.Setup
 
         public static void WriteUninstallEntry(string version, string installDir, string setupExeDestPath)
         {
+            string cleanInstallDir = NormalizeUninstallPath(installDir);
+            string cleanSetupExe = NormalizeUninstallPath(setupExeDestPath);
             using (RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
             using (RegistryKey key = baseKey.CreateSubKey(UninstallSubKey, writable: true))
             {
                 key.SetValue("DisplayName", "OKO", RegistryValueKind.String);
                 key.SetValue("DisplayVersion", version, RegistryValueKind.String);
                 key.SetValue("Publisher", "OKO", RegistryValueKind.String);
-                key.SetValue("InstallLocation", installDir, RegistryValueKind.String);
-                string installDirArg = string.IsNullOrWhiteSpace(installDir) ? string.Empty : $" --install-dir \"{installDir}\"";
-                key.SetValue("UninstallString", $"\"{setupExeDestPath}\" --uninstall{installDirArg}", RegistryValueKind.String);
-                key.SetValue("QuietUninstallString", $"\"{setupExeDestPath}\" --uninstall{installDirArg} --quiet", RegistryValueKind.String);
+                key.SetValue("InstallLocation", cleanInstallDir, RegistryValueKind.String);
+                string installDirArg = string.IsNullOrWhiteSpace(cleanInstallDir) ? string.Empty : $" --install-dir \"{cleanInstallDir}\"";
+                key.SetValue("UninstallString", $"\"{cleanSetupExe}\" --uninstall{installDirArg}", RegistryValueKind.String);
+                key.SetValue("QuietUninstallString", $"\"{cleanSetupExe}\" --uninstall{installDirArg} --quiet", RegistryValueKind.String);
                 key.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             }
+        }
+
+        private static string NormalizeUninstallPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+            string cleaned = path.Trim().TrimEnd('\\');
+            if (cleaned.IndexOf('"') >= 0 || cleaned.IndexOf('%') >= 0)
+            {
+                throw new InvalidOperationException("Uninstall path contains disallowed characters ('\"' or '%').");
+            }
+            return cleaned;
         }
 
         public static void RemoveUninstallEntry()
@@ -335,15 +348,37 @@ namespace OKO.Setup
         private static void CleanupNativeShimTypeLib(string hostKey)
         {
             if (string.IsNullOrEmpty(hostKey) || !NativeShimTypeLibIds.TryGetValue(hostKey, out string libId)) return;
-            using (RegistryKey hkcu64 = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
-            {
-                hkcu64.DeleteSubKeyTree(@"Software\Classes\TypeLib\" + libId, throwOnMissingSubKey: false);
-            }
+            CleanupNativeShimTypeLibInView(RegistryView.Registry64, libId);
             if (Environment.Is64BitOperatingSystem)
             {
-                using (RegistryKey hkcu32 = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry32))
+                CleanupNativeShimTypeLibInView(RegistryView.Registry32, libId);
+            }
+        }
+
+        private static void CleanupNativeShimTypeLibInView(RegistryView view, string libId)
+        {
+            const string idtExt2InterfaceKey = @"Software\Classes\Interface\{B65AD801-ABAF-11D0-BB8B-00A0C90F2744}";
+            using (RegistryKey hkcu = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+            {
+                hkcu.DeleteSubKeyTree(@"Software\Classes\TypeLib\" + libId, throwOnMissingSubKey: false);
+
+                // Also remove any stale HKCU Interface\{IDTExtensibility2} override left by earlier shims
+                // strictly only when its TypeLib default value matches OKO's LIBID.
+                bool matchesOkoLib = false;
+                using (RegistryKey tlKey = hkcu.OpenSubKey(idtExt2InterfaceKey + @"\TypeLib", writable: false))
                 {
-                    hkcu32.DeleteSubKeyTree(@"Software\Classes\TypeLib\" + libId, throwOnMissingSubKey: false);
+                    if (tlKey != null)
+                    {
+                        string val = Convert.ToString(tlKey.GetValue(string.Empty));
+                        if (string.Equals(val, libId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchesOkoLib = true;
+                        }
+                    }
+                }
+                if (matchesOkoLib)
+                {
+                    hkcu.DeleteSubKeyTree(idtExt2InterfaceKey, throwOnMissingSubKey: false);
                 }
             }
         }

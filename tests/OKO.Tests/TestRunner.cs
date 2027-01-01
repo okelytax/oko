@@ -64,11 +64,26 @@ namespace OKO.Tests
         public static int Main(string[] args)
         {
             string filter = null;
+            bool listOnly = false;
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == "--filter" && i + 1 < args.Length)
+                if (args[i] == "--filter")
                 {
+                    if (i + 1 >= args.Length)
+                    {
+                        Console.Error.WriteLine("ERROR: --filter requires a value.");
+                        return 2;
+                    }
                     filter = args[++i];
+                }
+                else if (args[i] == "--list")
+                {
+                    listOnly = true;
+                }
+                else
+                {
+                    Console.Error.WriteLine($"ERROR: Unknown argument: {args[i]}");
+                    return 2;
                 }
             }
 
@@ -81,6 +96,22 @@ namespace OKO.Tests
                 .Where(m => string.IsNullOrEmpty(filter) ||
                             (m.DeclaringType.Name + "." + m.Name).IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
                 .ToList();
+
+            if (listOnly)
+            {
+                foreach (MethodInfo m in methods)
+                {
+                    Console.WriteLine($"{m.DeclaringType.Name}.{m.Name}");
+                }
+                Console.WriteLine($"OKO.Tests: {methods.Count} matching test(s).");
+                return methods.Count > 0 || string.IsNullOrEmpty(filter) ? 0 : 2;
+            }
+
+            if (methods.Count == 0)
+            {
+                Console.Error.WriteLine($"ERROR: No unit tests matched filter '{filter}'.");
+                return 2;
+            }
 
             int passed = 0;
             int failed = 0;

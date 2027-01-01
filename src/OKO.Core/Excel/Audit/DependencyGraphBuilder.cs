@@ -13,7 +13,10 @@ namespace OKO.Core.Excel.Audit
     {
         private const int MaxSamplesPerEdge = 60;
 
-        public static WorkbookDependencyGraph Build(WorkbookSnapshot snapshot, WorkbookAuditReport riskReport = null)
+        public static WorkbookDependencyGraph Build(
+            WorkbookSnapshot snapshot,
+            WorkbookAuditReport riskReport = null,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             var graph = new WorkbookDependencyGraph
             {
@@ -35,7 +38,7 @@ namespace OKO.Core.Excel.Audit
             foreach (var dn in snapshot.DefinedNames)
             {
                 if (dn == null || string.IsNullOrWhiteSpace(dn.Name) || string.IsNullOrWhiteSpace(dn.RefersTo)) continue;
-                parsedNames[dn] = ExcelFormulaReferenceParser.Parse(dn.RefersTo);
+                parsedNames[dn] = WorkbookRiskAnalyzer.GetOrParseFormula(dn.RefersTo, parseCache);
             }
 
             var nodeMap = new Dictionary<string, DependencyGraphNode>(StringComparer.OrdinalIgnoreCase);
@@ -157,7 +160,7 @@ namespace OKO.Core.Excel.Audit
                 foreach (var cell in sheet.Cells.Values)
                 {
                     if (!cell.HasFormula) continue;
-                    ParsedFormulaInfo parsed = ExcelFormulaReferenceParser.Parse(cell.Formula);
+                    ParsedFormulaInfo parsed = WorkbookRiskAnalyzer.GetOrParseFormula(cell.Formula, parseCache);
 
                     foreach (var r in parsed.References)
                     {

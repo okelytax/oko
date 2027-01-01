@@ -203,6 +203,10 @@ namespace OKO.Core.Excel.Audit
 
     public sealed class WorkbookSnapshot
     {
+        private Dictionary<string, DefinedNameSnapshot> _workbookNameIndex;
+        private Dictionary<string, Dictionary<string, DefinedNameSnapshot>> _sheetNameIndex;
+        private int _indexedDefinedNameCount = -1;
+
         public string WorkbookName { get; set; } = string.Empty;
         public string FullPath { get; set; } = string.Empty;
         public string ActiveSheetName { get; set; } = string.Empty;
@@ -227,6 +231,56 @@ namespace OKO.Core.Excel.Audit
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// O(1) scope-aware Defined Name resolution (sheet-scoped before workbook-scoped),
+        /// lazily indexed and refreshed automatically if <see cref="DefinedNames"/> count changes.
+        /// </summary>
+        internal DefinedNameSnapshot ResolveDefinedNameFast(string currentSheet, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || DefinedNames == null || DefinedNames.Count == 0)
+            {
+                return null;
+            }
+            if (_workbookNameIndex == null || _indexedDefinedNameCount != DefinedNames.Count)
+            {
+                RebuildDefinedNameIndex();
+            }
+            if (!string.IsNullOrEmpty(currentSheet) &&
+                _sheetNameIndex.TryGetValue(currentSheet, out var sheetNames) &&
+                sheetNames.TryGetValue(name, out var scoped))
+            {
+                return scoped;
+            }
+            return _workbookNameIndex.TryGetValue(name, out var global) ? global : null;
+        }
+
+        private void RebuildDefinedNameIndex()
+        {
+            var wbIdx = new Dictionary<string, DefinedNameSnapshot>(StringComparer.OrdinalIgnoreCase);
+            var shIdx = new Dictionary<string, Dictionary<string, DefinedNameSnapshot>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < DefinedNames.Count; i++)
+            {
+                var dn = DefinedNames[i];
+                if (dn == null || string.IsNullOrWhiteSpace(dn.Name)) continue;
+                if (string.IsNullOrEmpty(dn.ScopeSheet))
+                {
+                    if (!wbIdx.ContainsKey(dn.Name)) wbIdx[dn.Name] = dn;
+                }
+                else
+                {
+                    if (!shIdx.TryGetValue(dn.ScopeSheet, out var map))
+                    {
+                        map = new Dictionary<string, DefinedNameSnapshot>(StringComparer.OrdinalIgnoreCase);
+                        shIdx[dn.ScopeSheet] = map;
+                    }
+                    if (!map.ContainsKey(dn.Name)) map[dn.Name] = dn;
+                }
+            }
+            _workbookNameIndex = wbIdx;
+            _sheetNameIndex = shIdx;
+            _indexedDefinedNameCount = DefinedNames.Count;
         }
     }
 
@@ -269,6 +323,7 @@ namespace OKO.Core.Excel.Audit
         public List<SheetQualitySummary> SheetSummaries { get; set; } = new List<SheetQualitySummary>();
         public List<string> CircularPaths { get; set; } = new List<string>();
         public HashSet<string> InconsistentCellKeys { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, HashSet<long>> InconsistentCellKeysBySheet { get; set; } = new Dictionary<string, HashSet<long>>(StringComparer.OrdinalIgnoreCase);
 
         public int HighRiskCount { get; set; }
         public int WeaknessCount { get; set; }
@@ -463,5 +518,6 @@ namespace OKO.Core.Excel.Audit
         public Dictionary<string, FormulaMapSheet> FormulaMaps { get; set; } = new Dictionary<string, FormulaMapSheet>(StringComparer.OrdinalIgnoreCase);
         public WorkbookDependencyGraph DependencyGraph { get; set; }
         public WorkbookHygieneReport HygieneReport { get; set; }
+        public PrecedentDependentTracer.ReverseDependencyIndex ReverseDependencyIndex { get; set; }
     }
 }

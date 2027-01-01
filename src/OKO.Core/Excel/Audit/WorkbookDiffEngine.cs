@@ -621,7 +621,7 @@ namespace OKO.Core.Excel.Audit
                         else
                         {
                             bool logicSame = AreFormulasLogicallyEquivalent(
-                                sheetName, bc, rc, anySheetHasShift, baseExternalLinks, revExternalLinks, mapRow, mapCol);
+                                sheetName, bc, rc, al.HasShift, anySheetHasShift, baseExternalLinks, revExternalLinks, mapRow, mapCol);
                             if (!logicSame)
                             {
                                 summary.FormulaChanges++;
@@ -754,13 +754,17 @@ namespace OKO.Core.Excel.Audit
             string sheetName,
             CellSnapshot bc,
             CellSnapshot rc,
+            bool thisSheetHasShift,
             bool anySheetHasShift,
             IReadOnlyList<string> baseExternalLinks,
             IReadOnlyList<string> revExternalLinks,
             Func<string, int, int?> mapRow,
             Func<string, int, int?> mapCol)
         {
-            if (!anySheetHasShift)
+            bool canUseUnshiftedFastPath = !anySheetHasShift ||
+                (!thisSheetHasShift && bc.Formula.IndexOf('!') < 0 && rc.Formula.IndexOf('!') < 0);
+
+            if (canUseUnshiftedFastPath)
             {
                 // Fast path 0: Exact ordinal match (zero allocations on 95%+ of unchanged formulas!)
                 if (string.Equals(bc.Formula, rc.Formula, StringComparison.Ordinal)) return true;
@@ -771,7 +775,7 @@ namespace OKO.Core.Excel.Audit
                 return string.Equals(normBase, normRevNoShift, StringComparison.Ordinal);
             }
 
-            // When ANY sheet shifted rows/cols, MUST project baseline references through matched RowMap/ColMap FIRST!
+            // When this sheet shifted OR formula references another sheet that shifted, project references FIRST!
             // Never short-circuit on bc.Formula == rc.Formula, or repointing a shifted formula back to an inserted row (e.g. =B2 staying =B2) would be missed!
             string projected = ExcelFormulaReferenceParser.ProjectFormulaThroughMaps(bc.Formula, sheetName, mapRow, mapCol);
             string normProjected = ExcelFormulaReferenceParser.NormalizeFormulaForDiff(projected, baseExternalLinks);

@@ -8,6 +8,7 @@ using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
 using OKO.Core.Outlook;
+using OKO.Shared;
 
 namespace OKO.Outlook
 {
@@ -133,8 +134,7 @@ namespace OKO.Outlook
                     }
                 }
 
-                var originalTo = GetRecipientEntries(source, OlTo);
-                var originalCc = GetRecipientEntries(source, OlCC);
+                GetToAndCcRecipientEntries((object)source, out List<ApprovalRecipient> originalTo, out List<ApprovalRecipient> originalCc);
                 var currentUserIdentities = CollectCurrentUserIdentities(source);
                 ApprovalRecipient senderRecip = isSentMail
                     ? new ApprovalRecipient
@@ -388,9 +388,14 @@ namespace OKO.Outlook
 
         private void AddBccSafetyGuard(dynamic target)
         {
-            string guardAddr = ProfileConfig.IsSafeNonSendBccGuard(_ctrl.Profile.ApprovalBccPlaceholder)
+            string configured = ProfileConfig.IsSafeNonSendBccGuard(_ctrl.Profile.ApprovalBccPlaceholder)
                 ? _ctrl.Profile.ApprovalBccPlaceholder.Trim()
                 : PromptTemplates.DefaultBccGuardValue;
+            // Upgrade legacy bare "donotsend" to bracketed non-send guard so a mailbox/alias named donotsend can never resolve.
+            string guardAddr = string.Equals(configured, "donotsend", StringComparison.OrdinalIgnoreCase)
+                ? PromptTemplates.DefaultBccGuardValue
+                : configured;
+
             dynamic targetRecips = null;
             dynamic placeholder = null;
             try
@@ -407,27 +412,33 @@ namespace OKO.Outlook
                 }
                 placeholder.Type = OlBCC;
 
-                // Ensure the non-send guard did NOT unexpectedly resolve against GAL/Contacts/AutoComplete
+                // Explicitly invoke Recipient.Resolve() so Outlook checks GAL/Contacts/AutoComplete right now.
+                // Fail closed: if Resolve() returns true, Resolved becomes true, or Resolve() fails on live COM, abort & discard draft!
+                bool isRealCom = System.Runtime.InteropServices.Marshal.IsComObject((object)placeholder);
                 bool resolved = false;
-                try { resolved = Convert.ToBoolean(placeholder.Resolved); } catch { }
+                try
+                {
+                    resolved = Convert.ToBoolean(placeholder.Resolve());
+                }
+                catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) when (!isRealCom)
+                {
+                    // Managed test fake without Resolve() method -> fall back to Resolved property
+                    try { resolved = Convert.ToBoolean(placeholder.Resolved); } catch { }
+                }
+                catch (Exception ex) when (isRealCom)
+                {
+                    throw new InvalidOperationException("Could not verify non-send Bcc safety guard via Recipient.Resolve(); aborting draft creation.", ex);
+                }
+
+                if (!resolved)
+                {
+                    try { resolved = Convert.ToBoolean(placeholder.Resolved); } catch { }
+                }
+
                 if (resolved)
                 {
-                    try { placeholder.Delete(); } catch { }
-                    ComHelper.SafeRelease((object)placeholder);
-                    placeholder = null;
-                    string fallbackGuard = PromptTemplates.DefaultBccGuardValue + " [OKO-DO-NOT-SEND-GUARD]";
-                    placeholder = targetRecips.Add(fallbackGuard);
-                    if (placeholder == null)
-                    {
-                        throw new InvalidOperationException("Could not attach unresolvable fallback Bcc safety guard.");
-                    }
-                    placeholder.Type = OlBCC;
-                    bool fallbackResolved = false;
-                    try { fallbackResolved = Convert.ToBoolean(placeholder.Resolved); } catch { }
-                    if (fallbackResolved)
-                    {
-                        throw new InvalidOperationException("Non-send Bcc safety guard unexpectedly resolved; aborting draft creation to prevent accidental send.");
-                    }
+                    throw new InvalidOperationException(
+                        $"Non-send Bcc safety guard '{guardAddr}' unexpectedly resolved to a real mailbox or contact; aborting draft creation to prevent accidental send.");
                 }
             }
             finally
@@ -1083,6 +1094,10 @@ namespace OKO.Outlook
                     isUnsentDraftExport: isUnsentExport,
                     timeZone: _ctrl.ActiveTimeZone);
                 string destPath = ExportNamingService.ResolveUniquePath(folder, fileName);
+                if (!LocalPathGuard.TryValidateLocalPath(destPath, out destPath, out string pathErr))
+                {
+                    throw new InvalidOperationException(pathErr);
+                }
 
                 MailGuardResult preSaveAsGuard = OutlookController.EvaluateMailGuard((object)exportItem, effectiveContext);
                 if (!preSaveAsGuard.IsAllowed)
@@ -1151,14 +1166,23 @@ namespace OKO.Outlook
                 }
                 string body = SafeGetString(() => Convert.ToString(detached.Body));
                 bool bodyOk = PromptTemplates.VerifyPromptExportBody(body, promptText, boundaryId);
+                bool htmlOk = true;
+                if (OutlookController.GetMailBodyFormat((object)detached) == OlFormatHtml)
+                {
+                    string html = SafeGetString(() => Convert.ToString(detached.HTMLBody));
+                    if (!string.IsNullOrWhiteSpace(html))
+                    {
+                        htmlOk = PromptTemplates.VerifyPromptExportHtml(html, promptText, boundaryId);
+                    }
+                }
                 int actualAttachments = GetAttachmentCountReleased(detached);
-                if (!bodyOk || actualAttachments != expectedAttachments)
+                if (!bodyOk || !htmlOk || actualAttachments != expectedAttachments)
                 {
                     string detail = string.IsNullOrWhiteSpace(detachedSaveError)
                         ? string.Empty
                         : " (Detached save warning: " + detachedSaveError + ")";
                     throw new InvalidOperationException(
-                        "The exported prompt MSG did not preserve a readable plain-text prompt, security boundary, and attachment count." + detail);
+                        "The exported prompt MSG did not preserve a readable prompt, HTML/text security boundary, and attachment count." + detail);
                 }
             }
             finally
@@ -1380,15 +1404,37 @@ namespace OKO.Outlook
             try
             {
                 recips = mail.Recipients;
+                if (recips == null)
+                {
+                    throw new InvalidOperationException("Recipient collection is unavailable; could not clear original recipients.");
+                }
                 int initialCount = Convert.ToInt32(recips.Count);
                 for (int i = initialCount; i >= 1; i--)
                 {
                     recips.Remove(i);
                 }
+                if (Convert.ToInt32(recips.Count) > 0)
+                {
+                    try { mail.To = string.Empty; mail.CC = string.Empty; mail.BCC = string.Empty; } catch { }
+                }
+                if (Convert.ToInt32(recips.Count) != 0)
+                {
+                    throw new InvalidOperationException("Could not clear all original recipients before creating the approval draft.");
+                }
             }
-            catch
+            catch (InvalidOperationException)
+            {
+                throw;
+            }
+            catch (Exception ex)
             {
                 try { mail.To = string.Empty; mail.CC = string.Empty; mail.BCC = string.Empty; } catch { }
+                int remaining = -1;
+                try { remaining = recips != null ? Convert.ToInt32(recips.Count) : -1; } catch { }
+                if (remaining != 0)
+                {
+                    throw new InvalidOperationException("Could not verify that all original recipients were cleared.", ex);
+                }
             }
             finally
             {
@@ -1516,20 +1562,9 @@ namespace OKO.Outlook
                 entry = recipientOrUser.AddressEntry;
                 if (entry == null) return string.Empty;
 
-                if (string.Equals(SafeGetString(() => Convert.ToString(entry.Type)), "EX", StringComparison.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        exUser = entry.GetExchangeUser();
-                        if (exUser != null)
-                        {
-                            exchangeName = SafeGetString(() => Convert.ToString(exUser.Name));
-                            string smtp = SafeGetString(() => Convert.ToString(exUser.PrimarySmtpAddress));
-                            if (!string.IsNullOrWhiteSpace(smtp)) return smtp;
-                        }
-                    }
-                    catch { }
-                }
+                // 1. Direct SMTP or local MAPI PR_SMTP_ADDRESS first (zero Exchange GAL RPC!)
+                string raw = SafeGetString(() => Convert.ToString(entry.Address));
+                if (raw.IndexOf('@') > 0) return raw;
 
                 dynamic pa = null;
                 try
@@ -1547,8 +1582,21 @@ namespace OKO.Outlook
                     ComHelper.SafeRelease((object)pa);
                 }
 
-                string raw = SafeGetString(() => Convert.ToString(entry.Address));
-                if (raw.IndexOf('@') > 0) return raw;
+                // 2. Last resort: Exchange GAL lookup
+                if (string.Equals(SafeGetString(() => Convert.ToString(entry.Type)), "EX", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        exUser = entry.GetExchangeUser();
+                        if (exUser != null)
+                        {
+                            exchangeName = SafeGetString(() => Convert.ToString(exUser.Name));
+                            string smtp = SafeGetString(() => Convert.ToString(exUser.PrimarySmtpAddress));
+                            if (!string.IsNullOrWhiteSpace(smtp)) return smtp;
+                        }
+                    }
+                    catch { }
+                }
             }
             catch { }
             finally
@@ -1559,9 +1607,13 @@ namespace OKO.Outlook
             return string.Empty;
         }
 
-        private static List<ApprovalRecipient> GetRecipientEntries(dynamic mail, int recipientType)
+        private static void GetToAndCcRecipientEntries(
+            dynamic mail,
+            out List<ApprovalRecipient> toEntries,
+            out List<ApprovalRecipient> ccEntries)
         {
-            var entries = new List<ApprovalRecipient>();
+            toEntries = new List<ApprovalRecipient>();
+            ccEntries = new List<ApprovalRecipient>();
             dynamic recips = null;
             try
             {
@@ -1573,12 +1625,15 @@ namespace OKO.Outlook
                     try
                     {
                         r = recips[i];
-                        if (Convert.ToInt32(r.Type) != recipientType) continue;
+                        int rType = Convert.ToInt32(r.Type);
+                        if (rType != OlTo && rType != OlCC) continue;
                         string name = SafeGetString(() => Convert.ToString(r.Name));
                         string addr = ResolveRecipientSmtp(r);
                         if (!string.IsNullOrWhiteSpace(name) || !string.IsNullOrWhiteSpace(addr))
                         {
-                            entries.Add(new ApprovalRecipient { DisplayName = name, SmtpAddress = addr });
+                            var item = new ApprovalRecipient { DisplayName = name, SmtpAddress = addr };
+                            if (rType == OlTo) toEntries.Add(item);
+                            else ccEntries.Add(item);
                         }
                     }
                     finally
@@ -1593,21 +1648,65 @@ namespace OKO.Outlook
                 ComHelper.SafeRelease((object)recips);
             }
 
-            if (entries.Count > 0) return entries;
-            string rawFallback = recipientType == OlTo
-                ? SafeGetString(() => Convert.ToString(mail.To))
-                : SafeGetString(() => Convert.ToString(mail.CC));
-            return PromptTemplates.ParseRecipientString(rawFallback);
+            if (toEntries.Count == 0)
+            {
+                toEntries = PromptTemplates.ParseRecipientString(SafeGetString(() => Convert.ToString(mail.To)));
+            }
+            if (ccEntries.Count == 0)
+            {
+                ccEntries = PromptTemplates.ParseRecipientString(SafeGetString(() => Convert.ToString(mail.CC)));
+            }
         }
 
         private static string ResolveRecipientSmtp(dynamic recipient)
         {
+            // 1. Direct recipient SMTP address first (zero GAL RPC)
+            string direct = SafeGetString(() => Convert.ToString(recipient.Address));
+            if (direct.IndexOf('@') > 0) return direct;
+
+            // 2. Local MAPI PR_SMTP_ADDRESS on recipient PropertyAccessor (zero GAL RPC!)
+            dynamic recPa = null;
+            try
+            {
+                recPa = recipient.PropertyAccessor;
+                if (recPa != null)
+                {
+                    string smtp = SafeGetString(() => Convert.ToString(recPa.GetProperty(PrSmtpAddress)));
+                    if (smtp.IndexOf('@') > 0) return smtp;
+                }
+            }
+            catch { }
+            finally
+            {
+                ComHelper.SafeRelease((object)recPa);
+            }
+
             dynamic entry = null;
             try
             {
                 entry = recipient.AddressEntry;
                 if (entry != null)
                 {
+                    string raw = SafeGetString(() => Convert.ToString(entry.Address));
+                    if (raw.IndexOf('@') > 0) return raw;
+
+                    dynamic entryPa = null;
+                    try
+                    {
+                        entryPa = entry.PropertyAccessor;
+                        if (entryPa != null)
+                        {
+                            string smtp = SafeGetString(() => Convert.ToString(entryPa.GetProperty(PrSmtpAddress)));
+                            if (smtp.IndexOf('@') > 0) return smtp;
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        ComHelper.SafeRelease((object)entryPa);
+                    }
+
+                    // 3. Last resort: Exchange GAL RPC
                     if (string.Equals(SafeGetString(() => Convert.ToString(entry.Type)), "EX", StringComparison.OrdinalIgnoreCase))
                     {
                         dynamic exUser = null;
@@ -1642,8 +1741,6 @@ namespace OKO.Outlook
                             ComHelper.SafeRelease((object)exDl);
                         }
                     }
-                    string raw = SafeGetString(() => Convert.ToString(entry.Address));
-                    if (raw.IndexOf('@') > 0) return raw;
                 }
             }
             catch { }
@@ -1651,8 +1748,7 @@ namespace OKO.Outlook
             {
                 ComHelper.SafeRelease((object)entry);
             }
-            string fallback = SafeGetString(() => Convert.ToString(recipient.Address));
-            return fallback.IndexOf('@') > 0 ? fallback : string.Empty;
+            return string.Empty;
         }
 
         private static string ReadLiveText(dynamic mail, dynamic wordEditor)

@@ -4,6 +4,9 @@
 //   - Exports DllGetClassObject / DllCanUnloadNow hosting CLR v4.0.30319 in-process and instantiating
 //     the sibling managed OKO.<Host>.dll add-in directly in the default AppDomain.
 //   - Shares exact ProgIDs and CLSIDs with OKOSetup.exe so switching install methods never duplicates Ribbons.
+//   - Hardened against RequireAddinSig bypass: when this shim is Authenticode-signed, requires all
+//     companion managed DLLs (OKO.<Host>.dll, OKO.Core.dll, OKO.ComInterop.dll) to pass WinVerifyTrust
+//     on opened non-reparse handles and match this shim's exact SHA-256 signer certificate thumbprint.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -11,12 +14,20 @@
 #include <olectl.h>
 #include <oleauto.h>
 #include <shlwapi.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <wincrypt.h>
 #include <string>
+#include <vector>
+
+#include "OkoHostVersion.h"
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "wintrust.lib")
+#pragma comment(lib, "crypt32.lib")
 
 // Self-contained CLR v4 hosting COM interfaces (zero NETFXSDK metahost.h / mscoree.lib dependency).
 // Loaded dynamically from System32\mscoree.dll via LoadLibraryExW(LOAD_LIBRARY_SEARCH_SYSTEM32).
@@ -81,40 +92,40 @@ namespace
     // Slot 35 (after IUnknown) is CreateInstanceFrom(BSTR assemblyFile, BSTR typeName, IOkoObjectHandle**).
     struct IOkoAppDomain : public IUnknown
     {
-        virtual HRESULT STDMETHODCALLTYPE Reserved00() = 0; // GetTypeInfoCount
-        virtual HRESULT STDMETHODCALLTYPE Reserved01() = 0; // GetTypeInfo
-        virtual HRESULT STDMETHODCALLTYPE Reserved02() = 0; // GetIDsOfNames
-        virtual HRESULT STDMETHODCALLTYPE Reserved03() = 0; // Invoke
-        virtual HRESULT STDMETHODCALLTYPE Reserved04() = 0; // ToString
-        virtual HRESULT STDMETHODCALLTYPE Reserved05() = 0; // Equals
-        virtual HRESULT STDMETHODCALLTYPE Reserved06() = 0; // GetHashCode
-        virtual HRESULT STDMETHODCALLTYPE Reserved07() = 0; // GetType
-        virtual HRESULT STDMETHODCALLTYPE Reserved08() = 0; // InitializeLifetimeService
-        virtual HRESULT STDMETHODCALLTYPE Reserved09() = 0; // GetLifetimeService
-        virtual HRESULT STDMETHODCALLTYPE Reserved10() = 0; // get_Evidence
-        virtual HRESULT STDMETHODCALLTYPE Reserved11() = 0; // add_DomainUnload
-        virtual HRESULT STDMETHODCALLTYPE Reserved12() = 0; // remove_DomainUnload
-        virtual HRESULT STDMETHODCALLTYPE Reserved13() = 0; // add_AssemblyLoad
-        virtual HRESULT STDMETHODCALLTYPE Reserved14() = 0; // remove_AssemblyLoad
-        virtual HRESULT STDMETHODCALLTYPE Reserved15() = 0; // add_ProcessExit
-        virtual HRESULT STDMETHODCALLTYPE Reserved16() = 0; // remove_ProcessExit
-        virtual HRESULT STDMETHODCALLTYPE Reserved17() = 0; // add_TypeResolve
-        virtual HRESULT STDMETHODCALLTYPE Reserved18() = 0; // remove_TypeResolve
-        virtual HRESULT STDMETHODCALLTYPE Reserved19() = 0; // add_ResourceResolve
-        virtual HRESULT STDMETHODCALLTYPE Reserved20() = 0; // remove_ResourceResolve
-        virtual HRESULT STDMETHODCALLTYPE Reserved21() = 0; // add_AssemblyResolve
-        virtual HRESULT STDMETHODCALLTYPE Reserved22() = 0; // remove_AssemblyResolve
-        virtual HRESULT STDMETHODCALLTYPE Reserved23() = 0; // add_UnhandledException
-        virtual HRESULT STDMETHODCALLTYPE Reserved24() = 0; // remove_UnhandledException
-        virtual HRESULT STDMETHODCALLTYPE Reserved25() = 0; // DefineDynamicAssembly (1)
-        virtual HRESULT STDMETHODCALLTYPE Reserved26() = 0; // DefineDynamicAssembly (2)
-        virtual HRESULT STDMETHODCALLTYPE Reserved27() = 0; // DefineDynamicAssembly (3)
-        virtual HRESULT STDMETHODCALLTYPE Reserved28() = 0; // DefineDynamicAssembly (4)
-        virtual HRESULT STDMETHODCALLTYPE Reserved29() = 0; // DefineDynamicAssembly (5)
-        virtual HRESULT STDMETHODCALLTYPE Reserved30() = 0; // DefineDynamicAssembly (6)
-        virtual HRESULT STDMETHODCALLTYPE Reserved31() = 0; // DefineDynamicAssembly (7)
-        virtual HRESULT STDMETHODCALLTYPE Reserved32() = 0; // DefineDynamicAssembly (8)
-        virtual HRESULT STDMETHODCALLTYPE Reserved33() = 0; // DefineDynamicAssembly (9)
+        virtual HRESULT STDMETHODCALLTYPE Reserved00() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved01() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved02() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved03() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved04() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved05() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved06() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved07() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved08() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved09() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved10() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved11() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved12() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved13() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved14() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved15() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved16() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved17() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved18() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved19() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved20() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved21() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved22() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved23() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved24() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved25() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved26() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved27() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved28() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved29() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved30() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved31() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved32() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reserved33() = 0;
         virtual HRESULT STDMETHODCALLTYPE CreateInstance(BSTR assemblyName, BSTR typeName, IUnknown** pRetVal) = 0;
         virtual HRESULT STDMETHODCALLTYPE CreateInstanceFrom(BSTR assemblyFile, BSTR typeName, IUnknown** pRetVal) = 0;
     };
@@ -125,12 +136,10 @@ namespace
 namespace
 {
 #if defined(OKO_HOST_EXCEL)
-    // {E220D4B2-8C3E-4D9F-8B22-000100000001}
     static const GUID CLSID_OkoAddIn = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01 } };
-    // {E220D4B2-8C3E-4D9F-8B22-100100000001}
-    static const GUID LIBID_OkoShim  = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x10, 0x01, 0x00, 0x00, 0x00, 0x01 } };
     static const wchar_t* const kClsidStr       = L"{E220D4B2-8C3E-4D9F-8B22-000100000001}";
     static const wchar_t* const kLibIdStr       = L"{E220D4B2-8C3E-4D9F-8B22-100100000001}";
+    static const wchar_t* const kLibHelpStr     = L"OKO for Excel COM Add-in Shim";
     static const wchar_t* const kProgId         = L"OKO.ExcelAddIn";
     static const wchar_t* const kClassName      = L"OKO.Excel.ExcelAddIn";
     static const wchar_t* const kManagedDll     = L"OKO.Excel.dll";
@@ -139,12 +148,10 @@ namespace
     static const wchar_t* const kDescription    = L"Formatting, model styles, finance formats, OKO XL audit/visualisation, and Lambda library tools for desktop Excel.";
     static const bool kRegisterExcelTaskPane    = true;
 #elif defined(OKO_HOST_WORD)
-    // {E220D4B2-8C3E-4D9F-8B22-000200000002}
     static const GUID CLSID_OkoAddIn = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02 } };
-    // {E220D4B2-8C3E-4D9F-8B22-100200000002}
-    static const GUID LIBID_OkoShim  = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x10, 0x02, 0x00, 0x00, 0x00, 0x02 } };
     static const wchar_t* const kClsidStr       = L"{E220D4B2-8C3E-4D9F-8B22-000200000002}";
     static const wchar_t* const kLibIdStr       = L"{E220D4B2-8C3E-4D9F-8B22-100200000002}";
+    static const wchar_t* const kLibHelpStr     = L"OKO for Word COM Add-in Shim";
     static const wchar_t* const kProgId         = L"OKO.WordAddIn";
     static const wchar_t* const kClassName      = L"OKO.Word.WordAddIn";
     static const wchar_t* const kManagedDll     = L"OKO.Word.dll";
@@ -153,12 +160,10 @@ namespace
     static const wchar_t* const kDescription    = L"Application-level formatting, bullet geometry, and table cleanup add-in for desktop Word.";
     static const bool kRegisterExcelTaskPane    = false;
 #elif defined(OKO_HOST_POWERPOINT)
-    // {E220D4B2-8C3E-4D9F-8B22-000300000003}
     static const GUID CLSID_OkoAddIn = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x00, 0x03, 0x00, 0x00, 0x00, 0x03 } };
-    // {E220D4B2-8C3E-4D9F-8B22-100300000003}
-    static const GUID LIBID_OkoShim  = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x10, 0x03, 0x00, 0x00, 0x00, 0x03 } };
     static const wchar_t* const kClsidStr       = L"{E220D4B2-8C3E-4D9F-8B22-000300000003}";
     static const wchar_t* const kLibIdStr       = L"{E220D4B2-8C3E-4D9F-8B22-100300000003}";
+    static const wchar_t* const kLibHelpStr     = L"OKO for PowerPoint COM Add-in Shim";
     static const wchar_t* const kProgId         = L"OKO.PowerPointAddIn";
     static const wchar_t* const kClassName      = L"OKO.PowerPoint.PowerPointAddIn";
     static const wchar_t* const kManagedDll     = L"OKO.PowerPoint.dll";
@@ -167,12 +172,10 @@ namespace
     static const wchar_t* const kDescription    = L"Margins, bullets, alignment, and table cleanup add-in for desktop PowerPoint.";
     static const bool kRegisterExcelTaskPane    = false;
 #elif defined(OKO_HOST_OUTLOOK)
-    // {E220D4B2-8C3E-4D9F-8B22-000400000004}
     static const GUID CLSID_OkoAddIn = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04 } };
-    // {E220D4B2-8C3E-4D9F-8B22-100400000004}
-    static const GUID LIBID_OkoShim  = { 0xe220d4b2, 0x8c3e, 0x4d9f, { 0x8b, 0x22, 0x10, 0x04, 0x00, 0x00, 0x00, 0x04 } };
     static const wchar_t* const kClsidStr       = L"{E220D4B2-8C3E-4D9F-8B22-000400000004}";
     static const wchar_t* const kLibIdStr       = L"{E220D4B2-8C3E-4D9F-8B22-100400000004}";
+    static const wchar_t* const kLibHelpStr     = L"OKO for Classic Outlook COM Add-in Shim";
     static const wchar_t* const kProgId         = L"OKO.OutlookAddIn";
     static const wchar_t* const kClassName      = L"OKO.Outlook.OutlookAddIn";
     static const wchar_t* const kManagedDll     = L"OKO.Outlook.dll";
@@ -188,16 +191,66 @@ namespace
     static const wchar_t* const kTaskPaneClsid    = L"{E220D4B2-8C3E-4D9F-8B22-000100000011}";
     static const wchar_t* const kTaskPaneProgId   = L"OKO.ExcelTaskPaneHost";
     static const wchar_t* const kTaskPaneClass    = L"OKO.Excel.Audit.OkoXlSidePaneHost";
-    static const wchar_t* const kTaskPaneAssembly = L"OKO.Excel, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+    static const wchar_t* const kTaskPaneAssembly = OKO_TASKPANE_ASM_WSTR;
     static const wchar_t* const kRuntimeVersion   = L"v4.0.30319";
     static const wchar_t* const kDotNetCategory   = L"{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}";
     static const wchar_t* const kActiveXCategory  = L"{40FC6ED4-2438-11CF-A3DB-080036F12502}";
+    static const wchar_t* const kIdtExt2InterfaceKey = L"Software\\Classes\\Interface\\{B65AD801-ABAF-11D0-BB8B-00A0C90F2744}";
 
     HMODULE g_hModule = nullptr;
-    LONG g_lockCount = 0;
+    LONG g_objectCount = 0;
+    LONG g_serverLockCount = 0;
     CRITICAL_SECTION g_clrLock;
     bool g_clrLockReady = false;
-    IOkoCorRuntimeHost* g_corHost = nullptr;
+    IOkoCorRuntimeHost* volatile g_corHost = nullptr;
+
+    bool IsSafeLocalDrivePath(const std::wstring& path)
+    {
+        if (path.size() < 4) return false;
+        // Reject UNC, device, and NT namespace paths (prevents SMB/Net-NTLMv2 leaks)
+        if ((path[0] == L'\\' || path[0] == L'/') && (path[1] == L'\\' || path[1] == L'/' || path[1] == L'?'))
+        {
+            return false;
+        }
+        wchar_t drive = path[0];
+        bool isAlpha = (drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z');
+        if (!isAlpha || path[1] != L':' || (path[2] != L'\\' && path[2] != L'/'))
+        {
+            return false;
+        }
+        if (path.find(L':', 2) != std::wstring::npos) return false;
+        return true;
+    }
+
+    bool HasReparsePointInChain(const std::wstring& path)
+    {
+        if (!IsSafeLocalDrivePath(path)) return true;
+        std::wstring norm = path;
+        for (wchar_t& ch : norm) { if (ch == L'/') ch = L'\\'; }
+        while (norm.size() > 3 && norm.back() == L'\\') norm.pop_back();
+
+        size_t pos = 3; // after "C:\"
+        while (pos < norm.size())
+        {
+            size_t nextSep = norm.find(L'\\', pos);
+            std::wstring prefix = (nextSep == std::wstring::npos) ? norm : norm.substr(0, nextSep);
+            DWORD attrs = GetFileAttributesW(prefix.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES) return true;
+            if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return true;
+            if (nextSep == std::wstring::npos) break;
+            pos = nextSep + 1;
+        }
+        return false;
+    }
+
+    bool IsRegularNonReparseFile(const std::wstring& path)
+    {
+        if (!IsSafeLocalDrivePath(path)) return false;
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+        if ((attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) return false;
+        return !HasReparsePointInChain(path);
+    }
 
     bool GetModulePaths(std::wstring& shimPath, std::wstring& managedDir)
     {
@@ -206,43 +259,176 @@ namespace
         if (len == 0 || len >= _countof(buf)) return false;
 
         shimPath.assign(buf, len);
+        if (!IsRegularNonReparseFile(shimPath)) return false;
+
         size_t sep = shimPath.find_last_of(L"\\/");
         if (sep == std::wstring::npos) return false;
         std::wstring shimDir = shimPath.substr(0, sep);
+        if (HasReparsePointInChain(shimDir)) return false;
 
-        // Support both flat layout (x64 shims beside managed DLLs) and x86\ subfolder layout
+        // Primary layout: shim directly beside managed DLLs
         std::wstring directManaged = shimDir + L"\\" + kManagedDll;
-        if (GetFileAttributesW(directManaged.c_str()) != INVALID_FILE_ATTRIBUTES)
+        if (IsRegularNonReparseFile(directManaged))
         {
             managedDir = shimDir;
             return true;
         }
 
+#if !defined(_WIN64)
+        // Parent-directory fallback is restricted strictly to 32-bit shims inside an x86\ subfolder
         size_t parentSep = shimDir.find_last_of(L"\\/");
         if (parentSep != std::wstring::npos)
         {
-            std::wstring parentDir = shimDir.substr(0, parentSep);
-            std::wstring parentManaged = parentDir + L"\\" + kManagedDll;
-            if (GetFileAttributesW(parentManaged.c_str()) != INVALID_FILE_ATTRIBUTES)
+            std::wstring leafDir = shimDir.substr(parentSep + 1);
+            if (_wcsicmp(leafDir.c_str(), L"x86") == 0)
             {
-                managedDir = parentDir;
-                return true;
+                std::wstring parentDir = shimDir.substr(0, parentSep);
+                std::wstring parentManaged = parentDir + L"\\" + kManagedDll;
+                if (!HasReparsePointInChain(parentDir) && IsRegularNonReparseFile(parentManaged))
+                {
+                    managedDir = parentDir;
+                    return true;
+                }
             }
         }
+#endif
         return false;
     }
 
-    bool VerifyRequiredManagedFiles(const std::wstring& managedDir)
+    // Opens a regular, non-reparse file handle (read-only, shared read, denies concurrent write/delete).
+    HANDLE OpenVerifiedReadHandle(const std::wstring& filePath)
     {
+        if (!IsRegularNonReparseFile(filePath)) return INVALID_HANDLE_VALUE;
+        HANDLE hFile = CreateFileW(
+            filePath.c_str(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+
+        BY_HANDLE_FILE_INFORMATION info = {};
+        if (!GetFileInformationByHandle(hFile, &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+        {
+            CloseHandle(hFile);
+            return INVALID_HANDLE_VALUE;
+        }
+        return hFile;
+    }
+
+    // Verifies Authenticode signature offline on an already-opened handle and extracts the signer's
+    // SHA-256 certificate thumbprint.
+    // Returns:
+    //   1  -> Validly Authenticode-signed (outThumbprint populated with 32-byte SHA-256)
+    //   0  -> Unsigned (TRUST_E_NOSIGNATURE)
+    //  -1  -> Invalid, tampered, or untrusted signature
+    int InspectAuthenticodeOnHandle(HANDLE hFile, const std::wstring& filePath, std::vector<BYTE>& outThumbprint)
+    {
+        outThumbprint.clear();
+
+        WINTRUST_FILE_INFO fileInfo = {};
+        fileInfo.cbStruct = sizeof(fileInfo);
+        fileInfo.pcwszFilePath = filePath.c_str();
+        fileInfo.hFile = hFile;
+        fileInfo.pgKnownSubject = nullptr;
+
+        WINTRUST_DATA wtData = {};
+        wtData.cbStruct = sizeof(wtData);
+        wtData.dwUIChoice = WTD_UI_NONE;
+        wtData.fdwRevocationChecks = WTD_REVOKE_NONE; // Strictly offline (no outbound CRL/OCSP network calls)
+        wtData.dwUnionChoice = WTD_CHOICE_FILE;
+        wtData.pFile = &fileInfo;
+        wtData.dwStateAction = WTD_STATEACTION_VERIFY;
+        wtData.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE;
+
+        GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        LONG status = WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &wtData);
+
+        int result = -1;
+        if (status == ERROR_SUCCESS)
+        {
+            CRYPT_PROVIDER_DATA* provData = WTHelperProvDataFromStateData(wtData.hWVTStateData);
+            CRYPT_PROVIDER_SGNR* signer = provData ? WTHelperGetProvSignerFromChain(provData, 0, FALSE, 0) : nullptr;
+            CRYPT_PROVIDER_CERT* cert = signer ? WTHelperGetProvCertFromChain(signer, 0) : nullptr;
+            if (cert && cert->pCert)
+            {
+                DWORD hashLen = 0;
+                if (CertGetCertificateContextProperty(cert->pCert, CERT_SHA256_HASH_PROP_ID, nullptr, &hashLen) && hashLen == 32)
+                {
+                    outThumbprint.resize(hashLen);
+                    if (CertGetCertificateContextProperty(cert->pCert, CERT_SHA256_HASH_PROP_ID, outThumbprint.data(), &hashLen) && hashLen == 32)
+                    {
+                        result = 1;
+                    }
+                }
+            }
+        }
+        else if (status == TRUST_E_NOSIGNATURE)
+        {
+            DWORD lastErr = GetLastError();
+            if (lastErr == TRUST_E_NOSIGNATURE || lastErr == TRUST_E_SUBJECT_FORM_UNKNOWN || lastErr == TRUST_E_PROVIDER_UNKNOWN)
+            {
+                result = 0;
+            }
+        }
+
+        wtData.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &wtData);
+        return result;
+    }
+
+    // Verifies required managed assemblies exist, are regular local non-reparse files, and — when this
+    // native shim itself is Authenticode-signed — enforces same-signer Authenticode integrity on every
+    // companion managed DLL (closing RequireAddinSig=1 proxy bypasses while keeping unsigned dev builds working).
+    bool VerifyRequiredManagedFiles(const std::wstring& shimPath, const std::wstring& managedDir, std::vector<HANDLE>* heldHandles = nullptr)
+    {
+        HANDLE hShim = OpenVerifiedReadHandle(shimPath);
+        if (hShim == INVALID_HANDLE_VALUE) return false;
+
+        std::vector<BYTE> shimThumbprint;
+        int shimSigState = InspectAuthenticodeOnHandle(hShim, shimPath, shimThumbprint);
+        CloseHandle(hShim);
+
+        // If the shim itself has a broken/tampered signature, fail closed.
+        if (shimSigState < 0) return false;
+        const bool requireSameSigner = (shimSigState == 1);
+
         const wchar_t* required[] = { kManagedDll, L"OKO.Core.dll", L"OKO.ComInterop.dll" };
+        std::vector<HANDLE> opened;
         for (const wchar_t* file : required)
         {
             std::wstring full = managedDir + L"\\" + file;
-            DWORD attrs = GetFileAttributesW(full.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            HANDLE hDll = OpenVerifiedReadHandle(full);
+            if (hDll == INVALID_HANDLE_VALUE)
             {
+                for (HANDLE h : opened) CloseHandle(h);
                 return false;
             }
+
+            if (requireSameSigner)
+            {
+                std::vector<BYTE> dllThumbprint;
+                int dllSigState = InspectAuthenticodeOnHandle(hDll, full, dllThumbprint);
+                if (dllSigState != 1 || dllThumbprint != shimThumbprint)
+                {
+                    CloseHandle(hDll);
+                    for (HANDLE h : opened) CloseHandle(h);
+                    return false;
+                }
+            }
+            opened.push_back(hDll);
+        }
+
+        if (heldHandles)
+        {
+            *heldHandles = std::move(opened);
+        }
+        else
+        {
+            for (HANDLE h : opened) CloseHandle(h);
         }
         return true;
     }
@@ -277,15 +463,55 @@ namespace
         return S_OK;
     }
 
+    // Cleans up any stale HKCU\Software\Classes\Interface\{IDTExtensibility2} override left by older builds,
+    // strictly only when its TypeLib value points to this shim's LIBID (never touches other add-ins).
+    void CleanupStaleIdtExt2InterfaceOverride()
+    {
+        std::wstring tlKey = std::wstring(kIdtExt2InterfaceKey) + L"\\TypeLib";
+        wchar_t valBuf[128] = {};
+        DWORD bytes = sizeof(valBuf);
+        DWORD type = 0;
+        if (RegGetValueW(HKEY_CURRENT_USER, tlKey.c_str(), nullptr, RRF_RT_REG_SZ, &type, valBuf, &bytes) == ERROR_SUCCESS)
+        {
+            if (_wcsicmp(valBuf, kLibIdStr) == 0)
+            {
+                RegDeleteTreeW(HKEY_CURRENT_USER, kIdtExt2InterfaceKey);
+            }
+        }
+    }
+
+    // Registers strictly OKO's own per-user TypeLib key without calling RegisterTypeLibForUser,
+    // which would otherwise overwrite Microsoft's global IDTExtensibility2 HKCU Interface entry.
+    HRESULT RegisterPerUserShimTypeLib(const std::wstring& shimPath)
+    {
+        size_t sep = shimPath.find_last_of(L"\\/");
+        std::wstring helpDir = (sep != std::wstring::npos) ? shimPath.substr(0, sep) : L"";
+        std::wstring tlRoot = std::wstring(L"Software\\Classes\\TypeLib\\") + kLibIdStr;
+        std::wstring verKey = tlRoot + L"\\1.0";
+#if defined(_WIN64)
+        std::wstring archKey = verKey + L"\\0\\win64";
+#else
+        std::wstring archKey = verKey + L"\\0\\win32";
+#endif
+        HRESULT hr = RegSetString(HKEY_CURRENT_USER, verKey, nullptr, kLibHelpStr);
+        if (FAILED(hr)) return hr;
+        hr = RegSetString(HKEY_CURRENT_USER, archKey, nullptr, shimPath);
+        if (FAILED(hr)) return hr;
+        hr = RegSetString(HKEY_CURRENT_USER, verKey + L"\\FLAGS", nullptr, L"0");
+        if (FAILED(hr)) return hr;
+        return RegSetString(HKEY_CURRENT_USER, verKey + L"\\HELPDIR", nullptr, helpDir);
+    }
+
     std::wstring PathToFileUri(const std::wstring& path)
     {
+        if (!IsSafeLocalDrivePath(path)) return L"";
         wchar_t uriBuf[2048] = {};
         DWORD uriLen = static_cast<DWORD>(_countof(uriBuf));
         if (SUCCEEDED(UrlCreateFromPathW(path.c_str(), uriBuf, &uriLen, 0)))
         {
             return std::wstring(uriBuf);
         }
-        return path;
+        return L"";
     }
 
     HRESULT EnsureClrStarted(IOkoCorRuntimeHost** ppHost)
@@ -302,7 +528,6 @@ namespace
             return S_OK;
         }
 
-        // Load System32\mscoree.dll explicitly (prevents DLL search-order hijacking from working dir)
         HMODULE hMscoree = LoadLibraryExW(L"mscoree.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!hMscoree)
         {
@@ -341,8 +566,8 @@ namespace
             hr = pCorHost->Start();
             if (SUCCEEDED(hr))
             {
-                g_corHost = pCorHost;
-                g_corHost->AddRef(); // Keep one reference alive for DLL lifetime
+                pCorHost->AddRef(); // Keep one reference alive for DLL lifetime
+                InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(&g_corHost), pCorHost);
                 *ppHost = pCorHost;
                 pCorHost = nullptr;
             }
@@ -362,10 +587,19 @@ namespace
 
         std::wstring shimPath;
         std::wstring managedDir;
-        if (!GetModulePaths(shimPath, managedDir) || !VerifyRequiredManagedFiles(managedDir))
+        std::vector<HANDLE> pinnedDllHandles;
+        if (!GetModulePaths(shimPath, managedDir) ||
+            !VerifyRequiredManagedFiles(shimPath, managedDir, &pinnedDllHandles))
         {
-            return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+            return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
         }
+
+        // Keep non-writable shared-read handles pinned across CLR assembly load to close TOCTOU swap windows
+        struct HandleGuard
+        {
+            std::vector<HANDLE>& handles;
+            ~HandleGuard() { for (HANDLE h : handles) CloseHandle(h); }
+        } guard{ pinnedDllHandles };
 
         IOkoCorRuntimeHost* pHost = nullptr;
         HRESULT hr = EnsureClrStarted(&pHost);
@@ -436,8 +670,8 @@ namespace
     class OkoClassFactory final : public IClassFactory
     {
     public:
-        OkoClassFactory() : _refCount(1) { InterlockedIncrement(&g_lockCount); }
-        ~OkoClassFactory() { InterlockedDecrement(&g_lockCount); }
+        OkoClassFactory() : _refCount(1) { InterlockedIncrement(&g_objectCount); }
+        ~OkoClassFactory() { InterlockedDecrement(&g_objectCount); }
 
         STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
         {
@@ -472,8 +706,20 @@ namespace
 
         STDMETHODIMP LockServer(BOOL fLock) override
         {
-            if (fLock) InterlockedIncrement(&g_lockCount);
-            else InterlockedDecrement(&g_lockCount);
+            if (fLock)
+            {
+                InterlockedIncrement(&g_serverLockCount);
+            }
+            else
+            {
+                // Clamp at 0 via CAS loop so unmatched LockServer(FALSE) can never underflow.
+                for (;;)
+                {
+                    LONG cur = InterlockedCompareExchange(&g_serverLockCount, 0, 0);
+                    if (cur <= 0) break;
+                    if (InterlockedCompareExchange(&g_serverLockCount, cur - 1, cur) == cur) break;
+                }
+            }
             return S_OK;
         }
 
@@ -484,8 +730,12 @@ namespace
     HRESULT RegisterExcelTaskPaneControl(const std::wstring& managedDir)
     {
         std::wstring codeBase = PathToFileUri(managedDir + L"\\OKO.Excel.dll");
+        if (codeBase.empty()) return E_INVALIDARG;
+
         std::wstring progRoot = std::wstring(L"Software\\Classes\\") + kTaskPaneProgId;
         std::wstring clsidRoot = std::wstring(L"Software\\Classes\\CLSID\\") + kTaskPaneClsid;
+
+        RegDeleteTreeW(HKEY_CURRENT_USER, clsidRoot.c_str());
 
         HRESULT hr = RegSetString(HKEY_CURRENT_USER, progRoot, nullptr, kTaskPaneClass);
         if (FAILED(hr)) return hr;
@@ -524,7 +774,7 @@ namespace
     }
 }
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID)
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID lpvReserved)
 {
     if (ulReason == DLL_PROCESS_ATTACH)
     {
@@ -535,7 +785,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID)
     }
     else if (ulReason == DLL_PROCESS_DETACH)
     {
-        if (g_clrLockReady)
+        // Only delete the critical section on explicit FreeLibrary (lpvReserved == nullptr);
+        // during process exit other threads may have been terminated while holding locks.
+        if (lpvReserved == nullptr && g_clrLockReady)
         {
             DeleteCriticalSection(&g_clrLock);
             g_clrLockReady = false;
@@ -546,8 +798,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID)
 
 STDAPI DllCanUnloadNow()
 {
-    // Never unload once CLR has been hosted in this process or any class factory is locked
-    if (g_corHost != nullptr || InterlockedCompareExchange(&g_lockCount, 0, 0) > 0)
+    // Never unload once CLR has been hosted in this process or any class factory / lock is active
+    PVOID hostPtr = InterlockedCompareExchangePointer(reinterpret_cast<PVOID volatile*>(&g_corHost), nullptr, nullptr);
+    if (hostPtr != nullptr ||
+        InterlockedCompareExchange(&g_objectCount, 0, 0) > 0 ||
+        InterlockedCompareExchange(&g_serverLockCount, 0, 0) > 0)
     {
         return S_FALSE;
     }
@@ -571,7 +826,7 @@ STDAPI DllRegisterServer()
 {
     std::wstring shimPath;
     std::wstring managedDir;
-    if (!GetModulePaths(shimPath, managedDir) || !VerifyRequiredManagedFiles(managedDir))
+    if (!GetModulePaths(shimPath, managedDir) || !VerifyRequiredManagedFiles(shimPath, managedDir))
     {
         return SELFREG_E_CLASS;
     }
@@ -582,6 +837,7 @@ STDAPI DllRegisterServer()
     std::wstring inproc = clsidRoot + L"\\InprocServer32";
 
     RegDeleteTreeW(HKEY_CURRENT_USER, clsidRoot.c_str());
+    CleanupStaleIdtExt2InterfaceOverride();
 
     HRESULT hr = RegSetString(HKEY_CURRENT_USER, progRoot, nullptr, kClassName);
     if (FAILED(hr)) return hr;
@@ -603,13 +859,9 @@ STDAPI DllRegisterServer()
     hr = RegSetString(HKEY_CURRENT_USER, inproc, L"ThreadingModel", L"Both");
     if (FAILED(hr)) return hr;
 
-    // 2. Register embedded TypeLib per-user (helps Office's "COM Add-ins -> Add..." picker identify IDTExtensibility2)
-    ITypeLib* pTypeLib = nullptr;
-    if (SUCCEEDED(LoadTypeLibEx(shimPath.c_str(), REGKIND_NONE, &pTypeLib)) && pTypeLib)
-    {
-        RegisterTypeLibForUser(pTypeLib, const_cast<LPOLESTR>(shimPath.c_str()), nullptr);
-        pTypeLib->Release();
-    }
+    // 2. Register strictly OKO's own TypeLib key under HKCU (never overrides Microsoft's global IDTExtensibility2 Interface)
+    hr = RegisterPerUserShimTypeLib(shimPath);
+    if (FAILED(hr)) return hr;
 
     // 3. For Excel, also register the per-user OKO.ExcelTaskPaneHost ActiveX Custom Task Pane control
     if (kRegisterExcelTaskPane)
@@ -635,10 +887,13 @@ STDAPI DllUnregisterServer()
 {
     std::wstring progRoot = std::wstring(L"Software\\Classes\\") + kProgId;
     std::wstring clsidRoot = std::wstring(L"Software\\Classes\\CLSID\\") + kClsidStr;
+    std::wstring tlRoot = std::wstring(L"Software\\Classes\\TypeLib\\") + kLibIdStr;
 
     RegDeleteTreeW(HKEY_CURRENT_USER, kOfficeAddinKey);
     RegDeleteTreeW(HKEY_CURRENT_USER, progRoot.c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, clsidRoot.c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, tlRoot.c_str());
+    CleanupStaleIdtExt2InterfaceOverride();
 
     if (kRegisterExcelTaskPane)
     {
@@ -648,11 +903,5 @@ STDAPI DllUnregisterServer()
         RegDeleteTreeW(HKEY_CURRENT_USER, tpClsid.c_str());
     }
 
-#if defined(_WIN64)
-    SYSKIND sysKind = SYS_WIN64;
-#else
-    SYSKIND sysKind = SYS_WIN32;
-#endif
-    UnRegisterTypeLibForUser(LIBID_OkoShim, 1, 0, LOCALE_NEUTRAL, sysKind);
     return S_OK;
 }

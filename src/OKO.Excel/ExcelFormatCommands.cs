@@ -147,6 +147,10 @@ namespace OKO.Excel
 
         private List<string> SampleActiveFormats()
         {
+            if (_cachedSampleFormats != null && _ctrl.HasAppEventsHook)
+            {
+                return _cachedSampleFormats;
+            }
             string cacheKey = _ctrl.GetSelectionKey() + "|" + _ctrl.Scope;
             if (_cachedSampleFormats != null && string.Equals(cacheKey, _cachedSampleKey, StringComparison.Ordinal))
             {
@@ -700,6 +704,21 @@ namespace OKO.Excel
             }
 
             // 2. Scan matching cells outside the source selection itself (source selection is formatted directly)
+            //    Precompute integer bounding boxes for seedRange areas to eliminate O(N) App.Intersect COM calls!
+            var seedBounds = new List<Tuple<int, int, int, int>>();
+            foreach (dynamic rawArea in seedRange.Areas)
+            {
+                try
+                {
+                    int r1 = Convert.ToInt32(rawArea.Row);
+                    int c1 = Convert.ToInt32(rawArea.Column);
+                    int r2 = r1 + Convert.ToInt32(rawArea.Rows.Count) - 1;
+                    int c2 = c1 + Convert.ToInt32(rawArea.Columns.Count) - 1;
+                    seedBounds.Add(Tuple.Create(r1, c1, r2, c2));
+                }
+                catch { }
+            }
+
             var matchedExternalCells = new List<Tuple<object, string>>();
             foreach (dynamic ws in targetSheets)
             {
@@ -707,30 +726,83 @@ namespace OKO.Excel
                 if (used == null) continue;
                 bool isSeedSheet = string.Equals(Convert.ToString(ws.Name), seedSheetName, StringComparison.OrdinalIgnoreCase);
 
-                foreach (dynamic cell in used.Cells)
+                int uRow = 1;
+                int uCol = 1;
+                int uRows = 0;
+                int uCols = 0;
+                try
                 {
-                    if (isSeedSheet)
+                    uRow = Convert.ToInt32(used.Row);
+                    uCol = Convert.ToInt32(used.Column);
+                    uRows = Convert.ToInt32(used.Rows.Count);
+                    uCols = Convert.ToInt32(used.Columns.Count);
+                }
+                catch { }
+
+                // Fast path: if entire UsedRange has a single uniform NumberFormat that isn't in mapping, skip the whole sheet in 1 COM call!
+                try
+                {
+                    object wholeFmt = used.NumberFormat;
+                    if (wholeFmt != null && !(wholeFmt is DBNull))
                     {
-                        dynamic inter = null;
+                        string uFmtStr = Convert.ToString(wholeFmt) ?? "General";
+                        if (!mapping.ContainsKey(uFmtStr)) continue;
+                    }
+                }
+                catch { }
+
+                if (uRows > 0 && uCols > 0)
+                {
+                    for (int rOff = 1; rOff <= uRows; rOff++)
+                    {
+                        // Fast path: probe whole row NumberFormat before touching individual cells
                         try
                         {
-                            inter = _ctrl.App.Intersect(cell, seedRange);
-                            if (inter != null)
+                            dynamic rowRng = used.Rows[rOff];
+                            object rowFmt = rowRng.NumberFormat;
+                            if (rowFmt != null && !(rowFmt is DBNull))
                             {
-                                continue; // Skip source selection itself during matching-format pass
+                                string rowFmtStr = Convert.ToString(rowFmt) ?? "General";
+                                if (!mapping.ContainsKey(rowFmtStr)) continue;
                             }
                         }
                         catch { }
-                        finally
+
+                        int absRow = uRow + rOff - 1;
+                        for (int cOff = 1; cOff <= uCols; cOff++)
                         {
-                            ComHelper.SafeRelease((object)inter);
+                            int absCol = uCol + cOff - 1;
+                            if (isSeedSheet && IsInsideAnyRect(seedBounds, absRow, absCol))
+                            {
+                                continue;
+                            }
+
+                            dynamic cell = used.Cells[rOff, cOff];
+                            string fmt = Convert.ToString(cell.NumberFormat) ?? "General";
+                            if (mapping.TryGetValue(fmt, out string destFmt))
+                            {
+                                matchedExternalCells.Add(new Tuple<object, string>((object)cell, destFmt));
+                            }
                         }
                     }
-
-                    string fmt = Convert.ToString(cell.NumberFormat) ?? "General";
-                    if (mapping.TryGetValue(fmt, out string destFmt))
+                }
+                else
+                {
+                    foreach (dynamic cell in used.Cells)
                     {
-                        matchedExternalCells.Add(new Tuple<object, string>((object)cell, destFmt));
+                        if (isSeedSheet)
+                        {
+                            int cr = 0;
+                            int cc = 0;
+                            try { cr = Convert.ToInt32(cell.Row); cc = Convert.ToInt32(cell.Column); } catch { }
+                            if (cr > 0 && cc > 0 && IsInsideAnyRect(seedBounds, cr, cc)) continue;
+                        }
+
+                        string fmt = Convert.ToString(cell.NumberFormat) ?? "General";
+                        if (mapping.TryGetValue(fmt, out string destFmt))
+                        {
+                            matchedExternalCells.Add(new Tuple<object, string>((object)cell, destFmt));
+                        }
                     }
                 }
             }
@@ -753,6 +825,9 @@ namespace OKO.Excel
 
             int skippedProtected = 0;
             bool origUpdating = (bool)_ctrl.App.ScreenUpdating;
+            bool origEvents = true;
+            bool hasEvents = false;
+            try { origEvents = Convert.ToBoolean(_ctrl.App.EnableEvents); _ctrl.App.EnableEvents = false; hasEvents = true; } catch { }
             _ctrl.App.ScreenUpdating = false;
             try
             {
@@ -788,6 +863,7 @@ namespace OKO.Excel
             }
             finally
             {
+                if (hasEvents) { try { _ctrl.App.EnableEvents = origEvents; } catch { } }
                 _ctrl.App.ScreenUpdating = origUpdating;
             }
 
@@ -796,6 +872,16 @@ namespace OKO.Excel
                 UiPrompts.ShowInfo("OKO - Replace Matching Formats",
                     $"Completed with {skippedProtected} protected or unwritable cell(s) skipped.");
             }
+        }
+
+        private static bool IsInsideAnyRect(List<Tuple<int, int, int, int>> rects, int row, int col)
+        {
+            for (int i = 0; i < rects.Count; i++)
+            {
+                var r = rects[i];
+                if (row >= r.Item1 && row <= r.Item3 && col >= r.Item2 && col <= r.Item4) return true;
+            }
+            return false;
         }
 
         // ---- Basis points… (Bidirectional conversion with recovery sheet & guards) ----
@@ -992,30 +1078,39 @@ namespace OKO.Excel
 
             int failedWrites = 0;
             bool origUpdating = (bool)_ctrl.App.ScreenUpdating;
+            bool origEvents = true;
+            bool hasEvents = false;
+            object origCalc = null;
+            bool hasCalc = false;
+            try { origEvents = Convert.ToBoolean(_ctrl.App.EnableEvents); _ctrl.App.EnableEvents = false; hasEvents = true; } catch { }
+            try { origCalc = _ctrl.App.Calculation; _ctrl.App.Calculation = -4135; hasCalc = true; } catch { } // xlCalculationManual
             _ctrl.App.ScreenUpdating = false;
             try
             {
-                foreach (var item in eligible)
+                // Bulk-write recovery table BEFORE mutating any target cells (reduces 10*N COM calls to 2 COM calls)
+                int count = eligible.Count;
+                int startLogRow = nextRow;
+                object[,] logBlock = new object[count, 5];
+                for (int idx = 0; idx < count; idx++)
                 {
+                    var item = eligible[idx];
+                    logBlock[idx, 0] = stamp;
+                    logBlock[idx, 1] = sheetName;
+                    logBlock[idx, 2] = item.Item2;
+                    logBlock[idx, 3] = Convert.ToString(item.Item4);
+                    logBlock[idx, 4] = item.Item6;
+                }
+                WriteRecoveryBlock(recoveryWs, startLogRow, logBlock);
+
+                for (int idx = 0; idx < count; idx++)
+                {
+                    var item = eligible[idx];
                     dynamic cell = item.Item1;
-                    string addr = item.Item2;
                     bool isFormula = item.Item3;
                     object origContent = item.Item4;
                     string nextStr = item.Item5;
                     string origFmt = item.Item6;
-
-                    recoveryWs.Cells[nextRow, 1].NumberFormat = "@";
-                    recoveryWs.Cells[nextRow, 1].Value2 = stamp;
-                    recoveryWs.Cells[nextRow, 2].NumberFormat = "@";
-                    recoveryWs.Cells[nextRow, 2].Value2 = sheetName;
-                    recoveryWs.Cells[nextRow, 3].NumberFormat = "@";
-                    recoveryWs.Cells[nextRow, 3].Value2 = addr;
-                    recoveryWs.Cells[nextRow, 4].NumberFormat = "@";
-                    recoveryWs.Cells[nextRow, 4].Value2 = Convert.ToString(origContent);
-                    recoveryWs.Cells[nextRow, 5].NumberFormat = "@";
-                    recoveryWs.Cells[nextRow, 5].Value2 = origFmt;
-                    int logRow = nextRow;
-                    nextRow++;
+                    int logRow = startLogRow + idx;
 
                     try
                     {
@@ -1067,6 +1162,8 @@ namespace OKO.Excel
             }
             finally
             {
+                if (hasCalc) { try { _ctrl.App.Calculation = origCalc; } catch { } }
+                if (hasEvents) { try { _ctrl.App.EnableEvents = origEvents; } catch { } }
                 _ctrl.App.ScreenUpdating = origUpdating;
             }
 
@@ -1206,24 +1303,31 @@ namespace OKO.Excel
             string srcSheetName = Convert.ToString(rng.Worksheet.Name);
 
             bool origUpdating = (bool)_ctrl.App.ScreenUpdating;
+            bool origEvents = true;
+            bool hasEvents = false;
+            object origCalc = null;
+            bool hasCalc = false;
+            try { origEvents = Convert.ToBoolean(_ctrl.App.EnableEvents); _ctrl.App.EnableEvents = false; hasEvents = true; } catch { }
+            try { origCalc = _ctrl.App.Calculation; _ctrl.App.Calculation = -4135; hasCalc = true; } catch { }
             _ctrl.App.ScreenUpdating = false;
             try
             {
+                object[,] logBlock = new object[planned.Count, 5];
+                for (int idx = 0; idx < planned.Count; idx++)
+                {
+                    var p = planned[idx];
+                    dynamic cell = p.Item1;
+                    logBlock[idx, 0] = stamp;
+                    logBlock[idx, 1] = srcSheetName;
+                    logBlock[idx, 2] = p.Item2;
+                    logBlock[idx, 3] = Convert.ToString(cell.Value2);
+                    logBlock[idx, 4] = Convert.ToString(cell.NumberFormat);
+                }
+                WriteRecoveryBlock(backupWs, nextRow, logBlock);
+
                 foreach (var p in planned)
                 {
                     dynamic cell = p.Item1;
-                    backupWs.Cells[nextRow, 1].NumberFormat = "@";
-                    backupWs.Cells[nextRow, 1].Value2 = stamp;
-                    backupWs.Cells[nextRow, 2].NumberFormat = "@";
-                    backupWs.Cells[nextRow, 2].Value2 = srcSheetName;
-                    backupWs.Cells[nextRow, 3].NumberFormat = "@";
-                    backupWs.Cells[nextRow, 3].Value2 = p.Item2;
-                    backupWs.Cells[nextRow, 4].NumberFormat = "@";
-                    backupWs.Cells[nextRow, 4].Value2 = Convert.ToString(cell.Value2);
-                    backupWs.Cells[nextRow, 5].NumberFormat = "@";
-                    backupWs.Cells[nextRow, 5].Value2 = Convert.ToString(cell.NumberFormat);
-                    nextRow++;
-
                     try
                     {
                         cell.NumberFormat = "@";
@@ -1234,7 +1338,33 @@ namespace OKO.Excel
             }
             finally
             {
+                if (hasCalc) { try { _ctrl.App.Calculation = origCalc; } catch { } }
+                if (hasEvents) { try { _ctrl.App.EnableEvents = origEvents; } catch { } }
                 _ctrl.App.ScreenUpdating = origUpdating;
+            }
+        }
+
+        private static void WriteRecoveryBlock(dynamic ws, int startRow, object[,] block)
+        {
+            int rows = block.GetLength(0);
+            int cols = block.GetLength(1);
+            if (rows <= 0 || cols <= 0) return;
+            try
+            {
+                dynamic dest = ws.Range[ws.Cells[startRow, 1], ws.Cells[startRow + rows - 1, cols]];
+                dest.NumberFormat = "@";
+                dest.Value2 = block;
+                return;
+            }
+            catch { }
+
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    ws.Cells[startRow + r, c + 1].NumberFormat = "@";
+                    ws.Cells[startRow + r, c + 1].Value2 = block[r, c];
+                }
             }
         }
 

@@ -3,9 +3,94 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using OKO.ComInterop;
+using OKO.Core;
 
 namespace OKO.Excel
 {
+    /// <summary>
+    /// Explicit COM dispatch surface for Desktop Excel Ribbon callbacks and test-gated automation.
+    /// Avoids ClassInterfaceType.AutoDual exposure of System.Object / internal members.
+    /// </summary>
+    [ComVisible(true)]
+    [Guid("E220D4B2-8C3E-4D9F-8B22-000100000101")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    public interface IExcelAddInCallbacks
+    {
+        string InvokeCommand(string commandId, string arg = "");
+        string GetDiagnostics();
+        string GetLastNotification();
+
+        void OnRibbonLoad(IRibbonUI ribbonUI);
+
+        string GetScopeSelectedId(IRibbonControl control);
+        string GetScopeMenuLabel(IRibbonControl control);
+        void OnScopeDropDownAction(IRibbonControl control, string selectedId, int selectedIndex);
+        bool GetMoreScopeSelectionPressed(IRibbonControl control);
+        bool GetMoreScopeTablePressed(IRibbonControl control);
+        bool GetMoreScopePivotPressed(IRibbonControl control);
+        bool GetTableColumnScopeEnabled(IRibbonControl control);
+        bool GetPivotScopeEnabled(IRibbonControl control);
+        void OnMoreScopeToggle(IRibbonControl control, bool pressed);
+
+        string GetThousandsLabel(IRibbonControl control);
+        string GetMillionsLabel(IRibbonControl control);
+        string GetBillionsLabel(IRibbonControl control);
+        string GetTrillionsLabel(IRibbonControl control);
+        string GetDecimalsLabel(IRibbonControl control);
+        string GetNegativesLabel(IRibbonControl control);
+        string GetCurrencyLabel(IRibbonControl control);
+        string GetPercentLabel(IRibbonControl control);
+        string GetFormatSupertip(IRibbonControl control);
+        string GetZerosMenuLabel(IRibbonControl control);
+        string GetZeroMixedLabel(IRibbonControl control);
+
+        void OnFormatAction(IRibbonControl control);
+        void OnZeroAction(IRibbonControl control);
+
+        bool GetReplaceMatchingPressed(IRibbonControl control);
+        void OnReplaceMatchingToggle(IRibbonControl control, bool pressed);
+        bool GetReplaceAllSheetsPressed(IRibbonControl control);
+        void OnReplaceAllSheetsToggle(IRibbonControl control, bool pressed);
+        bool GetQuoteSheetRefPressed(IRibbonControl control);
+        void OnQuoteSheetRefToggle(IRibbonControl control, bool pressed);
+        bool GetOkoXlTabVisible(IRibbonControl control);
+        bool GetOkoXlWorkbookActionEnabled(IRibbonControl control);
+        bool GetShowOkoXlTabPressed(IRibbonControl control);
+        void OnShowOkoXlTabToggle(IRibbonControl control, bool pressed);
+        void OnOkoXlAction(IRibbonControl control);
+
+        void OnStyleAction(IRibbonControl control);
+        string GetFinancePromptPrefLabel(IRibbonControl control);
+        bool GetFinancePromptResetEnabled(IRibbonControl control);
+        void OnModelRoleAction(IRibbonControl control);
+        bool GetProfileQuickStylesEnabled(IRibbonControl control);
+        bool GetBrandProfileVisible(IRibbonControl control);
+        string GetProfileGroupLabel(IRibbonControl control);
+        string GetSwatchLabel(IRibbonControl control);
+
+        void OnAlignAction(IRibbonControl control);
+
+        bool GetColorTextPressed(IRibbonControl control);
+        void OnColorTextToggle(IRibbonControl control, bool pressed);
+        bool GetColorFillPressed(IRibbonControl control);
+        void OnColorFillToggle(IRibbonControl control, bool pressed);
+        void OnSwatchAction(IRibbonControl control);
+        void OnCellColorPaintToggle(IRibbonControl control, bool pressed);
+        bool GetCellColorPaintPressed(IRibbonControl control);
+        string GetCellColorPaintSupertip(IRibbonControl control);
+
+        void OnConditionalAction(IRibbonControl control);
+        void OnLambdaAction(IRibbonControl control);
+
+        bool GetZuluPressed(IRibbonControl control);
+        void OnZuluToggle(IRibbonControl control, bool pressed);
+        string GetZuluSupertip(IRibbonControl control);
+        string GetCopyDateSupertip(IRibbonControl control);
+        string GetCopyTimeLabel(IRibbonControl control);
+        string GetCopyTimeSupertip(IRibbonControl control);
+        void OnToolAction(IRibbonControl control);
+    }
+
     /// <summary>
     /// COM Add-in entry point for Desktop Excel (ProgId: OKO.ExcelAddIn).
     /// Hooks AssemblyResolve before touching OKO.Core types so sibling DLLs resolve cleanly from install dir.
@@ -13,8 +98,9 @@ namespace OKO.Excel
     [ComVisible(true)]
     [Guid("E220D4B2-8C3E-4D9F-8B22-000100000001")]
     [ProgId("OKO.ExcelAddIn")]
-    [ClassInterface(ClassInterfaceType.AutoDual)]
-    public class ExcelAddIn : IDTExtensibility2, IRibbonExtensibility, ICustomTaskPaneConsumer
+    [ClassInterface(ClassInterfaceType.None)]
+    [ComDefaultInterface(typeof(IExcelAddInCallbacks))]
+    public class ExcelAddIn : IDTExtensibility2, IRibbonExtensibility, ICustomTaskPaneConsumer, IExcelAddInCallbacks
     {
         private static bool _resolverHooked;
         private object _application;

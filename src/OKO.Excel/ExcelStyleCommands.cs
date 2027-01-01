@@ -10,6 +10,7 @@ using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
 using OKO.Core.Excel;
+using OKO.Shared;
 
 namespace OKO.Excel
 {
@@ -33,6 +34,7 @@ namespace OKO.Excel
         private readonly Dictionary<string, string> _workbookPrefixCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, FinanceFormatSetupMode> _workbookFinanceModeCache = new Dictionary<string, FinanceFormatSetupMode>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _workbookSilentRegistered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private StyleAppearance _cachedFreshExcelNormal;
 
         public ExcelStyleCommands(ExcelController ctrl)
         {
@@ -175,6 +177,16 @@ namespace OKO.Excel
                     ? workbookTheme.SerializeToBackupAttribute()
                     : null);
 
+            bool origUpdating = true;
+            bool hasUpdating = false;
+            try
+            {
+                origUpdating = Convert.ToBoolean(_ctrl.App.ScreenUpdating);
+                hasUpdating = true;
+                _ctrl.App.ScreenUpdating = false;
+            }
+            catch { }
+
             try
             {
                 // 0. Optionally overwrite workbook Page Layout -> Colors with OKO profile colours
@@ -223,6 +235,7 @@ namespace OKO.Excel
             }
             finally
             {
+                if (hasUpdating) { try { _ctrl.App.ScreenUpdating = origUpdating; } catch { } }
                 ComHelper.SafeRelease((object)priorBackupPart);
             }
 
@@ -331,9 +344,21 @@ namespace OKO.Excel
                 try
                 {
                     string tempDir = System.IO.Path.Combine(SettingsStore.GetDefaultDataDirectory(), "Temp");
-                    System.IO.Directory.CreateDirectory(tempDir);
-                    tempXmlPath = System.IO.Path.Combine(tempDir, "OKOTheme_" + Guid.NewGuid().ToString("N") + ".xml");
-                    System.IO.File.WriteAllText(tempXmlPath, themeColors.BuildDrawingMlColorSchemeXml(schemeName), new UTF8Encoding(false));
+                    if (!LocalPathGuard.TryValidateLocalPath(tempDir, out string safeTempDir, out _))
+                    {
+                        throw new System.IO.IOException("Temp directory failed local path guard.");
+                    }
+                    System.IO.Directory.CreateDirectory(safeTempDir);
+                    if ((new System.IO.DirectoryInfo(safeTempDir).Attributes & System.IO.FileAttributes.ReparsePoint) != 0)
+                    {
+                        throw new System.IO.IOException("Temp directory is a reparse point.");
+                    }
+                    tempXmlPath = System.IO.Path.Combine(safeTempDir, "OKOTheme_" + Guid.NewGuid().ToString("N") + ".xml");
+                    using (var fs = new System.IO.FileStream(tempXmlPath, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write, System.IO.FileShare.Read))
+                    using (var sw = new System.IO.StreamWriter(fs, new UTF8Encoding(false)))
+                    {
+                        sw.Write(themeColors.BuildDrawingMlColorSchemeXml(schemeName));
+                    }
                     schemeObj.Load(tempXmlPath);
                     return true;
                 }
@@ -624,17 +649,34 @@ namespace OKO.Excel
             }
 
             // Do not overwrite workbook palette slots 10/11 (none of the 26 __* finance styles use [Color10]/[Color11]).
-            foreach (FinanceStyleDefinition def in defs)
+            bool origUpdating = true;
+            bool hasUpdating = false;
+            try
             {
-                dynamic style = GetOrAddStyle(wb, def.Name);
-                // __ finance styles strictly include NUMBER FORMAT ONLY!
-                style.IncludeNumber = true;
-                style.IncludeFont = false;
-                style.IncludeAlignment = false;
-                style.IncludeBorder = false;
-                style.IncludePatterns = false;
-                style.IncludeProtection = false;
-                style.NumberFormat = def.NumberFormat;
+                origUpdating = Convert.ToBoolean(_ctrl.App.ScreenUpdating);
+                hasUpdating = true;
+                _ctrl.App.ScreenUpdating = false;
+            }
+            catch { }
+
+            try
+            {
+                foreach (FinanceStyleDefinition def in defs)
+                {
+                    dynamic style = GetOrAddStyle(wb, def.Name);
+                    // __ finance styles strictly include NUMBER FORMAT ONLY!
+                    style.IncludeNumber = true;
+                    style.IncludeFont = false;
+                    style.IncludeAlignment = false;
+                    style.IncludeBorder = false;
+                    style.IncludePatterns = false;
+                    style.IncludeProtection = false;
+                    style.NumberFormat = def.NumberFormat;
+                }
+            }
+            finally
+            {
+                if (hasUpdating) { try { _ctrl.App.ScreenUpdating = origUpdating; } catch { } }
             }
 
             SaveWorkbookFinanceFormatMode(wb, FinanceFormatSetupMode.FinanceStyles);
@@ -1609,12 +1651,17 @@ namespace OKO.Excel
                 _ctrl.App.DisplayAlerts = false;
                 _ctrl.App.ScreenUpdating = false;
 
-                tempWb = _ctrl.App.Workbooks.Add(-4167); // xlWBATWorksheet
-                StyleAppearance freshNormal = ReadStyleAppearance(tempWb.Styles["Normal"]);
-                tempWb.Close(false);
-                ComHelper.SafeRelease((object)tempWb);
-                tempWb = null;
-                EnsureWorkbookActive(wb);
+                StyleAppearance freshNormal = _cachedFreshExcelNormal;
+                if (freshNormal == null)
+                {
+                    tempWb = _ctrl.App.Workbooks.Add(-4167); // xlWBATWorksheet
+                    freshNormal = ReadStyleAppearance(tempWb.Styles["Normal"]);
+                    _cachedFreshExcelNormal = freshNormal;
+                    tempWb.Close(false);
+                    ComHelper.SafeRelease((object)tempWb);
+                    tempWb = null;
+                    EnsureWorkbookActive(wb);
+                }
                 dynamic localDefault = GetOrAddStyle(wb, "OKO Excel Default");
                 localDefault.IncludeNumber = false;
                 localDefault.IncludeAlignment = false;
@@ -1759,6 +1806,14 @@ namespace OKO.Excel
 
         private string ResolveWorkbookPrefix(dynamic wb)
         {
+            string wbKey = GetWorkbookKey(wb);
+            if (!string.IsNullOrEmpty(wbKey) &&
+                _workbookPrefixCache.TryGetValue(wbKey, out string cached) &&
+                !string.Equals(cached, ModelStyleCatalog.LegacyPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return cached;
+            }
+
             try
             {
                 object val = wb.CustomDocumentProperties[ModelStylePrefixPropertyName].Value;
@@ -1767,18 +1822,20 @@ namespace OKO.Excel
                     string saved = Convert.ToString(val) ?? string.Empty;
                     if (!string.Equals(saved, ModelStyleCatalog.LegacyPrefix, StringComparison.OrdinalIgnoreCase))
                     {
+                        if (!string.IsNullOrEmpty(wbKey))
+                        {
+                            if (_workbookPrefixCache.Count >= 64 && !_workbookPrefixCache.ContainsKey(wbKey))
+                            {
+                                _workbookPrefixCache.Clear();
+                            }
+                            _workbookPrefixCache[wbKey] = saved;
+                        }
                         return saved;
                     }
                 }
             }
             catch { }
 
-            string wbKey = GetActiveWorkbookKey();
-            if (_workbookPrefixCache.TryGetValue(wbKey, out string cached) &&
-                !string.Equals(cached, ModelStyleCatalog.LegacyPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                return cached;
-            }
             return ModelStyleCatalog.DefaultPrefix;
         }
 
@@ -1928,6 +1985,14 @@ namespace OKO.Excel
 
         private FinanceFormatSetupMode ReadWorkbookFinanceFormatMode(dynamic wb)
         {
+            string key = GetWorkbookKey(wb);
+            if (!string.IsNullOrEmpty(key) &&
+                _workbookFinanceModeCache.TryGetValue(key, out FinanceFormatSetupMode cached) &&
+                cached != FinanceFormatSetupMode.Ask)
+            {
+                return cached;
+            }
+
             foreach (string propName in new[] { FinanceFormatModePropertyName, LegacyFinanceFormatModePropertyName })
             {
                 try
@@ -1946,11 +2011,6 @@ namespace OKO.Excel
                 catch { }
             }
 
-            string key = GetWorkbookKey(wb);
-            if (!string.IsNullOrEmpty(key) && _workbookFinanceModeCache.TryGetValue(key, out FinanceFormatSetupMode cached))
-            {
-                return cached;
-            }
             return FinanceFormatSetupMode.Ask;
         }
 

@@ -22,11 +22,6 @@ namespace OKO.ComInterop
             _cookie = cookie;
         }
 
-        ~ComEventSubscription()
-        {
-            DisposeCore();
-        }
-
         public static ComEventSubscription TryAdvise(object comSource, Guid eventInterfaceGuid, object sink)
         {
             if (comSource == null || sink == null) return null;
@@ -58,7 +53,6 @@ namespace OKO.ComInterop
         public void Dispose()
         {
             DisposeCore();
-            GC.SuppressFinalize(this);
         }
 
         private void DisposeCore()

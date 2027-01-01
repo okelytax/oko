@@ -711,6 +711,7 @@ namespace OKO.Tests
             // 7. Wave 1 security: ProfileConfig rejects SMTP-like Bcc guard, quote/semicolon currency symbols, and UNC profile paths
             Assert.IsFalse(ProfileConfig.IsSafeNonSendBccGuard("real.person@example.invalid"));
             Assert.IsTrue(ProfileConfig.IsSafeNonSendBccGuard("donotsend"));
+            Assert.IsTrue(ProfileConfig.IsSafeNonSendBccGuard(PromptTemplates.DefaultBccGuardValue));
             Assert.IsFalse(ProfileConfig.IsSafeCurrencySymbol("\"$"));
             Assert.IsFalse(ProfileConfig.IsSafeCurrencySymbol("$;"));
             Assert.IsTrue(ProfileConfig.IsSafeCurrencySymbol("$"));

@@ -44,7 +44,7 @@ Follow these rules strictly:
    - `bulletPreset`: `marginToBulletCm` and `bulletToTextCm` (each between `0` and `5` cm, e.g. `0.0` and `0.35` or `0.50`).
    - `approvalGreeting`: Short greeting matching my house style (e.g. `"Hi"` or `"Hello"`).
    - `approvalColourHex`: Brand colour for the Outlook Approval header text.
-   - `approvalBccPlaceholder`: MUST remain `"donotsend"` (safety guard that prevents accidental sending of review drafts).
+   - `approvalBccPlaceholder`: MUST remain `"[OKO-DO-NOT-SEND-GUARD]"` (safety guard that prevents accidental sending of review drafts).
 
 Exact `profile.json` schema to output:
 ```json
@@ -81,7 +81,7 @@ Exact `profile.json` schema to output:
   "tableGridHex": "#CBD5E1",
   "approvalGreeting": "Hi",
   "approvalColourHex": "#1E3A5F",
-  "approvalBccPlaceholder": "donotsend",
+  "approvalBccPlaceholder": "[OKO-DO-NOT-SEND-GUARD]",
   "bulletFont": "Calibri",
   "bulletPreset": {
     "marginToBulletCm": 0.0,

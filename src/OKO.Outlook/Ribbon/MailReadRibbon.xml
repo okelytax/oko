@@ -6,7 +6,7 @@
       <tab idMso="TabReadMessage">
         <group id="grpReadHomeApproval" label="OKO Approval">
           <button id="btnReadHomeApproval" label="Approval" imageMso="ReviewAcceptChange" onAction="OnExportAction" tag="Approval" screentip="Approval draft" supertip="Prepare a separate unsent approval draft forwarding this email with proposed To/Cc in the body. Nothing is sent automatically." />
-          <button id="btnReadHomeSafeReplyAll" label="Safe Reply All" imageMso="ReplyAll" onAction="OnExportAction" tag="SafeReplyAll" screentip="Safe Reply All" supertip="Create a Reply All draft keeping all original recipients and adding a non-send Bcc safety guard (donotsend). Nothing is sent automatically." />
+          <button id="btnReadHomeSafeReplyAll" label="Safe Reply All" imageMso="ReplyAll" onAction="OnExportAction" tag="SafeReplyAll" screentip="Safe Reply All" supertip="Create a Reply All draft keeping all original recipients and adding a non-send Bcc safety guard ([OKO-DO-NOT-SEND-GUARD]). Nothing is sent automatically." />
         </group>
         <group id="grpReadHomePrompts" label="OKO Prompts">
           <button id="btnReadHomeRespond" label="Respond" size="large" imageMso="Reply" onAction="OnExportAction" tag="Respond" screentip="Respond prompt export" supertip="Export one Unicode .msg containing the editable response task brief and embedded attachments." />
@@ -28,7 +28,7 @@
       <tab id="okoOlReadTab" label="OKO" keytip="OK">
         <group id="grpReadApproval" label="Approval">
           <button id="btnReadApproval" label="Approval" imageMso="ReviewAcceptChange" onAction="OnExportAction" tag="Approval" screentip="Approval draft" supertip="Prepare a separate unsent approval draft forwarding this email with proposed To/Cc in the body. Nothing is sent automatically." />
-          <button id="btnReadSafeReplyAll" label="Safe Reply All" imageMso="ReplyAll" onAction="OnExportAction" tag="SafeReplyAll" screentip="Safe Reply All" supertip="Create a Reply All draft keeping all original recipients and adding a non-send Bcc safety guard (donotsend). Nothing is sent automatically." />
+          <button id="btnReadSafeReplyAll" label="Safe Reply All" imageMso="ReplyAll" onAction="OnExportAction" tag="SafeReplyAll" screentip="Safe Reply All" supertip="Create a Reply All draft keeping all original recipients and adding a non-send Bcc safety guard ([OKO-DO-NOT-SEND-GUARD]). Nothing is sent automatically." />
         </group>
         <group id="grpReadPrompts" label="Prompts">
           <button id="btnReadRespond" label="Respond" size="large" imageMso="Reply" onAction="OnExportAction" tag="Respond" screentip="Respond prompt export" supertip="Export one Unicode .msg containing the editable response task brief and embedded attachments." />

@@ -15,11 +15,19 @@ namespace OKO.Core
     public sealed class TablePresetStore
     {
         public const int MaxImportFileBytes = 256 * 1024;
+        private const int MaxClipboardFileBytes = 1024 * 1024;
 
         private readonly string _dataDirectory;
         private readonly string _libraryPath;
         private readonly string _clipboardPath;
         private readonly string _mutexName;
+        private readonly object _cacheLock = new object();
+        private TablePresetLibrary _cachedLibrary;
+        private DateTime _cachedLibWriteUtc;
+        private long _cachedLibLength = -1;
+        private TableFormatPreset _cachedClipboard;
+        private DateTime _cachedClipWriteUtc;
+        private long _cachedClipLength = -1;
 
         public TablePresetStore(string dataDirectory = null)
         {
@@ -37,45 +45,91 @@ namespace OKO.Core
 
         public TablePresetLibrary LoadLibrary()
         {
-            return LoadLibraryCore(throwOnTransientIoError: false);
+            return LoadLibraryCore(throwOnTransientIoError: false, allowCache: true);
         }
 
-        private TablePresetLibrary LoadLibraryCore(bool throwOnTransientIoError)
+        private TablePresetLibrary LoadLibraryCore(bool throwOnTransientIoError, bool allowCache = false)
         {
-            for (int attempt = 0; attempt < 5; attempt++)
+            if (!OKO.Shared.LocalPathGuard.TryValidateLocalPath(_libraryPath, rejectDriveRoot: true, checkAncestorsForReparsePoints: true, out string safeLibPath, out _))
+            {
+                return new TablePresetLibrary();
+            }
+
+            if (allowCache)
             {
                 try
                 {
-                    if (!File.Exists(_libraryPath))
+                    if (!File.Exists(safeLibPath))
+                    {
+                        lock (_cacheLock)
+                        {
+                            _cachedLibrary = null;
+                            _cachedLibLength = -1;
+                        }
+                        return new TablePresetLibrary();
+                    }
+                    var fi = new FileInfo(safeLibPath);
+                    lock (_cacheLock)
+                    {
+                        if (_cachedLibrary != null &&
+                            fi.LastWriteTimeUtc == _cachedLibWriteUtc &&
+                            fi.Length == _cachedLibLength)
+                        {
+                            return _cachedLibrary;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            int maxAttempts = throwOnTransientIoError ? 5 : 2;
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                try
+                {
+                    if (!File.Exists(safeLibPath))
                     {
                         return new TablePresetLibrary();
                     }
-                    var info = new FileInfo(_libraryPath);
+                    var info = new FileInfo(safeLibPath);
                     if (info.Length == 0 || info.Length > 4 * 1024 * 1024)
                     {
                         return new TablePresetLibrary();
                     }
-                    string json = File.ReadAllText(_libraryPath, Encoding.UTF8);
+                    DateTime mtime = info.LastWriteTimeUtc;
+                    long len = info.Length;
+                    string json = OKO.Shared.LocalPathGuard.ReadBoundedText(safeLibPath, 4 * 1024 * 1024, Encoding.UTF8);
                     var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
                     var lib = ser.Deserialize<TablePresetLibrary>(json) ?? new TablePresetLibrary();
                     NormalizeLibrary(lib);
+                    lock (_cacheLock)
+                    {
+                        _cachedLibrary = lib;
+                        _cachedLibWriteUtc = mtime;
+                        _cachedLibLength = len;
+                    }
                     return lib;
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
-                    if (attempt < 4)
+                    if (attempt < maxAttempts - 1)
                     {
-                        Thread.Sleep(40);
+                        Thread.Sleep(throwOnTransientIoError ? 40 : 10);
                         continue;
                     }
                     if (throwOnTransientIoError)
                     {
                         throw new IOException("Could not read table preset library because it is locked by another process.", ex);
                     }
+                    lock (_cacheLock)
+                    {
+                        if (_cachedLibrary != null) return _cachedLibrary;
+                    }
                     return new TablePresetLibrary();
                 }
-                catch
+                catch (Exception ex)
                 {
+                    OkoDiagnostics.LogException("TablePresetStore.LoadLibrary", ex);
                     return new TablePresetLibrary();
                 }
             }
@@ -94,6 +148,20 @@ namespace OKO.Core
             var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             string json = ser.Serialize(library);
             WriteFileAtomic(_libraryPath, json);
+            try
+            {
+                var info = new FileInfo(_libraryPath);
+                lock (_cacheLock)
+                {
+                    _cachedLibrary = library;
+                    _cachedLibWriteUtc = info.LastWriteTimeUtc;
+                    _cachedLibLength = info.Length;
+                }
+            }
+            catch
+            {
+                lock (_cacheLock) { _cachedLibrary = null; _cachedLibLength = -1; }
+            }
         }
 
         public TableFormatPreset UpsertPreset(TableFormatPreset preset)
@@ -239,22 +307,64 @@ namespace OKO.Core
             var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             string json = ser.Serialize(preset);
             WriteFileAtomic(_clipboardPath, json);
+            try
+            {
+                var info = new FileInfo(_clipboardPath);
+                lock (_cacheLock)
+                {
+                    _cachedClipboard = preset;
+                    _cachedClipWriteUtc = info.LastWriteTimeUtc;
+                    _cachedClipLength = info.Length;
+                }
+            }
+            catch
+            {
+                lock (_cacheLock) { _cachedClipboard = null; _cachedClipLength = -1; }
+            }
         }
 
         public TableFormatPreset LoadClipboardPreset()
         {
             try
             {
-                if (!File.Exists(_clipboardPath)) return null;
-                string json = File.ReadAllText(_clipboardPath, Encoding.UTF8);
-                var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                if (!OKO.Shared.LocalPathGuard.TryValidateLocalPath(_clipboardPath, rejectDriveRoot: true, checkAncestorsForReparsePoints: true, out string safeClipPath, out _))
+                {
+                    return null;
+                }
+                if (!File.Exists(safeClipPath))
+                {
+                    lock (_cacheLock) { _cachedClipboard = null; _cachedClipLength = -1; }
+                    return null;
+                }
+                var info = new FileInfo(safeClipPath);
+                lock (_cacheLock)
+                {
+                    if (_cachedClipboard != null &&
+                        info.LastWriteTimeUtc == _cachedClipWriteUtc &&
+                        info.Length == _cachedClipLength)
+                    {
+                        return _cachedClipboard;
+                    }
+                }
+                if (info.Length == 0 || info.Length > MaxClipboardFileBytes) return null;
+                DateTime mtime = info.LastWriteTimeUtc;
+                long len = info.Length;
+                string json = OKO.Shared.LocalPathGuard.ReadBoundedText(safeClipPath, MaxClipboardFileBytes, Encoding.UTF8);
+                var ser = new JavaScriptSerializer { MaxJsonLength = MaxClipboardFileBytes };
                 var preset = ser.Deserialize<TableFormatPreset>(json);
                 if (preset == null) return null;
                 NormalizePreset(preset);
+                lock (_cacheLock)
+                {
+                    _cachedClipboard = preset;
+                    _cachedClipWriteUtc = mtime;
+                    _cachedClipLength = len;
+                }
                 return preset;
             }
-            catch
+            catch (Exception ex)
             {
+                OkoDiagnostics.LogException("TablePresetStore.LoadClipboardPreset", ex);
                 return null;
             }
         }
@@ -262,30 +372,37 @@ namespace OKO.Core
         public void ExportPresetToFile(TableFormatPreset preset, string destinationPath)
         {
             if (preset == null) throw new ArgumentNullException(nameof(preset));
-            if (string.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Export path is empty.", nameof(destinationPath));
+            if (!OKO.Shared.LocalPathGuard.TryValidateLocalPath(destinationPath, rejectDriveRoot: true, checkAncestorsForReparsePoints: true, out string safeDest, out string pathErr))
+            {
+                throw new InvalidOperationException("Invalid export path: " + pathErr);
+            }
             var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             string json = ser.Serialize(preset);
-            WriteFileAtomic(destinationPath, json);
+            OKO.Shared.LocalPathGuard.WriteTextAtomic(safeDest, json);
         }
 
         public bool ImportPresetFromFile(string sourcePath, out TableFormatPreset imported, out string error)
         {
             imported = null;
             error = null;
-            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            if (!OKO.Shared.LocalPathGuard.TryValidateLocalPath(sourcePath, rejectDriveRoot: true, checkAncestorsForReparsePoints: true, out string safeSource, out string pathErr))
+            {
+                error = pathErr;
+                return false;
+            }
+            if (!File.Exists(safeSource))
             {
                 error = "The selected preset file could not be found.";
                 return false;
             }
             try
             {
-                var info = new FileInfo(sourcePath);
-                if (info.Length == 0 || info.Length > MaxImportFileBytes)
+                byte[] bytes = OKO.Shared.LocalPathGuard.ReadBoundedBytes(safeSource, MaxImportFileBytes);
+                if (bytes.Length == 0)
                 {
                     error = $"Preset JSON must be non-empty and under {MaxImportFileBytes / 1024} KB.";
                     return false;
                 }
-                byte[] bytes = File.ReadAllBytes(sourcePath);
                 for (int i = 0; i < bytes.Length; i++)
                 {
                     if (bytes[i] == 0)

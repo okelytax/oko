@@ -431,10 +431,8 @@ namespace OKO.Word
         private static void CleanSingleCell(dynamic cell)
         {
             dynamic cellRange = cell.Range;
-            int paraCount = Convert.ToInt32(cellRange.Paragraphs.Count);
-            for (int i = 1; i <= paraCount; i++)
+            foreach (dynamic para in cellRange.Paragraphs)
             {
-                dynamic para = cellRange.Paragraphs[i];
                 dynamic pRange = para.Range;
                 string raw = Convert.ToString(pRange.Text) ?? string.Empty;
 

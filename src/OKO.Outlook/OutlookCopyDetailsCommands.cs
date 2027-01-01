@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
@@ -17,6 +19,14 @@ namespace OKO.Outlook
     {
         private const string PrClientSubmitTime = "http://schemas.microsoft.com/mapi/proptag/0x00390040";
         private const string PrMessageDeliveryTime = "http://schemas.microsoft.com/mapi/proptag/0x0E060040";
+        private const string PrSmtpAddress = OfficeComConstants.OutlookMapiPropTags.PrSmtpAddress;
+        private const string PrSenderSmtpAddress = OfficeComConstants.OutlookMapiPropTags.PrSenderSmtpAddress;
+        private const string PrSentRepresentingSmtpAddress = OfficeComConstants.OutlookMapiPropTags.PrSentRepresentingSmtpAddress;
+
+        private static readonly object CacheLock = new object();
+        private static readonly Dictionary<string, string> StoreSentEntryIdCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static DateTime _userSmtpCacheExpiryUtc = DateTime.MinValue;
+        private static HashSet<string> _cachedCurrentUserSmtps;
 
         private readonly OutlookController _ctrl;
 
@@ -328,14 +338,40 @@ namespace OKO.Outlook
                 store = parentFolder.Store;
                 if (store != null)
                 {
-                    sentFolder = store.GetDefaultFolder(5); // olFolderSentMail = 5
-                    if (sentFolder != null)
+                    string storeId = null;
+                    if (Marshal.IsComObject((object)store))
                     {
-                        string sentEntryId = Convert.ToString(sentFolder.EntryID);
-                        if (string.Equals(parentEntryId, sentEntryId, StringComparison.OrdinalIgnoreCase))
+                        try { storeId = Convert.ToString(store.StoreID); } catch { }
+                    }
+                    string sentEntryId = null;
+                    bool foundCached = false;
+                    if (!string.IsNullOrEmpty(storeId))
+                    {
+                        lock (CacheLock)
                         {
-                            return true;
+                            foundCached = StoreSentEntryIdCache.TryGetValue(storeId, out sentEntryId);
                         }
+                    }
+                    if (!foundCached)
+                    {
+                        sentFolder = store.GetDefaultFolder(5); // olFolderSentMail = 5
+                        if (sentFolder != null)
+                        {
+                            sentEntryId = Convert.ToString(sentFolder.EntryID);
+                            if (!string.IsNullOrEmpty(storeId) && !string.IsNullOrEmpty(sentEntryId))
+                            {
+                                lock (CacheLock)
+                                {
+                                    if (StoreSentEntryIdCache.Count > 32) StoreSentEntryIdCache.Clear();
+                                    StoreSentEntryIdCache[storeId] = sentEntryId;
+                                }
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(sentEntryId) &&
+                        string.Equals(parentEntryId, sentEntryId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
                     }
                 }
                 string folderName = Convert.ToString(parentFolder.Name) ?? string.Empty;
@@ -366,6 +402,25 @@ namespace OKO.Outlook
                 session = mail.Session;
                 if (session == null) return false;
 
+                // Cache current-user SMTP addresses for real COM sessions (avoids repeated Exchange GAL RPCs)
+                if (Marshal.IsComObject((object)session))
+                {
+                    HashSet<string> cached = null;
+                    lock (CacheLock)
+                    {
+                        if (_cachedCurrentUserSmtps != null && DateTime.UtcNow < _userSmtpCacheExpiryUtc)
+                        {
+                            cached = _cachedCurrentUserSmtps;
+                        }
+                    }
+                    if (cached != null)
+                    {
+                        return cached.Contains(senderSmtp);
+                    }
+                }
+
+                var resolvedSmtps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                 dynamic currUser = null;
                 dynamic currEntry = null;
                 try
@@ -375,7 +430,7 @@ namespace OKO.Outlook
                     {
                         currEntry = currUser.AddressEntry;
                         string currAddr = ResolveAddressEntrySmtp(currEntry);
-                        if (string.Equals(senderSmtp, currAddr, StringComparison.OrdinalIgnoreCase)) return true;
+                        if (!string.IsNullOrWhiteSpace(currAddr)) resolvedSmtps.Add(currAddr);
                     }
                 }
                 catch { }
@@ -397,7 +452,7 @@ namespace OKO.Outlook
                         {
                             acc = accounts[i];
                             string accSmtp = Convert.ToString(acc.SmtpAddress) ?? string.Empty;
-                            if (string.Equals(senderSmtp, accSmtp, StringComparison.OrdinalIgnoreCase)) return true;
+                            if (!string.IsNullOrWhiteSpace(accSmtp)) resolvedSmtps.Add(accSmtp.Trim());
                         }
                         finally
                         {
@@ -410,6 +465,16 @@ namespace OKO.Outlook
                 {
                     ComHelper.SafeRelease((object)accounts);
                 }
+
+                if (Marshal.IsComObject((object)session) && resolvedSmtps.Count > 0)
+                {
+                    lock (CacheLock)
+                    {
+                        _cachedCurrentUserSmtps = resolvedSmtps;
+                        _userSmtpCacheExpiryUtc = DateTime.UtcNow.AddMinutes(5);
+                    }
+                }
+                return resolvedSmtps.Contains(senderSmtp);
             }
             catch { }
             finally
@@ -421,6 +486,40 @@ namespace OKO.Outlook
 
         public static string ResolveSenderSmtpAddress(dynamic mail)
         {
+            // 1. Local MAPI SMTP properties first (zero Exchange GAL RPC!)
+            object paObj = null;
+            try
+            {
+                dynamic pa = mail.PropertyAccessor;
+                paObj = pa;
+                if (pa != null)
+                {
+                    foreach (string tag in new[] { PrSenderSmtpAddress, PrSentRepresentingSmtpAddress })
+                    {
+                        try
+                        {
+                            string s = Convert.ToString(pa.GetProperty(tag)) ?? string.Empty;
+                            if (s.IndexOf('@') > 0) return s.Trim();
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                ComHelper.SafeRelease(paObj);
+            }
+
+            // 2. Direct SMTP SenderEmailAddress (no GAL call when already SMTP)
+            try
+            {
+                string raw = Convert.ToString(mail.SenderEmailAddress) ?? string.Empty;
+                if (raw.IndexOf('@') > 0) return raw.Trim();
+            }
+            catch { }
+
+            // 3. Fallback to AddressEntry (prefers local PR_SMTP_ADDRESS before Exchange GAL RPC)
             dynamic sender = null;
             try
             {
@@ -433,12 +532,6 @@ namespace OKO.Outlook
             {
                 ComHelper.SafeRelease((object)sender);
             }
-            try
-            {
-                string raw = Convert.ToString(mail.SenderEmailAddress) ?? string.Empty;
-                if (raw.IndexOf('@') > 0) return raw.Trim();
-            }
-            catch { }
             return string.Empty;
         }
 
@@ -474,6 +567,29 @@ namespace OKO.Outlook
             if (entry == null) return string.Empty;
             try
             {
+                // 1. Check direct SMTP Address first (no GAL RPC)
+                string addr = Convert.ToString(entry.Address) ?? string.Empty;
+                if (addr.IndexOf('@') > 0) return addr.Trim();
+
+                // 2. Read local MAPI PR_SMTP_ADDRESS before calling GetExchangeUser() (avoids synchronous GAL RPC!)
+                object paObj = null;
+                try
+                {
+                    dynamic pa = entry.PropertyAccessor;
+                    paObj = pa;
+                    if (pa != null)
+                    {
+                        string smtp = Convert.ToString(pa.GetProperty(PrSmtpAddress)) ?? string.Empty;
+                        if (smtp.IndexOf('@') > 0) return smtp.Trim();
+                    }
+                }
+                catch { }
+                finally
+                {
+                    ComHelper.SafeRelease(paObj);
+                }
+
+                // 3. Last resort for Exchange EX entries without local PR_SMTP_ADDRESS
                 string type = Convert.ToString(entry.Type) ?? string.Empty;
                 if (string.Equals(type, "EX", StringComparison.OrdinalIgnoreCase))
                 {
@@ -508,8 +624,6 @@ namespace OKO.Outlook
                         ComHelper.SafeRelease((object)exDl);
                     }
                 }
-                string addr = Convert.ToString(entry.Address) ?? string.Empty;
-                if (addr.IndexOf('@') > 0) return addr.Trim();
             }
             catch { }
             return string.Empty;

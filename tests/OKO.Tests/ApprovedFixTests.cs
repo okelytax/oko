@@ -70,9 +70,9 @@ namespace OKO.Tests
         public static void ProfileBccOverrideWorksInBothFormatsAndEmptyValuesKeepGuard()
         {
             Assert.AreEqual("do-not-send-test", ProfileConfig.ParseIni("Schema=1\nApprovalBccPlaceholder=do-not-send-test").ApprovalBccPlaceholder);
-            Assert.AreEqual("donotsend", ProfileConfig.ParseIni("Schema=1\nApprovalBccPlaceholder=").ApprovalBccPlaceholder);
+            Assert.AreEqual("[OKO-DO-NOT-SEND-GUARD]", ProfileConfig.ParseIni("Schema=1\nApprovalBccPlaceholder=").ApprovalBccPlaceholder);
             Assert.AreEqual("do-not-send-test", ProfileConfig.ParseJson("{\"approvalBccPlaceholder\":\"do-not-send-test\"}").ApprovalBccPlaceholder);
-            Assert.AreEqual("donotsend", ProfileConfig.ParseJson("{\"approvalBccPlaceholder\":\"\"}").ApprovalBccPlaceholder);
+            Assert.AreEqual("[OKO-DO-NOT-SEND-GUARD]", ProfileConfig.ParseJson("{\"approvalBccPlaceholder\":\"\"}").ApprovalBccPlaceholder);
         }
 
         [Test]

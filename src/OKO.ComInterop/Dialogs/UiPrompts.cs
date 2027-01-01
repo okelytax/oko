@@ -191,6 +191,7 @@ namespace OKO.ComInterop.Dialogs
 
         public static void ShowError(string title, string message)
         {
+            OkoDiagnostics.LogWarning(title ?? "UiPrompts.ShowError", message);
             LastNotification = $"[ERROR] {title}: {message}";
             if (AutomationHook != null)
             {
@@ -217,6 +218,70 @@ namespace OKO.ComInterop.Dialogs
                 isWarning ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2);
             return res == DialogResult.OK;
+        }
+
+        public static void ShowBuildInfo(string title, string buildInfoText, string hostName)
+        {
+            LastNotification = $"[INSPECT] {title}: {buildInfoText}";
+            if (AutomationHook != null)
+            {
+                AutomationHook.Notify("INSPECT", title, buildInfoText);
+                return;
+            }
+            if (IsHeadlessAutomation) return;
+
+            using (var baseFont = SystemFonts.MessageBoxFont)
+            using (var monoFont = new Font("Consolas", 9.5f))
+            using (var form = new Form())
+            {
+                BeginDialogLayout(form, baseFont);
+                form.Text = title;
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.MinimizeBox = false;
+                form.MinimumSize = new Size(460, 280);
+
+                var box = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Both,
+                    WordWrap = false,
+                    Font = monoFont,
+                    Dock = DockStyle.Fill,
+                    Text = buildInfoText
+                };
+
+                var btnPanel = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Bottom,
+                    FlowDirection = FlowDirection.RightToLeft,
+                    Height = 44,
+                    Padding = new Padding(8, 6, 8, 6)
+                };
+                var okBtn = new Button { Text = "Close", DialogResult = DialogResult.OK, Width = 88, Height = 28 };
+                var copyBtn = new Button { Text = "Copy Info", Width = 92, Height = 28 };
+                copyBtn.Click += (s, e) => ClipboardHelper.TrySetUnicodeText(buildInfoText, out _);
+                var copyDiagBtn = new Button { Text = "Copy Diagnostics", Width = 128, Height = 28 };
+                copyDiagBtn.Click += (s, e) =>
+                {
+                    string report = buildInfoText + Environment.NewLine + Environment.NewLine + OkoDiagnostics.FormatReport(hostName);
+                    if (ClipboardHelper.TrySetUnicodeText(report, out _))
+                    {
+                        MessageBox.Show(form, "Copied build info and in-memory session diagnostics to the clipboard (zero files written).",
+                            title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                };
+
+                btnPanel.Controls.Add(okBtn);
+                btnPanel.Controls.Add(copyBtn);
+                btnPanel.Controls.Add(copyDiagBtn);
+                form.Controls.Add(box);
+                form.Controls.Add(btnPanel);
+                form.AcceptButton = okBtn;
+                form.CancelButton = okBtn;
+                EndDialogLayout(form, new Size(580, 400));
+                form.ShowDialog();
+            }
         }
 
         public static void ShowInspectReport(string title, string reportText)
@@ -1229,6 +1294,7 @@ namespace OKO.ComInterop.Dialogs
                             ofd.Title = $"Select .txt or .md prompt file for {titleText}";
                             ofd.Filter = "Prompt files (*.txt;*.md)|*.txt;*.md|Text files (*.txt)|*.txt|Markdown files (*.md)|*.md";
                             ofd.CheckFileExists = true;
+                            ofd.DereferenceLinks = false;
                             ofd.Multiselect = false;
                             ofd.RestoreDirectory = true;
                             if (ofd.ShowDialog(form) == DialogResult.OK && !string.IsNullOrWhiteSpace(ofd.FileName))

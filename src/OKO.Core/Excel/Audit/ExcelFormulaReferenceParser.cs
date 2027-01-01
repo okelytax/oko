@@ -69,6 +69,7 @@ namespace OKO.Core.Excel.Audit
         public const int MaxExcelCols = 16384;
         private const int MaxParsedFormulaChars = 32768;
         private const int MaxNestingDepth = 128;
+        private const int MaxM365NormalizeDepth = 64;
 
         private static readonly string[] SortedErrorLiterals =
         {
@@ -403,7 +404,12 @@ namespace OKO.Core.Excel.Audit
         /// </summary>
         public static string NormalizeM365OperatorsOutsideStrings(string formula)
         {
-            if (string.IsNullOrEmpty(formula) ||
+            return NormalizeM365OperatorsOutsideStringsCore(formula, 0);
+        }
+
+        private static string NormalizeM365OperatorsOutsideStringsCore(string formula, int depth)
+        {
+            if (string.IsNullOrEmpty(formula) || depth >= MaxM365NormalizeDepth ||
                 (formula.IndexOf("ANCHORARRAY", StringComparison.OrdinalIgnoreCase) < 0 &&
                  formula.IndexOf("SINGLE", StringComparison.OrdinalIgnoreCase) < 0))
             {
@@ -435,7 +441,7 @@ namespace OKO.Core.Excel.Audit
                             int closeIdx = FindMatchingCloseParen(formula, argStart - 1);
                             if (closeIdx > argStart)
                             {
-                                string inner = NormalizeM365OperatorsOutsideStrings(formula.Substring(argStart, closeIdx - argStart).Trim());
+                                string inner = NormalizeM365OperatorsOutsideStringsCore(formula.Substring(argStart, closeIdx - argStart).Trim(), depth + 1);
                                 sb.Append(inner).Append('#');
                                 i = closeIdx + 1;
                                 continue;
@@ -447,7 +453,7 @@ namespace OKO.Core.Excel.Audit
                             int closeIdx = FindMatchingCloseParen(formula, argStart - 1);
                             if (closeIdx > argStart)
                             {
-                                string inner = NormalizeM365OperatorsOutsideStrings(formula.Substring(argStart, closeIdx - argStart).Trim());
+                                string inner = NormalizeM365OperatorsOutsideStringsCore(formula.Substring(argStart, closeIdx - argStart).Trim(), depth + 1);
                                 sb.Append('@').Append(inner);
                                 i = closeIdx + 1;
                                 continue;

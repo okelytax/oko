@@ -298,8 +298,9 @@ namespace OKO.PowerPoint
                 : preset.HeaderRow?.FontName;
             float defaultPresetSize = preset.BodyOddRow?.FontSizePt ?? preset.HeaderRow?.FontSizePt ?? 0f;
 
-            // Pass 1: Apply base table borders, padding, and cell styling (deduplicating merged cells so each physical cell runs once)
-            var seenCells = new List<object>();
+            // Pass 1: Apply base table borders, padding, and cell styling (O(1) merged-cell dedup + cached base margins per column)
+            var seenCells = new OKO.ComInterop.ComHelper.ComIdentitySet();
+            var colBaseMargins = new Dictionary<int, float>();
             var deferredZoneBorders = new List<Tuple<object, TableZoneSpec>>();
             for (int r = 1; r <= rows; r++)
             {
@@ -319,14 +320,7 @@ namespace OKO.PowerPoint
                     try { cell = tbl.Cell(r, c); }
                     catch { continue; }
 
-                    // Deduplicate PowerPoint merged cells (tbl.Cell(r, c) returns the same cell for every slot in the merge span)
-                    bool duplicate = false;
-                    for (int s = 0; s < seenCells.Count; s++)
-                    {
-                        if (OKO.ComInterop.ComHelper.SameComIdentity(seenCells[s], (object)cell)) { duplicate = true; break; }
-                    }
-                    if (duplicate) continue;
-                    seenCells.Add((object)cell);
+                    if (!seenCells.Add((object)cell)) continue;
 
                     bool applyFirstCol = !isHeader && !isTotal && cols >= 2 && c == 1 &&
                         opts.ApplyFirstColumn && preset.HasDistinctFirstColumn && preset.FirstColumn != null;
@@ -370,16 +364,21 @@ namespace OKO.PowerPoint
                         {
                             dynamic tf2 = cell.Shape.TextFrame2;
                             dynamic tr = tf2.TextRange;
-                            int pCount = Convert.ToInt32(tr.Paragraphs.Count);
-                            for (int p = 1; p <= pCount; p++)
-                            {
-                                tr.Paragraphs[p].ParagraphFormat.Alignment = 3; // msoAlignRight
-                            }
+                            SetRangeAlignmentFast(tr, 3); // msoAlignRight
                             if (bracketSpacingCols.Contains(c))
                             {
                                 string cText = string.Empty;
                                 try { cText = Convert.ToString(tr.Text) ?? string.Empty; } catch { }
-                                float baseRight = padRightPt ?? ReadPptBaseRightMargin(tbl, rows, c);
+                                float baseRight;
+                                if (padRightPt.HasValue)
+                                {
+                                    baseRight = padRightPt.Value;
+                                }
+                                else if (!colBaseMargins.TryGetValue(c, out baseRight))
+                                {
+                                    baseRight = ReadPptBaseRightMargin(tbl, rows, c);
+                                    colBaseMargins[c] = baseRight;
+                                }
                                 if (NumericColumnAnalyzer.IsBracketedNegative(cText))
                                 {
                                     tf2.MarginRight = baseRight;
@@ -421,38 +420,45 @@ namespace OKO.PowerPoint
             int cols = Convert.ToInt32(tbl.Columns.Count);
             if (rows == 0 || cols == 0) return;
 
+            // Pre-scan cells once with O(1) merged-cell dedup so multi-column banner merges don't poison right-aligned columns!
             var bracketCols = new HashSet<int>();
             var colBaseMargins = new Dictionary<int, float>();
-            for (int c = 1; c <= cols; c++)
-            {
-                bool isLeft = (c == 1) || (lastColumnLeft && cols > 1 && c == cols);
-                if (isLeft) continue;
-                var vals = new List<string>();
-                for (int r = 1; r <= rows; r++)
-                {
-                    try { vals.Add(Convert.ToString(tbl.Cell(r, c).Shape.TextFrame2.TextRange.Text) ?? string.Empty); } catch { }
-                }
-                if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(vals))
-                {
-                    bracketCols.Add(c);
-                    colBaseMargins[c] = ReadPptBaseRightMargin(tbl, rows, c);
-                }
-            }
-
-            var seen = new List<object>();
+            var seenForScan = new OKO.ComInterop.ComHelper.ComIdentitySet();
+            var colValues = new Dictionary<int, List<string>>();
             for (int r = 1; r <= rows; r++)
             {
                 for (int c = 1; c <= cols; c++)
                 {
                     dynamic cell;
                     try { cell = tbl.Cell(r, c); } catch { continue; }
-                    bool dup = false;
-                    for (int s = 0; s < seen.Count; s++)
+                    if (!seenForScan.Add((object)cell)) continue;
+                    bool isLeft = (c == 1) || (lastColumnLeft && cols > 1 && c == cols);
+                    if (isLeft) continue;
+                    if (!colValues.TryGetValue(c, out var list))
                     {
-                        if (OKO.ComInterop.ComHelper.SameComIdentity(seen[s], (object)cell)) { dup = true; break; }
+                        list = new List<string>();
+                        colValues[c] = list;
                     }
-                    if (dup) continue;
-                    seen.Add((object)cell);
+                    try { list.Add(Convert.ToString(cell.Shape.TextFrame2.TextRange.Text) ?? string.Empty); } catch { }
+                }
+            }
+            foreach (var kv in colValues)
+            {
+                if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(kv.Value))
+                {
+                    bracketCols.Add(kv.Key);
+                    colBaseMargins[kv.Key] = ReadPptBaseRightMargin(tbl, rows, kv.Key);
+                }
+            }
+
+            var seen = new OKO.ComInterop.ComHelper.ComIdentitySet();
+            for (int r = 1; r <= rows; r++)
+            {
+                for (int c = 1; c <= cols; c++)
+                {
+                    dynamic cell;
+                    try { cell = tbl.Cell(r, c); } catch { continue; }
+                    if (!seen.Add((object)cell)) continue;
 
                     bool isLeft = (c == 1) || (lastColumnLeft && cols > 1 && c == cols);
                     int msoAlign = isLeft ? 1 : 3; // msoAlignLeft / msoAlignRight
@@ -461,11 +467,7 @@ namespace OKO.PowerPoint
                         dynamic tf2 = cell.Shape.TextFrame2;
                         tf2.VerticalAnchor = 1; // msoAnchorTop
                         dynamic tr = tf2.TextRange;
-                        int pCount = Convert.ToInt32(tr.Paragraphs.Count);
-                        for (int p = 1; p <= pCount; p++)
-                        {
-                            tr.Paragraphs[p].ParagraphFormat.Alignment = msoAlign;
-                        }
+                        SetRangeAlignmentFast(tr, msoAlign);
                         if (!isLeft && bracketCols.Contains(c))
                         {
                             string cText = string.Empty;
@@ -484,6 +486,21 @@ namespace OKO.PowerPoint
                     }
                     catch { }
                 }
+            }
+        }
+
+        private static void SetRangeAlignmentFast(dynamic tr, int msoAlign)
+        {
+            try
+            {
+                tr.ParagraphFormat.Alignment = msoAlign;
+                return;
+            }
+            catch { }
+            int pCount = Convert.ToInt32(tr.Paragraphs.Count);
+            for (int p = 1; p <= pCount; p++)
+            {
+                tr.Paragraphs[p].ParagraphFormat.Alignment = msoAlign;
             }
         }
 
@@ -628,11 +645,7 @@ namespace OKO.PowerPoint
                              : zone.HorizontalAlign.Value == HorizontalAlign.Center ? 2 : 3;
                     try
                     {
-                        int pCount = Convert.ToInt32(tr.Paragraphs.Count);
-                        for (int i = 1; i <= pCount; i++)
-                        {
-                            tr.Paragraphs[i].ParagraphFormat.Alignment = pptH;
-                        }
+                        SetRangeAlignmentFast(tr, pptH);
                     }
                     catch { }
                 }
@@ -785,7 +798,7 @@ namespace OKO.PowerPoint
             catch { return false; }
 
             var coords = new List<string>();
-            var seen = new List<object>();
+            var seen = new OKO.ComInterop.ComHelper.ComIdentitySet();
 
             for (int r = 1; r <= rows; r++)
             {
@@ -798,13 +811,7 @@ namespace OKO.PowerPoint
                         try { isSel = Convert.ToBoolean(cell.Selected); } catch { }
                         if (!isSel) continue;
 
-                        bool dup = false;
-                        for (int s = 0; s < seen.Count; s++)
-                        {
-                            if (OKO.ComInterop.ComHelper.SameComIdentity(seen[s], (object)cell)) { dup = true; break; }
-                        }
-                        if (dup) continue;
-                        seen.Add((object)cell);
+                        if (!seen.Add((object)cell)) continue;
                         cells.Add(cell);
                         coords.Add($"R{r}C{c}");
                     }

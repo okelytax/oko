@@ -5,11 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
 using OKO.Core.Excel.Audit;
+using OKO.Shared;
 
 namespace OKO.Excel.Audit
 {
@@ -303,10 +305,12 @@ namespace OKO.Excel.Audit
                 opts.Scope = AuditScanScope.WholeWorkbook;
             }
 
-            WorkbookAuditReport risk = WorkbookRiskAnalyzer.Analyze(snap, opts);
-            var maps = FormulaMapBuilder.BuildAll(snap, opts, risk.InconsistentCellKeys);
-            WorkbookDependencyGraph graph = DependencyGraphBuilder.Build(snap, risk);
-            WorkbookHygieneReport hygiene = WorkbookHygieneAnalyzer.Analyze(snap);
+            // Share one request-scoped formula parse cache across all 4 analyzers (eliminates 4x redundant lexing!)
+            var parseCache = new Dictionary<string, ParsedFormulaInfo>(StringComparer.Ordinal);
+            WorkbookAuditReport risk = WorkbookRiskAnalyzer.Analyze(snap, opts, parseCache);
+            var maps = FormulaMapBuilder.BuildAll(snap, opts, risk.InconsistentCellKeys, risk.InconsistentCellKeysBySheet, parseCache);
+            WorkbookDependencyGraph graph = DependencyGraphBuilder.Build(snap, risk, parseCache);
+            WorkbookHygieneReport hygiene = WorkbookHygieneAnalyzer.Analyze(snap, parseCache);
 
             _lastBundle = new OkoXlAnalysisBundle
             {
@@ -319,6 +323,16 @@ namespace OKO.Excel.Audit
             };
             _isBundleDirty = false;
             return _lastBundle;
+        }
+
+        private PrecedentDependentTracer.ReverseDependencyIndex GetOrBuildReverseIndex(OkoXlAnalysisBundle bundle)
+        {
+            if (bundle?.Snapshot == null) return null;
+            if (bundle.ReverseDependencyIndex == null)
+            {
+                bundle.ReverseDependencyIndex = PrecedentDependentTracer.BuildReverseDependencyIndex(bundle.Snapshot);
+            }
+            return bundle.ReverseDependencyIndex;
         }
 
         public TraceTreeNode TraceActiveCell(TraceDirection direction, int maxDepth = 5)
@@ -344,13 +358,14 @@ namespace OKO.Excel.Audit
                 ComHelper.SafeRelease((object)rng);
             }
 
-            // Always recapture if dirty (formula edited) OR active workbook changed!
-            if (_isBundleDirty || !MatchesActiveWorkbook(_lastBundle))
+            // Always recapture if dirty (formula edited) OR active workbook changed OR previous scan was ActiveSheet-only!
+            if (_isBundleDirty || !MatchesActiveWorkbook(_lastBundle) || _lastBundle?.Options?.Scope == AuditScanScope.ActiveSheet)
             {
                 RunAnalysis(AuditScanScope.WholeWorkbook);
             }
 
-            return PrecedentDependentTracer.Trace(_lastBundle.Snapshot, sheetName, row, col, direction, maxDepth);
+            var reverseIdx = direction == TraceDirection.Dependents ? GetOrBuildReverseIndex(_lastBundle) : null;
+            return PrecedentDependentTracer.Trace(_lastBundle.Snapshot, sheetName, row, col, direction, maxDepth, reverseIdx);
         }
 
         public static bool IsActiveWorkbookCompareInput(string input)
@@ -475,7 +490,8 @@ namespace OKO.Excel.Audit
                 try
                 {
                     EnsureBundleMatchesActiveWorkbook();
-                    TraceTreeNode root = PrecedentDependentTracer.Trace(_lastBundle.Snapshot, sheetName, row, col, direction, maxDepth);
+                    var reverseIdx = direction == TraceDirection.Dependents ? GetOrBuildReverseIndex(_lastBundle) : null;
+                    TraceTreeNode root = PrecedentDependentTracer.Trace(_lastBundle.Snapshot, sheetName, row, col, direction, maxDepth, reverseIdx);
                     if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null) return;
 
                     OkoXlSidePaneHost sidePane = GetOrCreateAndShowSidePane(OkoXlSideTabKind.Tracer);
@@ -492,22 +508,79 @@ namespace OKO.Excel.Audit
             });
         }
 
-        public void CompareOpenXmlFilesIntoWorkbench(string baselinePath, string revisedPath)
+        public async void CompareOpenXmlFilesIntoWorkbench(string baselinePath, string revisedPath)
         {
-            UseWaitCursorOnActiveUi(() =>
+            if (UiPrompts.IsHeadlessAutomation || UiPrompts.IsIsolatedTestSession || UiPrompts.AutomationHook != null)
             {
-                try
+                UseWaitCursorOnActiveUi(() =>
                 {
-                    WorkbookDiffReport diff = CompareOpenXmlFiles(baselinePath, revisedPath);
-                    EnsureVisualWindow();
+                    try
+                    {
+                        WorkbookDiffReport diff = CompareOpenXmlFiles(baselinePath, revisedPath);
+                        EnsureVisualWindow();
+                        _workbench.SyncDefaultCompareActiveWorkbook(FormatActiveWorkbookCompareDisplay());
+                        _workbench.LoadCompareReport(diff);
+                    }
+                    catch (Exception ex)
+                    {
+                        UiPrompts.ShowError("OKO XL - Compare", "Could not compare workbooks: " + FormatComAwareError(ex));
+                    }
+                });
+                return;
+            }
+
+            EnsureVisualWindow();
+            bool hadWb = _workbench != null && !_workbench.IsDisposed && _workbench.Visible;
+            if (hadWb) _workbench.UseWaitCursor = true;
+            try
+            {
+                string baseInput = StripMatchingQuotes(baselinePath);
+                string revInput = StripMatchingQuotes(revisedPath);
+                bool baseActive = IsActiveWorkbookCompareInput(baseInput);
+                bool revActive = IsActiveWorkbookCompareInput(revInput);
+
+                if (baseActive && revActive)
+                {
+                    throw new InvalidOperationException("Select a saved .xlsx or .xlsm file on one side to compare against the active Excel workbook.");
+                }
+                if (string.IsNullOrEmpty(baseInput) || string.IsNullOrEmpty(revInput))
+                {
+                    throw new InvalidOperationException("Select both a Baseline workbook and a Revised workbook first.");
+                }
+
+                WorkbookAuditOptions opts = _ctrl.BuildAuditOptions(AuditScanScope.WholeWorkbook, string.Empty);
+
+                // Capture any live Excel COM snapshot on Excel's STA UI thread, then offload Open XML ZIP reading + diffing!
+                WorkbookSnapshot liveBase = baseActive
+                    ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts, compareOnly: true)
+                    : null;
+                WorkbookSnapshot liveRev = revActive
+                    ? ExcelWorkbookSnapshotter.CaptureActiveWorkbook(_ctrl.App, opts, compareOnly: true)
+                    : null;
+
+                WorkbookDiffReport diff = await Task.Run(() =>
+                {
+                    WorkbookSnapshot bSnap = liveBase ?? OpenXmlWorkbookReader.ReadFromFile(baseInput, opts.MaxCellsPerSheet, compareOnly: true);
+                    WorkbookSnapshot rSnap = liveRev ?? OpenXmlWorkbookReader.ReadFromFile(revInput, opts.MaxCellsPerSheet, compareOnly: true);
+                    return WorkbookDiffEngine.Compare(bSnap, rSnap, opts.CompareNumericTolerance);
+                });
+
+                _lastDiff = diff;
+                if (_workbench != null && !_workbench.IsDisposed)
+                {
                     _workbench.SyncDefaultCompareActiveWorkbook(FormatActiveWorkbookCompareDisplay());
                     _workbench.LoadCompareReport(diff);
                 }
-                catch (Exception ex)
-                {
-                    UiPrompts.ShowError("OKO XL - Compare", "Could not compare workbooks: " + FormatComAwareError(ex));
-                }
-            });
+            }
+            catch (Exception ex)
+            {
+                OkoDiagnostics.LogException("Excel.Audit.Compare", ex);
+                UiPrompts.ShowError("OKO XL - Compare", "Could not compare workbooks: " + FormatComAwareError(ex));
+            }
+            finally
+            {
+                if (hadWb && _workbench != null && !_workbench.IsDisposed) _workbench.UseWaitCursor = false;
+            }
         }
 
         public void ShowSidePane(OkoXlSideTabKind tab)
@@ -610,26 +683,18 @@ namespace OKO.Excel.Audit
                 }
                 else
                 {
-                    string cleanOut = StripMatchingQuotes(outPath).Replace('/', '\\');
-                    if (cleanOut.StartsWith(@"\\", StringComparison.Ordinal) ||
-                        cleanOut.StartsWith(@"\??\", StringComparison.Ordinal))
+                    if (!LocalPathGuard.TryValidateLocalPath(outPath, out string fullOut, out string pathErr))
                     {
-                        throw new ArgumentException("Network UNC and device paths are not allowed for HTML graph export.");
+                        throw new ArgumentException(pathErr);
                     }
-                    string fullOut = Path.GetFullPath(cleanOut);
-                    if (fullOut.StartsWith(@"\\", StringComparison.Ordinal) ||
-                        (!fullOut.EndsWith(".html", StringComparison.OrdinalIgnoreCase) &&
-                         !fullOut.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)))
+                    if (!fullOut.EndsWith(".html", StringComparison.OrdinalIgnoreCase) &&
+                        !fullOut.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
                     {
                         throw new ArgumentException("HTML graph export target must be a local .html or .htm file.");
                     }
-                    if (File.Exists(fullOut) && (File.GetAttributes(fullOut) & FileAttributes.ReparsePoint) != 0)
-                    {
-                        throw new IOException("Export target is a symbolic link or reparse point; refusing to overwrite.");
-                    }
                     string parent = Path.GetDirectoryName(fullOut);
                     if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                    File.WriteAllText(fullOut, html, new UTF8Encoding(false));
+                    LocalPathGuard.WriteAllTextAtomic(fullOut, html);
                     outPath = fullOut;
                 }
 

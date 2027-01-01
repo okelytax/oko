@@ -21,6 +21,9 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Shared\LocalPathGuard.cs" />
+    <Compile Include="Shared\TimeZoneLabelCatalog.cs" />
+    <Compile Include="OkoDiagnostics.cs" />
     <Compile Include="BuildMetadata.cs" />
     <Compile Include="TimeService.cs" />
     <Compile Include="ColorPalette.cs" />

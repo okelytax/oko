@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
-using OKO.Core.Excel.Audit;
+using OKO.Shared;
 
 namespace OKO.Core
 {
@@ -96,11 +96,11 @@ namespace OKO.Core
             {
                 try
                 {
-                    if (!File.Exists(_settingsFilePath))
+                    if (!LocalPathGuard.TryValidateLocalPath(_settingsFilePath, out string fullPath, out _, requireExistingFile: true))
                     {
                         return new OkoSettings();
                     }
-                    string json = File.ReadAllText(_settingsFilePath, Encoding.UTF8);
+                    string json = LocalPathGuard.ReadAllTextBounded(fullPath, LocalPathGuard.MaxSmallConfigBytes);
                     var serializer = new JavaScriptSerializer();
                     return serializer.Deserialize<OkoSettings>(json) ?? new OkoSettings();
                 }
@@ -122,7 +122,11 @@ namespace OKO.Core
             {
                 throw new ArgumentNullException(nameof(settings));
             }
-            string dir = Path.GetDirectoryName(_settingsFilePath);
+            if (!LocalPathGuard.TryValidateLocalPath(_settingsFilePath, out string fullPath, out string pathError))
+            {
+                throw new InvalidOperationException(pathError);
+            }
+            string dir = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             {
                 Directory.CreateDirectory(dir);
@@ -138,23 +142,7 @@ namespace OKO.Core
                     try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
                     catch (AbandonedMutexException) { acquired = true; }
 
-                    string temp = _settingsFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    try
-                    {
-                        File.WriteAllText(temp, json, new UTF8Encoding(false));
-                        if (File.Exists(_settingsFilePath))
-                        {
-                            File.Replace(temp, _settingsFilePath, null, ignoreMetadataErrors: true);
-                        }
-                        else
-                        {
-                            File.Move(temp, _settingsFilePath);
-                        }
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(temp)) File.Delete(temp); } catch { }
-                    }
+                    LocalPathGuard.WriteAllTextAtomic(fullPath, json);
                 }
                 finally
                 {
@@ -230,14 +218,9 @@ namespace OKO.Core
         /// </summary>
         public ProfileImportResult ImportProfileFile(string sourcePath)
         {
-            string fullPath;
-            try
+            if (!LocalPathGuard.TryValidateLocalPath(sourcePath, out string fullPath, out string pathError, requireExistingFile: true))
             {
-                fullPath = OpenXmlWorkbookReader.ValidateLocalWorkbookPath(sourcePath, requireWorkbookExtension: false);
-            }
-            catch (Exception ex)
-            {
-                return new ProfileImportResult { Success = false, Message = ex.Message };
+                return new ProfileImportResult { Success = false, Message = pathError };
             }
 
             if (!ProfileConfig.IsSafeLocalProfilePath(fullPath))
@@ -248,27 +231,18 @@ namespace OKO.Core
                     Message = "Only local .json or .ini profile files are supported."
                 };
             }
-            if (Directory.Exists(fullPath) || !File.Exists(fullPath))
-            {
-                return new ProfileImportResult { Success = false, Message = "Selected profile file was not found." };
-            }
+
+            byte[] contentBytes;
             try
             {
-                if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
-                {
-                    return new ProfileImportResult
-                    {
-                        Success = false,
-                        Message = "Symbolic links and reparse-point profile files are blocked for security. Copy the file locally first."
-                    };
-                }
+                contentBytes = LocalPathGuard.ReadAllBytesBounded(fullPath, LocalPathGuard.MaxProfileBytes);
             }
             catch (Exception ex)
             {
-                return new ProfileImportResult { Success = false, Message = "Could not inspect profile file: " + ex.Message };
+                return new ProfileImportResult { Success = false, Message = "Could not read profile file: " + ex.Message };
             }
 
-            ProfileConfig validated = ProfileConfig.LoadFromFile(fullPath);
+            ProfileConfig validated = ProfileConfig.LoadFromBytes(contentBytes, fullPath);
             if (!validated.HasBrandProfile)
             {
                 string detail = validated.ValidationErrors != null && validated.ValidationErrors.Count > 0
@@ -290,8 +264,12 @@ namespace OKO.Core
 
             try
             {
+                if (!LocalPathGuard.TryValidateLocalPath(destPath, out string safeDestPath, out string destErr))
+                {
+                    return new ProfileImportResult { Success = false, Message = destErr };
+                }
+
                 Directory.CreateDirectory(dir);
-                byte[] contentBytes = File.ReadAllBytes(fullPath);
 
                 using (var mutex = new Mutex(false, _mutexName))
                 {
@@ -301,19 +279,9 @@ namespace OKO.Core
                         try { acquired = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
                         catch (AbandonedMutexException) { acquired = true; }
 
-                        if (!string.Equals(Path.GetFullPath(fullPath), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+                        if (!string.Equals(Path.GetFullPath(fullPath), Path.GetFullPath(safeDestPath), StringComparison.OrdinalIgnoreCase))
                         {
-                            string temp = destPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                            try
-                            {
-                                File.WriteAllBytes(temp, contentBytes);
-                                if (File.Exists(destPath)) File.Replace(temp, destPath, null, ignoreMetadataErrors: true);
-                                else File.Move(temp, destPath);
-                            }
-                            finally
-                            {
-                                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
-                            }
+                            LocalPathGuard.WriteAllBytesAtomic(safeDestPath, contentBytes);
                         }
 
                         if (File.Exists(altPath))
@@ -340,7 +308,7 @@ namespace OKO.Core
                 {
                     Success = true,
                     Profile = active,
-                    SavedPath = destPath,
+                    SavedPath = safeDestPath,
                     Message = $"Imported brand profile '{active.Label}'."
                 };
             }
@@ -438,17 +406,7 @@ namespace OKO.Core
 
         private static string SanitizeTimeZoneLabel(string raw)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-            var sb = new StringBuilder(raw.Length);
-            foreach (char c in raw.Trim())
-            {
-                if (c >= 0x20 && c != '\r' && c != '\n' && c != '\t')
-                {
-                    sb.Append(c);
-                    if (sb.Length >= 24) break;
-                }
-            }
-            return sb.ToString().Trim();
+            return LocalPathGuard.NormalizeTimeZoneLabel(raw);
         }
     }
 }

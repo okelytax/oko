@@ -143,20 +143,29 @@ namespace OKO.Outlook
                 TryGetDocumentSelection(armedCtx.WordDocument, out sel);
             }
 
-            // Strict cross-window isolation: if selection moved into a DIFFERENT Outlook WordEditor document,
-            // disarm cleanly without touching the other message window!
+            // Strict cross-window isolation: fail closed on live COM if selection moved into a DIFFERENT
+            // Outlook WordEditor document or document identity cannot be verified!
             if (sel != null)
             {
+                bool isRealComDoc = System.Runtime.InteropServices.Marshal.IsComObject((object)armedCtx.WordDocument);
                 try
                 {
                     object selDoc = (object)sel.Document;
-                    if (selDoc != null && !ComHelper.SameComIdentity(selDoc, (object)armedCtx.WordDocument))
+                    if ((selDoc == null && isRealComDoc) ||
+                        (selDoc != null && !ComHelper.SameComIdentity(selDoc, (object)armedCtx.WordDocument)))
                     {
                         DisarmCellColorPainter();
                         return;
                     }
                 }
-                catch { }
+                catch
+                {
+                    if (isRealComDoc)
+                    {
+                        DisarmCellColorPainter();
+                        return;
+                    }
+                }
             }
 
             bool inTable = WordTableFormatBridge.TryGetActiveTableCellKey(sel, out string targetKey);
@@ -692,6 +701,8 @@ namespace OKO.Outlook
             });
         }
 
+        private const int MaxLeadingWhitespaceDeletes = 500;
+
         private void RunCleanTable(EditableDraftContext ctx, dynamic doc, dynamic sel)
         {
             if (!TryResolveTargetCells(sel, out List<dynamic> cells))
@@ -707,13 +718,11 @@ namespace OKO.Outlook
                 foreach (dynamic cell in cells)
                 {
                     dynamic cellRange = cell.Range;
-                    int pCount = Convert.ToInt32(cellRange.Paragraphs.Count);
-                    for (int i = 1; i <= pCount; i++)
+                    foreach (dynamic para in cellRange.Paragraphs)
                     {
-                        dynamic para = cellRange.Paragraphs[i];
                         dynamic pRange = para.Range;
                         string raw = Convert.ToString(pRange.Text) ?? string.Empty;
-                        int trimCount = TableCleanupLogic.CountLeadingPastedWhitespace(raw);
+                        int trimCount = Math.Min(MaxLeadingWhitespaceDeletes, TableCleanupLogic.CountLeadingPastedWhitespace(raw));
                         if (trimCount > 0)
                         {
                             int sPos = Convert.ToInt32(pRange.Start);
@@ -729,7 +738,10 @@ namespace OKO.Outlook
                             catch { }
                             if (!startsWithField)
                             {
-                                doc.Range(sPos, sPos + trimCount).Delete();
+                                // Duplicate pRange to stay in the cell's exact Word story (never delete from main-body doc.Range!)
+                                dynamic trimRange = pRange.Duplicate;
+                                trimRange.SetRange(sPos, sPos + trimCount);
+                                trimRange.Delete();
                             }
                         }
 
@@ -935,32 +947,46 @@ namespace OKO.Outlook
         {
             sel = null;
             if (doc == null) return false;
+            bool isRealComDoc = System.Runtime.InteropServices.Marshal.IsComObject((object)doc);
             try
             {
                 dynamic win = doc.ActiveWindow;
                 if (win != null)
                 {
-                    sel = win.Selection;
-                    if (sel != null) return true;
+                    dynamic winSel = win.Selection;
+                    if (winSel != null && VerifySelectionBelongsToDocument(winSel, doc, isRealComDoc))
+                    {
+                        sel = winSel;
+                        return true;
+                    }
                 }
             }
             catch { }
             try
             {
                 dynamic appSel = doc.Application.Selection;
-                if (appSel != null)
+                if (appSel != null && VerifySelectionBelongsToDocument(appSel, doc, isRealComDoc))
                 {
-                    dynamic selDoc = null;
-                    try { selDoc = appSel.Document; } catch { }
-                    if (selDoc == null || ComHelper.SameComIdentity((object)selDoc, (object)doc))
-                    {
-                        sel = appSel;
-                        return true;
-                    }
+                    sel = appSel;
+                    return true;
                 }
             }
             catch { }
             return false;
+        }
+
+        private static bool VerifySelectionBelongsToDocument(dynamic sel, dynamic doc, bool failClosedOnUnreadable)
+        {
+            try
+            {
+                object selDoc = (object)sel.Document;
+                if (selDoc == null) return !failClosedOnUnreadable;
+                return ComHelper.SameComIdentity(selDoc, (object)doc);
+            }
+            catch
+            {
+                return !failClosedOnUnreadable;
+            }
         }
 
         private static string FormatCm(object val)
@@ -1104,18 +1130,33 @@ namespace OKO.Outlook
         private static void RunWithUndo(object docObj, string name, Action action)
         {
             dynamic doc = docObj;
+            dynamic wordApp = null;
             dynamic undo = null;
             bool started = false;
+            bool origUpdating = true;
+            bool hasUpdating = false;
             try
             {
-                undo = doc.Application.UndoRecord;
-                if (undo != null) { undo.StartCustomRecord(name); started = true; }
+                wordApp = doc.Application;
+                if (wordApp != null)
+                {
+                    try
+                    {
+                        origUpdating = Convert.ToBoolean(wordApp.ScreenUpdating);
+                        wordApp.ScreenUpdating = false;
+                        hasUpdating = true;
+                    }
+                    catch { }
+                    undo = wordApp.UndoRecord;
+                    if (undo != null) { undo.StartCustomRecord(name); started = true; }
+                }
             }
             catch { }
             try { action(); }
             finally
             {
                 if (started && undo != null) { try { undo.EndCustomRecord(); } catch { } }
+                if (hasUpdating && wordApp != null) { try { wordApp.ScreenUpdating = origUpdating; } catch { } }
             }
         }
     }

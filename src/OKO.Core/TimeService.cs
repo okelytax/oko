@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
+using OKO.Shared;
 
 namespace OKO.Core
 {
@@ -11,41 +11,6 @@ namespace OKO.Core
     public static class TimeService
     {
         public const string SystemTimeZoneToken = "SYSTEM";
-
-        private static readonly Dictionary<string, string> KnownTimeZoneShortLabels =
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                { "W. Australia Standard Time", "Perth" },
-                { "AUS Eastern Standard Time", "Sydney" },
-                { "E. Australia Standard Time", "Brisbane" },
-                { "Cen. Australia Standard Time", "Adelaide" },
-                { "AUS Central Standard Time", "Darwin" },
-                { "Tasmania Standard Time", "Hobart" },
-                { "New Zealand Standard Time", "Auckland" },
-                { "Singapore Standard Time", "Singapore" },
-                { "Tokyo Standard Time", "Tokyo" },
-                { "China Standard Time", "Beijing" },
-                { "Korea Standard Time", "Seoul" },
-                { "India Standard Time", "India" },
-                { "Arabian Standard Time", "Dubai" },
-                { "GMT Standard Time", "London" },
-                { "UTC", "UTC" },
-                { "Greenwich Standard Time", "GMT" },
-                { "Romance Standard Time", "Paris" },
-                { "W. Europe Standard Time", "Berlin" },
-                { "Central Europe Standard Time", "Prague" },
-                { "Central European Standard Time", "Warsaw" },
-                { "South Africa Standard Time", "Johannesburg" },
-                { "Eastern Standard Time", "New York" },
-                { "Central Standard Time", "Chicago" },
-                { "Mountain Standard Time", "Denver" },
-                { "Pacific Standard Time", "Los Angeles" },
-                { "US Mountain Standard Time", "Phoenix" },
-                { "Alaskan Standard Time", "Anchorage" },
-                { "Hawaiian Standard Time", "Honolulu" },
-                { "Atlantic Standard Time", "Halifax" },
-                { "E. South America Standard Time", "Sao Paulo" }
-            };
 
         public static DateTimeOffset NowUtc => DateTimeOffset.UtcNow;
 
@@ -81,38 +46,21 @@ namespace OKO.Core
         {
             if (!string.IsNullOrWhiteSpace(customLabel))
             {
-                return customLabel.Trim();
+                return LocalPathGuard.NormalizeTimeZoneLabel(customLabel);
             }
 
             TimeZoneInfo tz = timeZone ?? TimeZoneInfo.Local;
-            if (!string.IsNullOrWhiteSpace(tz.Id) && KnownTimeZoneShortLabels.TryGetValue(tz.Id, out string mapped))
+            if (!referenceInstant.HasValue)
             {
-                return mapped;
+                return TimeZoneLabelCatalog.ResolveAutoLabel(tz);
             }
 
-            string display = tz.DisplayName ?? string.Empty;
-            int closeParen = display.IndexOf(')');
-            string remainder = closeParen >= 0 && closeParen + 1 < display.Length
-                ? display.Substring(closeParen + 1).Trim()
-                : display.Trim();
-
-            if (!string.IsNullOrWhiteSpace(remainder))
+            string auto = TimeZoneLabelCatalog.ResolveAutoLabel(tz);
+            if (!auto.StartsWith("UTC", StringComparison.OrdinalIgnoreCase) || string.Equals(auto, "UTC", StringComparison.OrdinalIgnoreCase))
             {
-                if (remainder.StartsWith("Coordinated Universal Time", StringComparison.OrdinalIgnoreCase))
-                {
-                    return "UTC";
-                }
-                int sep = remainder.IndexOfAny(new[] { ',', ';', '/' });
-                string firstToken = (sep > 0 ? remainder.Substring(0, sep) : remainder).Trim();
-                if (!string.IsNullOrWhiteSpace(firstToken) &&
-                    firstToken.Length <= 24 &&
-                    !firstToken.StartsWith("UTC", StringComparison.OrdinalIgnoreCase))
-                {
-                    return firstToken;
-                }
+                return auto;
             }
-
-            TimeSpan offset = tz.GetUtcOffset(referenceInstant ?? NowUtc);
+            TimeSpan offset = tz.GetUtcOffset(referenceInstant.Value);
             return offset == TimeSpan.Zero ? "UTC" : "UTC" + FormatOffsetColon(offset);
         }
 

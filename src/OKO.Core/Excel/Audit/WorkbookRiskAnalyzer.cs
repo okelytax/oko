@@ -74,32 +74,33 @@ namespace OKO.Core.Excel.Audit
             return BuiltInExcelNames.Contains(name);
         }
 
+        internal static ParsedFormulaInfo GetOrParseFormula(string formula, Dictionary<string, ParsedFormulaInfo> parseCache)
+        {
+            if (parseCache == null || string.IsNullOrEmpty(formula))
+            {
+                return ExcelFormulaReferenceParser.Parse(formula);
+            }
+            if (!parseCache.TryGetValue(formula, out ParsedFormulaInfo parsed))
+            {
+                parsed = ExcelFormulaReferenceParser.Parse(formula);
+                parseCache[formula] = parsed;
+            }
+            return parsed;
+        }
+
         /// <summary>
         /// Scope-aware Excel Defined Name resolution: prefers a sheet-scoped name matching
         /// <paramref name="currentSheet"/> before falling back to a workbook-scoped name.
         /// </summary>
         internal static DefinedNameSnapshot ResolveDefinedName(WorkbookSnapshot snapshot, string currentSheet, string name)
         {
-            if (snapshot == null || string.IsNullOrWhiteSpace(name)) return null;
-            DefinedNameSnapshot workbookFallback = null;
-            for (int i = 0; i < snapshot.DefinedNames.Count; i++)
-            {
-                var dn = snapshot.DefinedNames[i];
-                if (dn == null || !string.Equals(dn.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!string.IsNullOrEmpty(currentSheet) &&
-                    string.Equals(dn.ScopeSheet, currentSheet, StringComparison.OrdinalIgnoreCase))
-                {
-                    return dn;
-                }
-                if (string.IsNullOrEmpty(dn.ScopeSheet) && workbookFallback == null)
-                {
-                    workbookFallback = dn;
-                }
-            }
-            return workbookFallback;
+            return snapshot?.ResolveDefinedNameFast(currentSheet, name);
         }
 
-        public static WorkbookAuditReport Analyze(WorkbookSnapshot snapshot, WorkbookAuditOptions options = null)
+        public static WorkbookAuditReport Analyze(
+            WorkbookSnapshot snapshot,
+            WorkbookAuditOptions options = null,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             var opts = options ?? new WorkbookAuditOptions();
             var report = new WorkbookAuditReport
@@ -155,7 +156,7 @@ namespace OKO.Core.Excel.Audit
 
                     if (!cell.HasFormula) continue;
 
-                    ParsedFormulaInfo parsed = ExcelFormulaReferenceParser.Parse(cell.Formula);
+                    ParsedFormulaInfo parsed = GetOrParseFormula(cell.Formula, parseCache);
                     string r1c1 = GetCanonicalR1C1(cell);
 
                     // Literal #REF! inside formula (even if wrapped in IFERROR!)
@@ -237,12 +238,12 @@ namespace OKO.Core.Excel.Audit
                 }
 
                 // 3. Inconsistent horizontal / vertical formula blocks (R1C1 pattern analysis)
-                DetectInconsistentFormulasOnSheet(sheet, groups, report.InconsistentCellKeys);
+                DetectInconsistentFormulasOnSheet(sheet, groups, report.InconsistentCellKeys, report.InconsistentCellKeysBySheet, parseCache);
                 report.SheetSummaries.Add(summary);
             }
 
             // 4. Exact Circular Reference Path Detection (dense int formula-only graph, zero edge string explosion!)
-            DetectCircularReferences(snapshot, targetSheetSet, groups, report.CircularPaths);
+            DetectCircularReferences(snapshot, targetSheetSet, groups, report.CircularPaths, parseCache);
 
             // 5. Smart Range Bundling
             report.Findings = MaterializeBundledFindings(groups);
@@ -564,7 +565,9 @@ namespace OKO.Core.Excel.Audit
         private static void DetectInconsistentFormulasOnSheet(
             SheetSnapshot sheet,
             Dictionary<string, FindingGroup> groups,
-            HashSet<string> inconsistentCellKeys)
+            HashSet<string> inconsistentCellKeys,
+            Dictionary<string, HashSet<long>> inconsistentBySheet,
+            Dictionary<string, ParsedFormulaInfo> parseCache)
         {
             if (sheet.Cells.Count < 3) return;
 
@@ -584,12 +587,12 @@ namespace OKO.Core.Excel.Audit
                     }
                     else
                     {
-                        EvaluateRunForInconsistency(sheet.Name, run, "row", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys);
+                        EvaluateRunForInconsistency(sheet.Name, run, "row", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys, inconsistentBySheet, parseCache);
                         run.Clear();
                         run.Add(ordered[i]);
                     }
                 }
-                EvaluateRunForInconsistency(sheet.Name, run, "row", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys);
+                EvaluateRunForInconsistency(sheet.Name, run, "row", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys, inconsistentBySheet, parseCache);
             }
 
             // B. Vertical contiguous runs (same column, consecutive non-empty rows with >= 3 cells)
@@ -606,12 +609,12 @@ namespace OKO.Core.Excel.Audit
                     }
                     else
                     {
-                        EvaluateRunForInconsistency(sheet.Name, run, "column", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys);
+                        EvaluateRunForInconsistency(sheet.Name, run, "column", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys, inconsistentBySheet, parseCache);
                         run.Clear();
                         run.Add(ordered[i]);
                     }
                 }
-                EvaluateRunForInconsistency(sheet.Name, run, "column", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys);
+                EvaluateRunForInconsistency(sheet.Name, run, "column", flaggedHere, horizontalConsistentCells, groups, inconsistentCellKeys, inconsistentBySheet, parseCache);
             }
         }
 
@@ -622,7 +625,9 @@ namespace OKO.Core.Excel.Audit
             HashSet<long> flaggedHere,
             HashSet<long> horizontalConsistentCells,
             Dictionary<string, FindingGroup> groups,
-            HashSet<string> inconsistentCellKeys)
+            HashSet<string> inconsistentCellKeys,
+            Dictionary<string, HashSet<long>> inconsistentBySheet,
+            Dictionary<string, ParsedFormulaInfo> parseCache)
         {
             if (run.Count < 3) return;
             bool isRowPass = axis == "row";
@@ -675,7 +680,7 @@ namespace OKO.Core.Excel.Audit
                 if (!isRowPass && horizontalConsistentCells.Contains(ck)) continue;
 
                 // Skip summary/total cells at the start or end (including penultimate total followed by % / ratio column)
-                if (cell.HasFormula && IsTotalLikeFormula(cell) &&
+                if (cell.HasFormula && IsTotalLikeFormula(cell, parseCache) &&
                     (i == firstDataIdx || i == run.Count - 1 || (i == run.Count - 2 && isRowPass)))
                 {
                     continue;
@@ -699,6 +704,15 @@ namespace OKO.Core.Excel.Audit
                 if (!flaggedHere.Add(ck)) continue;
 
                 inconsistentCellKeys.Add(BuildCellKey(sheetName, cell.Row, cell.Col));
+                if (inconsistentBySheet != null)
+                {
+                    if (!inconsistentBySheet.TryGetValue(sheetName, out var sheetSet))
+                    {
+                        sheetSet = new HashSet<long>();
+                        inconsistentBySheet[sheetName] = sheetSet;
+                    }
+                    sheetSet.Add(ck);
+                }
                 string ruleId = isHardcodeOverride ? "HARDCODE_IN_FORMULA_BLOCK" : "INCONSISTENT_FORMULA";
                 string title = isHardcodeOverride
                     ? $"Hardcoded number interrupting {axis} formula series"
@@ -719,20 +733,23 @@ namespace OKO.Core.Excel.Audit
             WorkbookSnapshot snapshot,
             HashSet<string> targetSheetSet,
             Dictionary<string, FindingGroup> groups,
-            List<string> circularPaths)
+            List<string> circularPaths,
+            Dictionary<string, ParsedFormulaInfo> parseCache)
         {
             // 1. Index ONLY formula cells with dense integer IDs (0 .. N-1). Constants can never participate in cycles!
+            //    Index formulas per sheet by column -> row-sorted list so wide range lookups are O(log F_col) instead of O(F_sheet)!
             var formulaCells = new List<IndexedFormulaCell>();
             var sheetIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var formulaIdBySheetAndKey = new List<Dictionary<long, int>>(snapshot.Sheets.Count);
-            var formulaIdsBySheet = new List<List<IndexedFormulaCell>>(snapshot.Sheets.Count);
+            var formulaBySheetCol = new List<Dictionary<int, List<IndexedFormulaCell>>>(snapshot.Sheets.Count);
+            var sortedColsBySheet = new List<int[]>(snapshot.Sheets.Count);
 
             for (int si = 0; si < snapshot.Sheets.Count; si++)
             {
                 var sh = snapshot.Sheets[si];
                 if (!sheetIndexByName.ContainsKey(sh.Name)) sheetIndexByName[sh.Name] = si;
                 var cellIdMap = new Dictionary<long, int>();
-                var sheetFormulas = new List<IndexedFormulaCell>();
+                var byCol = new Dictionary<int, List<IndexedFormulaCell>>();
 
                 foreach (var cell in sh.Cells.Values)
                 {
@@ -749,11 +766,26 @@ namespace OKO.Core.Excel.Audit
                     };
                     formulaCells.Add(item);
                     cellIdMap[SheetSnapshot.CellKey(cell.Row, cell.Col)] = id;
-                    sheetFormulas.Add(item);
+                    if (!byCol.TryGetValue(cell.Col, out var colList))
+                    {
+                        colList = new List<IndexedFormulaCell>();
+                        byCol[cell.Col] = colList;
+                    }
+                    colList.Add(item);
                 }
 
+                int[] cols = new int[byCol.Count];
+                int ci = 0;
+                foreach (var kv in byCol)
+                {
+                    kv.Value.Sort((a, b) => a.Row.CompareTo(b.Row));
+                    cols[ci++] = kv.Key;
+                }
+                Array.Sort(cols);
+
                 formulaIdBySheetAndKey.Add(cellIdMap);
-                formulaIdsBySheet.Add(sheetFormulas);
+                formulaBySheetCol.Add(byCol);
+                sortedColsBySheet.Add(cols);
             }
 
             int n = formulaCells.Count;
@@ -765,7 +797,7 @@ namespace OKO.Core.Excel.Audit
             {
                 if (dn != null && !string.IsNullOrWhiteSpace(dn.RefersTo) && dn.RefersTo.StartsWith("=", StringComparison.Ordinal))
                 {
-                    parsedNames[dn] = ExcelFormulaReferenceParser.Parse(dn.RefersTo);
+                    parsedNames[dn] = GetOrParseFormula(dn.RefersTo, parseCache);
                 }
             }
 
@@ -781,10 +813,10 @@ namespace OKO.Core.Excel.Audit
                 scratchTargets.Clear();
                 visitedNames.Clear();
 
-                ParsedFormulaInfo parsed = ExcelFormulaReferenceParser.Parse(src.Formula);
+                ParsedFormulaInfo parsed = GetOrParseFormula(src.Formula, parseCache);
                 CollectFormulaTargetsInt(
                     snapshot, src.SheetName, src.SheetIndex, src.Row, src.Col, id, parsed,
-                    parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaIdsBySheet,
+                    parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaBySheetCol, sortedColsBySheet,
                     scratchTargets, visitedNames, depth: 0);
 
                 if (scratchTargets.Count > 0)
@@ -908,7 +940,8 @@ namespace OKO.Core.Excel.Audit
             Dictionary<DefinedNameSnapshot, ParsedFormulaInfo> parsedNames,
             Dictionary<string, int> sheetIndexByName,
             List<Dictionary<long, int>> formulaIdBySheetAndKey,
-            List<List<IndexedFormulaCell>> formulaIdsBySheet,
+            List<Dictionary<int, List<IndexedFormulaCell>>> formulaBySheetCol,
+            List<int[]> sortedColsBySheet,
             HashSet<int> targets,
             HashSet<DefinedNameSnapshot> visitedNames,
             int depth)
@@ -928,7 +961,7 @@ namespace OKO.Core.Excel.Audit
                     {
                         string dnSheet = string.IsNullOrEmpty(qualifiedDn.ScopeSheet) ? (string.IsNullOrEmpty(r.SheetName) ? currentSheet : r.SheetName) : qualifiedDn.ScopeSheet;
                         CollectFormulaTargetsInt(snapshot, dnSheet, srcSheetIdx, srcRow, srcCol, srcId, qParsed,
-                            parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaIdsBySheet, targets, visitedNames, depth + 1);
+                            parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaBySheetCol, sortedColsBySheet, targets, visitedNames, depth + 1);
                     }
                     continue;
                 }
@@ -966,15 +999,20 @@ namespace OKO.Core.Excel.Audit
                     }
                     else
                     {
-                        // Iterate ONLY formula cells on target sheet (zero scanning of constant data cells!)
-                        var sheetFormulas = formulaIdsBySheet[tsi];
-                        for (int k = 0; k < sheetFormulas.Count && targets.Count < MaxFormulaEdgesPerCell; k++)
+                        // Binary-search only formula columns/rows intersecting [StartCol..EndCol] x [StartRow..EndRow]
+                        int[] cols = sortedColsBySheet[tsi];
+                        if (cols.Length == 0) continue;
+                        var byCol = formulaBySheetCol[tsi];
+                        int colPos = Array.BinarySearch(cols, r.StartCol);
+                        if (colPos < 0) colPos = ~colPos;
+
+                        for (int ci = colPos; ci < cols.Length && cols[ci] <= r.EndCol && targets.Count < MaxFormulaEdgesPerCell; ci++)
                         {
-                            var fc = sheetFormulas[k];
-                            if (fc.Row >= r.StartRow && fc.Row <= r.EndRow &&
-                                fc.Col >= r.StartCol && fc.Col <= r.EndCol)
+                            var colList = byCol[cols[ci]];
+                            int lo = LowerBoundRow(colList, r.StartRow);
+                            for (int k = lo; k < colList.Count && colList[k].Row <= r.EndRow && targets.Count < MaxFormulaEdgesPerCell; k++)
                             {
-                                targets.Add(fc.Id);
+                                targets.Add(colList[k].Id);
                             }
                         }
                     }
@@ -990,7 +1028,7 @@ namespace OKO.Core.Excel.Audit
                 {
                     string dnSheet = string.IsNullOrEmpty(dn.ScopeSheet) ? currentSheet : dn.ScopeSheet;
                     CollectFormulaTargetsInt(snapshot, dnSheet, srcSheetIdx, srcRow, srcCol, srcId, dnParsed,
-                        parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaIdsBySheet, targets, visitedNames, depth + 1);
+                        parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaBySheetCol, sortedColsBySheet, targets, visitedNames, depth + 1);
                 }
             }
             foreach (var fn in parsed.Functions)
@@ -1001,9 +1039,22 @@ namespace OKO.Core.Excel.Audit
                 {
                     string dnSheet = string.IsNullOrEmpty(dn.ScopeSheet) ? currentSheet : dn.ScopeSheet;
                     CollectFormulaTargetsInt(snapshot, dnSheet, srcSheetIdx, srcRow, srcCol, srcId, dnParsed,
-                        parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaIdsBySheet, targets, visitedNames, depth + 1);
+                        parsedNames, sheetIndexByName, formulaIdBySheetAndKey, formulaBySheetCol, sortedColsBySheet, targets, visitedNames, depth + 1);
                 }
             }
+        }
+
+        private static int LowerBoundRow(List<IndexedFormulaCell> sortedByRow, int targetRow)
+        {
+            int lo = 0;
+            int hi = sortedByRow.Count;
+            while (lo < hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (sortedByRow[mid].Row < targetRow) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
         }
 
         private static List<int> ExtractShortestCyclePathInt(List<int> scc, List<int>[] adj)
@@ -1206,10 +1257,10 @@ namespace OKO.Core.Excel.Audit
             return Math.Abs(v - Math.Round(v)) <= 1e-9 && v >= 25569 && v <= 73050;
         }
 
-        private static bool IsTotalLikeFormula(CellSnapshot cell)
+        private static bool IsTotalLikeFormula(CellSnapshot cell, Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             if (cell == null || !cell.HasFormula) return false;
-            var parsed = ExcelFormulaReferenceParser.Parse(cell.Formula);
+            var parsed = GetOrParseFormula(cell.Formula, parseCache);
             return parsed.Functions.Any(f => TotalLikeFunctions.Contains(f.Name));
         }
     }

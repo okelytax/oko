@@ -91,21 +91,37 @@ namespace OKO.IntegrationTests
             string setupExe = null;
             string hostsFilter = "all";
             string outlookProfile = null;
+            string testFilter = null;
+            string repoRoot = null;
+            string configuration = "Release";
             bool liveOffice = false;
             bool directOffice = false;
+            bool listOnly = false;
 
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--setup-exe" && i + 1 < args.Length) setupExe = args[++i];
                 else if (args[i] == "--hosts" && i + 1 < args.Length) hostsFilter = args[++i].ToLowerInvariant();
                 else if (args[i] == "--outlook-profile" && i + 1 < args.Length) outlookProfile = args[++i];
+                else if (args[i] == "--filter" && i + 1 < args.Length) testFilter = args[++i];
+                else if (args[i] == "--repo-root" && i + 1 < args.Length) repoRoot = args[++i];
+                else if (args[i] == "--configuration" && i + 1 < args.Length) configuration = args[++i];
+                else if (args[i] == "--list") listOnly = true;
                 else if (args[i] == "--live-office") liveOffice = true;
                 else if (args[i] == "--direct-office") directOffice = true;
+                else
+                {
+                    Console.Error.WriteLine($"ERROR: Unknown or incomplete argument: {args[i]}");
+                    return 2;
+                }
             }
 
-            if (string.IsNullOrWhiteSpace(setupExe) || !File.Exists(setupExe))
+            bool hasSetupExe = !string.IsNullOrWhiteSpace(setupExe) && File.Exists(setupExe);
+            bool useBuildOutputs = !string.IsNullOrWhiteSpace(repoRoot) && Directory.Exists(repoRoot);
+
+            if (!listOnly && !hasSetupExe && !useBuildOutputs)
             {
-                Console.WriteLine("ERROR: Provide --setup-exe <path-to-OKOSetup.exe>");
+                Console.WriteLine("ERROR: Provide --setup-exe <path-to-OKOSetup.exe> (or --repo-root <path> for fast build-output mode).");
                 return 2;
             }
 
@@ -113,7 +129,22 @@ namespace OKO.IntegrationTests
             if (liveOffice && directOffice) { Console.WriteLine("Choose one Office test mode."); return 2; }
             if (directOffice && Process.GetProcesses().Any(p => RequiredDirectHosts(hostsFilter).Contains(p.ProcessName, StringComparer.OrdinalIgnoreCase)))
             { Console.WriteLine("BLOCKED: Close the target Office host before testing disposable instances. No Office process was started."); return 2; }
-            if (!liveOffice) return SafeRegressionTests.Run(Path.GetFullPath(setupExe), directOffice, hostsFilter);
+            if (!liveOffice)
+            {
+                return SafeRegressionTests.Run(
+                    hasSetupExe ? Path.GetFullPath(setupExe) : null,
+                    directOffice,
+                    hostsFilter,
+                    testFilter,
+                    listOnly,
+                    useBuildOutputs ? Path.GetFullPath(repoRoot) : null,
+                    configuration);
+            }
+            if (!hasSetupExe)
+            {
+                Console.WriteLine("ERROR: --live-office requires --setup-exe <path-to-OKOSetup.exe>");
+                return 2;
+            }
             string unsafeReason = GetUnsafeDesktopReason();
             if (unsafeReason != null)
             {

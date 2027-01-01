@@ -384,35 +384,88 @@ namespace OKO.PowerPoint
             var sb = new StringBuilder();
             sb.AppendLine($"Target units: {units.Count} (Table cells: {units.FindAll(x => x.IsTableCell).Count})");
 
-            string mTop = Summarize(units, u => GeometryHelpers.PointsToCm(Convert.ToDouble(u.Shape.TextFrame2.MarginTop)).ToString("F3", CultureInfo.InvariantCulture));
-            string mBot = Summarize(units, u => GeometryHelpers.PointsToCm(Convert.ToDouble(u.Shape.TextFrame2.MarginBottom)).ToString("F3", CultureInfo.InvariantCulture));
-            string mLeft = Summarize(units, u => GeometryHelpers.PointsToCm(Convert.ToDouble(u.Shape.TextFrame2.MarginLeft)).ToString("F3", CultureInfo.InvariantCulture));
-            string mRight = Summarize(units, u => GeometryHelpers.PointsToCm(Convert.ToDouble(u.Shape.TextFrame2.MarginRight)).ToString("F3", CultureInfo.InvariantCulture));
-            sb.AppendLine($"Margins (cm): Top={mTop}, Bottom={mBot}, Left={mLeft}, Right={mRight}");
+            // Single-pass summary across all units (avoids 11 redundant COM traversals per unit!)
+            var accTop = new DistinctTracker();
+            var accBot = new DistinctTracker();
+            var accLeft = new DistinctTracker();
+            var accRight = new DistinctTracker();
+            var accVAnchor = new DistinctTracker();
+            var accAutoSize = new DistinctTracker();
+            var accWordWrap = new DistinctTracker();
+            var accAlign = new DistinctTracker();
+            var accSpBefore = new DistinctTracker();
+            var accSpAfter = new DistinctTracker();
+            var accBullet = new DistinctTracker();
 
-            sb.AppendLine($"VerticalAnchor: {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.VerticalAnchor))}");
-            sb.AppendLine($"AutoFit (AutoSize): {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.AutoSize))}");
-            sb.AppendLine($"WordWrap: {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.WordWrap))}");
-            sb.AppendLine($"Alignment: {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.TextRange.ParagraphFormat.Alignment))}");
-            sb.AppendLine($"SpaceBefore/After: {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.TextRange.ParagraphFormat.SpaceBefore))} / {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.TextRange.ParagraphFormat.SpaceAfter))}");
-            sb.AppendLine($"Bullet Type: {Summarize(units, u => Convert.ToString(u.Shape.TextFrame2.TextRange.ParagraphFormat.Bullet.Type))}");
+            foreach (var u in units)
+            {
+                dynamic tf2 = null;
+                try { tf2 = u.Shape.TextFrame2; } catch { }
+                if (tf2 == null)
+                {
+                    accTop.Add("(n/a)"); accBot.Add("(n/a)"); accLeft.Add("(n/a)"); accRight.Add("(n/a)");
+                    accVAnchor.Add("(n/a)"); accAutoSize.Add("(n/a)"); accWordWrap.Add("(n/a)");
+                    accAlign.Add("(n/a)"); accSpBefore.Add("(n/a)"); accSpAfter.Add("(n/a)"); accBullet.Add("(n/a)");
+                    continue;
+                }
+                if (!accTop.IsMixed) accTop.AddSafe(() => GeometryHelpers.PointsToCm(Convert.ToDouble(tf2.MarginTop)).ToString("F3", CultureInfo.InvariantCulture));
+                if (!accBot.IsMixed) accBot.AddSafe(() => GeometryHelpers.PointsToCm(Convert.ToDouble(tf2.MarginBottom)).ToString("F3", CultureInfo.InvariantCulture));
+                if (!accLeft.IsMixed) accLeft.AddSafe(() => GeometryHelpers.PointsToCm(Convert.ToDouble(tf2.MarginLeft)).ToString("F3", CultureInfo.InvariantCulture));
+                if (!accRight.IsMixed) accRight.AddSafe(() => GeometryHelpers.PointsToCm(Convert.ToDouble(tf2.MarginRight)).ToString("F3", CultureInfo.InvariantCulture));
+                if (!accVAnchor.IsMixed) accVAnchor.AddSafe(() => Convert.ToString(tf2.VerticalAnchor));
+                if (!accAutoSize.IsMixed) accAutoSize.AddSafe(() => Convert.ToString(tf2.AutoSize));
+                if (!accWordWrap.IsMixed) accWordWrap.AddSafe(() => Convert.ToString(tf2.WordWrap));
+
+                if (!accAlign.IsMixed || !accSpBefore.IsMixed || !accSpAfter.IsMixed || !accBullet.IsMixed)
+                {
+                    dynamic pf = null;
+                    try { pf = tf2.TextRange.ParagraphFormat; } catch { }
+                    if (pf != null)
+                    {
+                        if (!accAlign.IsMixed) accAlign.AddSafe(() => Convert.ToString(pf.Alignment));
+                        if (!accSpBefore.IsMixed) accSpBefore.AddSafe(() => Convert.ToString(pf.SpaceBefore));
+                        if (!accSpAfter.IsMixed) accSpAfter.AddSafe(() => Convert.ToString(pf.SpaceAfter));
+                        if (!accBullet.IsMixed) accBullet.AddSafe(() => Convert.ToString(pf.Bullet.Type));
+                    }
+                    else
+                    {
+                        accAlign.Add("(n/a)"); accSpBefore.Add("(n/a)"); accSpAfter.Add("(n/a)"); accBullet.Add("(n/a)");
+                    }
+                }
+            }
+
+            sb.AppendLine($"Margins (cm): Top={accTop.Result}, Bottom={accBot.Result}, Left={accLeft.Result}, Right={accRight.Result}");
+            sb.AppendLine($"VerticalAnchor: {accVAnchor.Result}");
+            sb.AppendLine($"AutoFit (AutoSize): {accAutoSize.Result}");
+            sb.AppendLine($"WordWrap: {accWordWrap.Result}");
+            sb.AppendLine($"Alignment: {accAlign.Result}");
+            sb.AppendLine($"SpaceBefore/After: {accSpBefore.Result} / {accSpAfter.Result}");
+            sb.AppendLine($"Bullet Type: {accBullet.Result}");
 
             UiPrompts.ShowInspectReport("OKO - PowerPoint Inspect", sb.ToString());
         }
 
-        private static string Summarize(List<PptTargetUnit> units, Func<PptTargetUnit, string> selector)
+        private sealed class DistinctTracker
         {
-            var distinct = new HashSet<string>();
-            foreach (var u in units)
+            private string _first;
+            private bool _hasValue;
+            public bool IsMixed { get; private set; }
+
+            public void Add(string val)
             {
-                try { distinct.Add(selector(u)); } catch { distinct.Add("(n/a)"); }
+                if (IsMixed) return;
+                if (!_hasValue) { _first = val; _hasValue = true; }
+                else if (!string.Equals(_first, val, StringComparison.Ordinal)) IsMixed = true;
             }
-            if (distinct.Count == 0) return "(none)";
-            if (distinct.Count == 1)
+
+            public void AddSafe(Func<string> getter)
             {
-                foreach (var v in distinct) return v;
+                if (IsMixed) return;
+                try { Add(getter() ?? string.Empty); }
+                catch { Add("(n/a)"); }
             }
-            return "(Mixed)";
+
+            public string Result => !_hasValue ? "(none)" : (IsMixed ? "(Mixed)" : _first);
         }
     }
 }

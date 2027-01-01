@@ -8,7 +8,8 @@ param(
     [string]$BuildDate = ([DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd')),
     [string]$DotNetPath = '',
     [string]$StageUnsignedDllsDir = '',
-    [string]$SignedDllsDir = ''
+    [string]$SignedDllsDir = '',
+    [switch]$SkipShims
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,22 @@ function Find-MSBuild {
     $dotnet = Get-Command dotnet.exe -ErrorAction SilentlyContinue
     if ($dotnet -and (& $dotnet.Source --list-sdks)) { return $dotnet.Source }
     throw 'MSBuild.exe not found. Install Visual Studio Build Tools or Visual Studio with MSBuild.'
+}
+
+function Assert-SafeCleanupDirectory([string]$PathToCheck, [bool]$MustBeInsideRepo) {
+    $resolved = [IO.Path]::GetFullPath($PathToCheck)
+    if ($resolved -match '^[A-Za-z]:\\?$' -or $resolved.StartsWith('\\')) {
+        throw "Unsafe cleanup target: $resolved"
+    }
+    if ($MustBeInsideRepo) {
+        $repoPrefix = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\'
+        if (-not $resolved.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Build cleanup target is outside the repository: $resolved"
+        }
+    }
+    if ((Test-Path -LiteralPath $resolved) -and ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Build cleanup target must not be a reparse point: $resolved"
+    }
 }
 
 function Write-ZipFromEntries {
@@ -60,33 +77,43 @@ Write-Host "Using MSBuild: $msbuild"
 $useSignedDlls = -not [string]::IsNullOrWhiteSpace($SignedDllsDir)
 
 if (-not $useSignedDlls) {
-    # 1. Build core libraries, all 4 desktop Office add-ins, and test projects
-    $projects = @(
-        'src\OKO.Core\OKO.Core.csproj',
-        'src\OKO.ComInterop\OKO.ComInterop.csproj',
-        'src\OKO.Excel\OKO.Excel.csproj',
-        'src\OKO.Word\OKO.Word.csproj',
-        'src\OKO.PowerPoint\OKO.PowerPoint.csproj',
-        'src\OKO.Outlook\OKO.Outlook.csproj',
-        'tests\OKO.Tests\OKO.Tests.csproj',
-        'tests\OKO.IntegrationTests\OKO.IntegrationTests.csproj'
-    )
-
-    foreach ($proj in $projects) {
-        $fullProj = Join-Path $RepoRoot $proj
-        Write-Host "Building $proj ($Configuration)..."
-        & $msbuild @buildPrefix $fullProj /p:Configuration=$Configuration /p:OkoVersion=$Version /p:OkoBuildDate=$BuildDate /nologo /v:minimal
-        if ($LASTEXITCODE -ne 0) {
-            throw "MSBuild failed for $proj with exit code $LASTEXITCODE."
-        }
+    # 1. Start native COM shim builds concurrently with parallel multi-proc managed build
+    $shimJob = $null
+    if (-not $SkipShims) {
+        $shimScript = Join-Path $PSScriptRoot 'build-shims.ps1'
+        Write-Host "Starting parallel native COM shim build ($Configuration, x64 + x86)..."
+        $shimJob = Start-Job -ScriptBlock {
+            param($script, $cfg, $ver)
+            $ErrorActionPreference = 'Stop'
+            & $script -Configuration $cfg -Version $ver
+            if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Native COM shim build failed with exit code $LASTEXITCODE." }
+        } -ArgumentList $shimScript, $Configuration, $Version
     }
 
-    # 1b. Build native C++ per-host COM shims (x64 + x86) for zero-.exe Office COM Add-ins installation
-    $shimScript = Join-Path $PSScriptRoot 'build-shims.ps1'
-    Write-Host "Building native COM shims ($Configuration, x64 + x86)..."
-    & $shimScript -Configuration $Configuration -Version $Version
-    if ($LASTEXITCODE -ne 0) {
-        throw "Native COM shim build failed with exit code $LASTEXITCODE."
+    try {
+        $slnPath = Join-Path $RepoRoot 'OKO.sln'
+        $targets = 'OKO_Core;OKO_ComInterop;OKO_Excel;OKO_Word;OKO_PowerPoint;OKO_Outlook;OKO_Tests;OKO_IntegrationTests'
+        Write-Host "Building 8 managed & test projects in parallel via OKO.sln ($Configuration)..."
+        & $msbuild @buildPrefix $slnPath /m "/t:$targets" "/p:Configuration=$Configuration" "/p:OkoVersion=$Version" "/p:OkoBuildDate=$BuildDate" /nologo /v:minimal
+        if ($LASTEXITCODE -ne 0) {
+            throw "MSBuild failed for OKO.sln with exit code $LASTEXITCODE."
+        }
+
+        if ($null -ne $shimJob) {
+            Wait-Job -Job $shimJob | Out-Null
+            Receive-Job -Job $shimJob -ErrorAction Stop
+            if ($shimJob.State -ne 'Completed') {
+                throw "Native COM shim build failed with state $($shimJob.State)."
+            }
+        }
+    } finally {
+        if ($null -ne $shimJob) { Remove-Job -Job $shimJob -Force -ErrorAction SilentlyContinue }
+    }
+
+    if ($SkipShims) {
+        Write-Host ''
+        Write-Host 'Fast managed build completed (-SkipShims; native shims and installer packaging skipped).'
+        exit 0
     }
 } else {
     $resolvedSignedDir = [IO.Path]::GetFullPath($SignedDllsDir)
@@ -103,13 +130,7 @@ $portableStageDir = Join-Path $distDir 'stage-portable'
 $setupPayloadDir = Join-Path $RepoRoot 'src\OKO.Setup\Payload'
 
 foreach ($target in @($stageDir, $portableStageDir, $setupPayloadDir)) {
-    $resolvedTarget = [IO.Path]::GetFullPath($target)
-    if (-not $resolvedTarget.StartsWith([IO.Path]::GetFullPath($RepoRoot).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Build cleanup target is outside the repository.'
-    }
-    if ((Test-Path -LiteralPath $resolvedTarget) -and ((Get-Item -LiteralPath $resolvedTarget).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Build cleanup target must not be a reparse point.'
-    }
+    Assert-SafeCleanupDirectory $target $true
 }
 
 foreach ($dir in @($stageDir, $portableStageDir, $setupPayloadDir)) {
@@ -235,6 +256,7 @@ try {
 
     # Optionally export all 14 signable DLLs (6 managed + 4 x64 shims + 4 x86 shims) for Stage 1 CI signing
     if (-not [string]::IsNullOrWhiteSpace($StageUnsignedDllsDir)) {
+        Assert-SafeCleanupDirectory $StageUnsignedDllsDir $false
         $resolvedStageOut = [IO.Path]::GetFullPath($StageUnsignedDllsDir)
         if (Test-Path -LiteralPath $resolvedStageOut) { Remove-Item -LiteralPath $resolvedStageOut -Recurse -Force }
         New-Item -ItemType Directory -Path $resolvedStageOut, (Join-Path $resolvedStageOut 'x86') -Force | Out-Null
@@ -335,7 +357,7 @@ try {
     # 3. Compile single-file Windows installer OKOSetup.exe with embedded Payload.zip & manifest.json
     $setupProj = Join-Path $RepoRoot 'src\OKO.Setup\OKO.Setup.csproj'
     Write-Host "Building single-file Windows installer OKOSetup.exe ($Configuration)..."
-    & $msbuild @buildPrefix $setupProj /t:Rebuild /p:Configuration=$Configuration /p:OkoVersion=$Version /p:OkoBuildDate=$BuildDate /nologo /v:minimal
+    & $msbuild @buildPrefix $setupProj /t:Rebuild "/p:Configuration=$Configuration" "/p:OkoVersion=$Version" "/p:OkoBuildDate=$BuildDate" /nologo /v:minimal
     if ($LASTEXITCODE -ne 0) {
         throw "MSBuild failed for OKO.Setup with exit code $LASTEXITCODE."
     }

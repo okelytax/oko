@@ -39,6 +39,11 @@ namespace OKO.Excel
         private IRibbonUI _ribbon;
         private ComEventSubscription _appEventsSubscription;
         private ExcelAppEventsSink _appEventsSink;
+        private System.Windows.Forms.Timer _selectionInvalidateTimer;
+        private string _cachedTimeZoneId;
+        private TimeZoneInfo _cachedTimeZone;
+        private string _cachedTimeZoneLabelKey;
+        private string _cachedTimeZoneLabel;
         private bool _isPaintingCellColors;
         private bool _isCopyingRefAndLink;
         private string _capturedRightClickSheetName;
@@ -75,9 +80,36 @@ namespace OKO.Excel
         public dynamic App => _app;
         public ProfileConfig Profile => _profile;
         public ExcelFormatScope Scope => _scope;
+        public bool HasAppEventsHook => _appEventsSubscription != null;
         public bool ZuluUtc => _settings.ExcelZuluUtc;
-        public TimeZoneInfo ActiveTimeZone => TimeService.ResolveTimeZone(_settings.TimeZoneId);
-        public string ActiveTimeZoneLabel => TimeService.ResolveDisplayLabel(ActiveTimeZone, _settings.TimeZoneLabel);
+        public TimeZoneInfo ActiveTimeZone
+        {
+            get
+            {
+                string id = _settings.TimeZoneId ?? string.Empty;
+                if (_cachedTimeZone == null || !string.Equals(id, _cachedTimeZoneId, StringComparison.Ordinal))
+                {
+                    _cachedTimeZone = TimeService.ResolveTimeZone(id);
+                    _cachedTimeZoneId = id;
+                    _cachedTimeZoneLabel = null;
+                }
+                return _cachedTimeZone;
+            }
+        }
+        public string ActiveTimeZoneLabel
+        {
+            get
+            {
+                TimeZoneInfo tz = ActiveTimeZone;
+                string key = (tz?.Id ?? string.Empty) + "|" + (_settings.TimeZoneLabel ?? string.Empty);
+                if (_cachedTimeZoneLabel == null || !string.Equals(key, _cachedTimeZoneLabelKey, StringComparison.Ordinal))
+                {
+                    _cachedTimeZoneLabel = TimeService.ResolveDisplayLabel(tz, _settings.TimeZoneLabel);
+                    _cachedTimeZoneLabelKey = key;
+                }
+                return _cachedTimeZoneLabel;
+            }
+        }
         public bool ColorTextMode => _colorText;
         public bool ColorFillMode => _colorFill;
         public bool ReplaceMatchingFormats => _settings.ExcelReplaceMatchingFormats;
@@ -127,9 +159,12 @@ namespace OKO.Excel
         {
             "homeThousands", "homeMillions", "homeUnscaled", "homeDecimals", "homeNegatives", "homePercent", "homeZerosMenu", "homeZeroMixed",
             "homeBtnBillions", "homeBtnTrillions", "homeBtnCurrency",
-            "btnThousands", "btnMillions", "btnBillions", "btnTrillions", "btnUnscaled", "btnDecimals", "btnDateFormat", "btnNegatives", "btnCurrency", "btnPercent", "mnuZeros", "btnZeroMixed",
-            "homeMoreScopeTableColumn", "homeMoreScopePivot", "moreScopeTableColumn", "moreScopePivot",
-            "tglExcelPaintCellFill", "tglExcelPaintCellFillText", "homeMorePaintCellFill", "homeMorePaintCellFillText",
+            "btnThousands", "btnMillions", "btnBillions", "btnTrillions", "btnUnscaled", "btnDecimals", "btnNegatives", "btnCurrency", "btnPercent", "mnuZeros", "btnZeroMixed",
+            "homeMoreScopeTableColumn", "homeMoreScopePivot", "moreScopeTableColumn", "moreScopePivot"
+        };
+
+        private static readonly string[] WorkbookDynamicControlIds =
+        {
             "btnXlScanWorkbook", "btnXlScanSheet", "btnXlHygiene", "btnXlCircular",
             "btnXlFormulaMap", "btnXlDepGraph", "btnXlExportHtmlGraph", "btnXlExportMapBook",
             "btnXlTracePrec", "btnXlTraceDep", "btnXlPasteRefComment", "btnXlExportAuditBook"
@@ -156,6 +191,44 @@ namespace OKO.Excel
             }
         }
 
+        private void ScheduleSelectionDynamicControlsInvalidation()
+        {
+            _formatCommands.InvalidateFormatSampleCache();
+            if (_ribbon == null) return;
+            if (UiPrompts.IsHeadlessAutomation || UiPrompts.IsIsolatedTestSession)
+            {
+                InvalidateSelectionDynamicControls();
+                return;
+            }
+            try
+            {
+                if (_selectionInvalidateTimer == null)
+                {
+                    _selectionInvalidateTimer = new System.Windows.Forms.Timer { Interval = 70 };
+                    _selectionInvalidateTimer.Tick += (s, e) =>
+                    {
+                        _selectionInvalidateTimer?.Stop();
+                        InvalidateSelectionDynamicControls();
+                    };
+                }
+                _selectionInvalidateTimer.Stop();
+                _selectionInvalidateTimer.Start();
+            }
+            catch
+            {
+                InvalidateSelectionDynamicControls();
+            }
+        }
+
+        private void InvalidateWorkbookDynamicControls()
+        {
+            if (_ribbon == null) return;
+            foreach (string id in WorkbookDynamicControlIds)
+            {
+                try { _ribbon.InvalidateControl(id); } catch { }
+            }
+        }
+
         public void InitializeHostHooks()
         {
             try
@@ -167,13 +240,22 @@ namespace OKO.Excel
                 }
                 InvalidateRibbon();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                OkoDiagnostics.LogException("Excel.InitializeHostHooks", ex);
+            }
         }
 
         public void CleanupHostHooks()
         {
             try
             {
+                if (_selectionInvalidateTimer != null)
+                {
+                    try { _selectionInvalidateTimer.Stop(); } catch { }
+                    try { _selectionInvalidateTimer.Dispose(); } catch { }
+                    _selectionInvalidateTimer = null;
+                }
                 _auditCommands?.Dispose();
                 _cellPainter.Disarm();
                 ClearCapturedRightClick();
@@ -184,13 +266,22 @@ namespace OKO.Excel
                 // Do not call Marshal.ReleaseComObject on shared Office IRibbonUI RCWs in the default AppDomain.
                 _ribbon = null;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                OkoDiagnostics.LogException("Excel.CleanupHostHooks", ex);
+            }
         }
 
         public void OnSheetSelectionChanged(object sh, object target)
         {
             HandleExcelCellPainterSelectionChange(target);
-            OnHostSelectionOrContextChanged();
+            ClearCapturedRightClick();
+            _formatCommands.ResetSelectionToggleState();
+            _alignmentCycle.Reset();
+            _lastCfKey = null;
+            _cfFlagStep = 0;
+            _cfScaleStep = 0;
+            ScheduleSelectionDynamicControlsInvalidation();
         }
 
         public void OnSheetChanged()
@@ -201,6 +292,7 @@ namespace OKO.Excel
         public void OnWorkbookActivated()
         {
             _auditCommands?.OnWorkbookActivated();
+            InvalidateWorkbookDynamicControls();
             OnHostSelectionOrContextChanged();
         }
 
@@ -1437,8 +1529,9 @@ namespace OKO.Excel
                     ShowOkoSettings();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowInfo("OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Microsoft Excel (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
+                    UiPrompts.ShowBuildInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Microsoft Excel (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"),
+                        "Microsoft Excel");
                     break;
             }
         }

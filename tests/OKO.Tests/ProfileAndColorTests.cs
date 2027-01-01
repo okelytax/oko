@@ -133,7 +133,7 @@ ApprovalGreeting=Hello team
             Assert.AreNear(0.50, parsed.GetEffectiveBulletPreset(clampOutlookRange: true).BulletToTextCm);
             Assert.AreEqual(10, parsed.GetOutlookMailFontSizePt());
             Assert.AreEqual("Hello team", parsed.ApprovalGreeting);
-            Assert.AreEqual("donotsend", parsed.ApprovalBccPlaceholder);
+            Assert.AreEqual("[OKO-DO-NOT-SEND-GUARD]", parsed.ApprovalBccPlaceholder);
 
             // Q3: Invalid optional keys fall back individually without disabling valid Schema=1 profile
             var partialFallback = ProfileConfig.ParseIni("Schema=1\r\nColour.primary=ZZZZZZ\r\nMailFontSize=10.5\r\nBulletIndentCm=9.5\r\n");
@@ -212,7 +212,7 @@ ApprovalGreeting=Hello team
             Assert.AreEqual("Deep Navy", parsed.GetSwatchLabel(SwatchKind.Primary));
             Assert.AreEqual("Teal", parsed.GetSwatchLabel(SwatchKind.BrightAccent));
             Assert.AreEqual("#204060", parsed.ApprovalColourHex);
-            Assert.AreEqual("donotsend", parsed.ApprovalBccPlaceholder);
+            Assert.AreEqual("[OKO-DO-NOT-SEND-GUARD]", parsed.ApprovalBccPlaceholder);
             Assert.AreNear(0.45, parsed.GetEffectiveBulletPreset(clampOutlookRange: true).BulletToTextCm);
             Assert.AreEqual("#556677", parsed.ModelMutedHex);
             Assert.AreEqual("#EEF4FF", parsed.InputFillHex);

@@ -63,23 +63,16 @@ namespace OKO.Outlook
         {
             sel = null;
             if (doc == null) return false;
+            bool isRealComDoc = System.Runtime.InteropServices.Marshal.IsComObject((object)doc);
             try
             {
                 dynamic win = doc.ActiveWindow;
                 if (win != null)
                 {
-                    sel = win.Selection;
-                    if (sel != null)
+                    dynamic winSel = win.Selection;
+                    if (winSel != null && VerifySelectionBelongsToDocument(winSel, doc, isRealComDoc))
                     {
-                        try
-                        {
-                            if (!ComHelper.SameComIdentity((object)sel.Document, (object)doc))
-                            {
-                                sel = null;
-                                return false;
-                            }
-                        }
-                        catch { }
+                        sel = winSel;
                         return true;
                     }
                 }
@@ -87,23 +80,29 @@ namespace OKO.Outlook
             catch { }
             try
             {
-                sel = doc.Application.Selection;
-                if (sel != null)
+                dynamic appSel = doc.Application.Selection;
+                if (appSel != null && VerifySelectionBelongsToDocument(appSel, doc, isRealComDoc))
                 {
-                    try
-                    {
-                        if (!ComHelper.SameComIdentity((object)sel.Document, (object)doc))
-                        {
-                            sel = null;
-                            return false;
-                        }
-                    }
-                    catch { }
+                    sel = appSel;
                     return true;
                 }
             }
             catch { }
             return false;
+        }
+
+        private static bool VerifySelectionBelongsToDocument(dynamic sel, dynamic doc, bool failClosedOnUnreadable)
+        {
+            try
+            {
+                object selDoc = (object)sel.Document;
+                if (selDoc == null) return !failClosedOnUnreadable;
+                return ComHelper.SameComIdentity(selDoc, (object)doc);
+            }
+            catch
+            {
+                return !failClosedOnUnreadable;
+            }
         }
 
         private void RunPasteAndFormat(EditableDraftContext ctx, bool allowOverwrite)
@@ -292,7 +291,8 @@ namespace OKO.Outlook
             int rangeStart = Convert.ToInt32(targetRange.Start);
             int rangeEnd = Convert.ToInt32(targetRange.End);
 
-            // 1. Format every table intersecting the target range
+            // 1. Format every table intersecting the target range (hoist default preset lookup outside loop!)
+            TableFormatPreset defaultPreset = _ctrl.TablePresets.GetDefaultPreset(TableHostKind.Outlook);
             var seenTables = new List<dynamic>();
             var tableBounds = new List<Tuple<int, int>>();
             var tableHasLeadingBlank = new List<bool>();
@@ -310,7 +310,7 @@ namespace OKO.Outlook
                     }
                     catch { }
                     tableHasLeadingBlank.Add(hasLeadBlank);
-                    FormatTable(tbl, applyFontFamily, bodySizePt);
+                    FormatTable(tbl, applyFontFamily, bodySizePt, defaultPreset);
                 }
             }
             catch { }
@@ -320,12 +320,10 @@ namespace OKO.Outlook
             var blockRanges = new List<Tuple<int, int>>(); // doc start/end for each logical block
             var blockTables = new List<dynamic>();
 
-            int pCount = Convert.ToInt32(targetRange.Paragraphs.Count);
             int lastTableIdx = -1;
 
-            for (int i = 1; i <= pCount; i++)
+            foreach (dynamic para in targetRange.Paragraphs)
             {
-                dynamic para = targetRange.Paragraphs[i];
                 dynamic pRange = para.Range;
                 int pStart = Convert.ToInt32(pRange.Start);
                 int pEnd = Convert.ToInt32(pRange.End);
@@ -486,9 +484,9 @@ namespace OKO.Outlook
             }
         }
 
-        private void FormatTable(dynamic tbl, string applyFontFamily, float bodySizePt)
+        private void FormatTable(dynamic tbl, string applyFontFamily, float bodySizePt, TableFormatPreset preloadedDefault = null)
         {
-            TableFormatPreset customDefault = _ctrl.TablePresets.GetDefaultPreset(TableHostKind.Outlook);
+            TableFormatPreset customDefault = preloadedDefault ?? _ctrl.TablePresets.GetDefaultPreset(TableHostKind.Outlook);
             if (customDefault != null)
             {
                 WordTableFormatBridge.ApplyPreset(tbl, customDefault, applyFontFamily, bodySizePt);
@@ -704,15 +702,29 @@ namespace OKO.Outlook
         private static void RunWithUndo(object docObj, string name, Action action)
         {
             dynamic doc = docObj;
+            dynamic wordApp = null;
             dynamic undo = null;
             bool started = false;
+            bool origUpdating = true;
+            bool hasUpdating = false;
             try
             {
-                undo = doc.Application.UndoRecord;
-                if (undo != null)
+                wordApp = doc.Application;
+                if (wordApp != null)
                 {
-                    undo.StartCustomRecord(name);
-                    started = true;
+                    try
+                    {
+                        origUpdating = Convert.ToBoolean(wordApp.ScreenUpdating);
+                        wordApp.ScreenUpdating = false;
+                        hasUpdating = true;
+                    }
+                    catch { }
+                    undo = wordApp.UndoRecord;
+                    if (undo != null)
+                    {
+                        undo.StartCustomRecord(name);
+                        started = true;
+                    }
                 }
             }
             catch { }
@@ -726,6 +738,10 @@ namespace OKO.Outlook
                 if (started && undo != null)
                 {
                     try { undo.EndCustomRecord(); } catch { }
+                }
+                if (hasUpdating && wordApp != null)
+                {
+                    try { wordApp.ScreenUpdating = origUpdating; } catch { }
                 }
             }
         }

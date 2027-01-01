@@ -22,14 +22,35 @@ namespace OKO.Core.Excel.Audit
         private const int MaxDependentsPerLevel = 60;
         private const int MaxTotalTraceNodes = 2000;
 
-        private struct CellCoord
+        internal struct CellCoord : IEquatable<CellCoord>
         {
             public int SheetIndex;
             public int Row;
             public int Col;
+
+            public bool Equals(CellCoord other)
+            {
+                return SheetIndex == other.SheetIndex && Row == other.Row && Col == other.Col;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is CellCoord other && Equals(other);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = SheetIndex;
+                    h = (h * 397) ^ Row;
+                    h = (h * 397) ^ Col;
+                    return h;
+                }
+            }
         }
 
-        private struct RangeDependency
+        internal struct RangeDependency
         {
             public int StartRow;
             public int StartCol;
@@ -40,11 +61,13 @@ namespace OKO.Core.Excel.Audit
             public int DepCol;
         }
 
-        private sealed class ReverseDependencyIndex
+        public sealed class ReverseDependencyIndex
         {
-            public Dictionary<string, int> SheetIndexByName;
-            public Dictionary<long, List<CellCoord>>[] PointDependentsBySheet;
-            public List<RangeDependency>[] RangeDependentsBySheet;
+            internal Dictionary<string, int> SheetIndexByName;
+            internal Dictionary<long, List<CellCoord>>[] PointDependentsBySheet;
+            internal Dictionary<int, List<RangeDependency>>[] SingleRowRangesBySheet;
+            internal Dictionary<int, List<RangeDependency>>[] SingleColRangesBySheet;
+            internal List<RangeDependency>[] MultiAreaRangesBySheet;
         }
 
         public static TraceTreeNode Trace(
@@ -53,7 +76,8 @@ namespace OKO.Core.Excel.Audit
             int row,
             int col,
             TraceDirection direction,
-            int maxDepth = 5)
+            int maxDepth = 5,
+            ReverseDependencyIndex prebuiltReverseIndex = null)
         {
             if (snapshot == null || string.IsNullOrWhiteSpace(sheetName) || row < 1 || col < 1)
             {
@@ -89,7 +113,7 @@ namespace OKO.Core.Excel.Audit
             }
             else
             {
-                var reverseIndex = BuildReverseDependencyIndex(snapshot);
+                var reverseIndex = prebuiltReverseIndex ?? BuildReverseDependencyIndex(snapshot);
                 ExpandDependents(snapshot, root, row, col, reverseIndex, ancestry, maxDepth, ref totalNodes);
             }
 
@@ -328,14 +352,18 @@ namespace OKO.Core.Excel.Audit
             }
         }
 
-        private static ReverseDependencyIndex BuildReverseDependencyIndex(WorkbookSnapshot snapshot)
+        public static ReverseDependencyIndex BuildReverseDependencyIndex(
+            WorkbookSnapshot snapshot,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             int sheetCount = snapshot.Sheets.Count;
             var index = new ReverseDependencyIndex
             {
                 SheetIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
                 PointDependentsBySheet = new Dictionary<long, List<CellCoord>>[sheetCount],
-                RangeDependentsBySheet = new List<RangeDependency>[sheetCount]
+                SingleRowRangesBySheet = new Dictionary<int, List<RangeDependency>>[sheetCount],
+                SingleColRangesBySheet = new Dictionary<int, List<RangeDependency>>[sheetCount],
+                MultiAreaRangesBySheet = new List<RangeDependency>[sheetCount]
             };
 
             for (int si = 0; si < sheetCount; si++)
@@ -345,7 +373,9 @@ namespace OKO.Core.Excel.Audit
                     index.SheetIndexByName[snapshot.Sheets[si].Name] = si;
                 }
                 index.PointDependentsBySheet[si] = new Dictionary<long, List<CellCoord>>();
-                index.RangeDependentsBySheet[si] = new List<RangeDependency>();
+                index.SingleRowRangesBySheet[si] = new Dictionary<int, List<RangeDependency>>();
+                index.SingleColRangesBySheet[si] = new Dictionary<int, List<RangeDependency>>();
+                index.MultiAreaRangesBySheet[si] = new List<RangeDependency>();
             }
 
             var parsedNames = new Dictionary<DefinedNameSnapshot, ParsedFormulaInfo>();
@@ -353,7 +383,7 @@ namespace OKO.Core.Excel.Audit
             {
                 if (dn != null && !string.IsNullOrWhiteSpace(dn.RefersTo) && dn.RefersTo.StartsWith("=", StringComparison.Ordinal))
                 {
-                    parsedNames[dn] = ExcelFormulaReferenceParser.Parse(dn.RefersTo);
+                    parsedNames[dn] = WorkbookRiskAnalyzer.GetOrParseFormula(dn.RefersTo, parseCache);
                 }
             }
 
@@ -365,7 +395,7 @@ namespace OKO.Core.Excel.Audit
                 {
                     if (!cell.HasFormula) continue;
                     visitedDn.Clear();
-                    var parsed = ExcelFormulaReferenceParser.Parse(cell.Formula);
+                    var parsed = WorkbookRiskAnalyzer.GetOrParseFormula(cell.Formula, parseCache);
                     IndexFormulaDependencies(snapshot, sheet.Name, depSi, cell.Row, cell.Col, parsed, parsedNames, index, visitedDn, depth: 0);
                 }
             }
@@ -418,8 +448,7 @@ namespace OKO.Core.Excel.Audit
                     }
                     else
                     {
-                        // Store 1 compact 28-byte bounding-box struct per range (NEVER expand into 1,000 strings!)
-                        index.RangeDependentsBySheet[tsi].Add(new RangeDependency
+                        var rg = new RangeDependency
                         {
                             StartRow = r.StartRow,
                             StartCol = r.StartCol,
@@ -428,7 +457,32 @@ namespace OKO.Core.Excel.Audit
                             DepSheetIndex = depSi,
                             DepRow = depRow,
                             DepCol = depCol
-                        });
+                        };
+                        if (r.StartRow == r.EndRow)
+                        {
+                            var rowMap = index.SingleRowRangesBySheet[tsi];
+                            if (!rowMap.TryGetValue(r.StartRow, out var list))
+                            {
+                                list = new List<RangeDependency>();
+                                rowMap[r.StartRow] = list;
+                            }
+                            list.Add(rg);
+                        }
+                        else if (r.StartCol == r.EndCol)
+                        {
+                            var colMap = index.SingleColRangesBySheet[tsi];
+                            if (!colMap.TryGetValue(r.StartCol, out var list))
+                            {
+                                list = new List<RangeDependency>();
+                                colMap[r.StartCol] = list;
+                            }
+                            list.Add(rg);
+                        }
+                        else
+                        {
+                            // Store 1 compact 28-byte bounding-box struct per 2D range
+                            index.MultiAreaRangesBySheet[tsi].Add(rg);
+                        }
                     }
                 }
             }
@@ -458,28 +512,50 @@ namespace OKO.Core.Excel.Audit
             if (!index.SheetIndexByName.TryGetValue(node.SheetName, out int tsi)) return;
 
             var matched = new List<CellCoord>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<CellCoord>();
 
             if (index.PointDependentsBySheet[tsi].TryGetValue(SheetSnapshot.CellKey(row, col), out var pts))
             {
-                foreach (var p in pts)
+                for (int i = 0; i < pts.Count; i++)
                 {
-                    string k = p.SheetIndex + ":" + p.Row + ":" + p.Col;
-                    if (seen.Add(k)) matched.Add(p);
+                    if (seen.Add(pts[i])) matched.Add(pts[i]);
                 }
             }
 
-            var ranges = index.RangeDependentsBySheet[tsi];
+            if (index.SingleRowRangesBySheet[tsi].TryGetValue(row, out var rowRanges))
+            {
+                for (int i = 0; i < rowRanges.Count; i++)
+                {
+                    var rg = rowRanges[i];
+                    if (col >= rg.StartCol && col <= rg.EndCol)
+                    {
+                        var coord = new CellCoord { SheetIndex = rg.DepSheetIndex, Row = rg.DepRow, Col = rg.DepCol };
+                        if (seen.Add(coord)) matched.Add(coord);
+                    }
+                }
+            }
+
+            if (index.SingleColRangesBySheet[tsi].TryGetValue(col, out var colRanges))
+            {
+                for (int i = 0; i < colRanges.Count; i++)
+                {
+                    var rg = colRanges[i];
+                    if (row >= rg.StartRow && row <= rg.EndRow)
+                    {
+                        var coord = new CellCoord { SheetIndex = rg.DepSheetIndex, Row = rg.DepRow, Col = rg.DepCol };
+                        if (seen.Add(coord)) matched.Add(coord);
+                    }
+                }
+            }
+
+            var ranges = index.MultiAreaRangesBySheet[tsi];
             for (int i = 0; i < ranges.Count; i++)
             {
                 var rg = ranges[i];
                 if (row >= rg.StartRow && row <= rg.EndRow && col >= rg.StartCol && col <= rg.EndCol)
                 {
-                    string k = rg.DepSheetIndex + ":" + rg.DepRow + ":" + rg.DepCol;
-                    if (seen.Add(k))
-                    {
-                        matched.Add(new CellCoord { SheetIndex = rg.DepSheetIndex, Row = rg.DepRow, Col = rg.DepCol });
-                    }
+                    var coord = new CellCoord { SheetIndex = rg.DepSheetIndex, Row = rg.DepRow, Col = rg.DepCol };
+                    if (seen.Add(coord)) matched.Add(coord);
                 }
             }
 

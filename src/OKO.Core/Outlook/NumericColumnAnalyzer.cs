@@ -12,64 +12,95 @@ namespace OKO.Core.Outlook
     }
 
     /// <summary>
-    /// Classifies table columns for Classic Outlook draft table formatting.
+    /// Classifies table columns for cross-host numeric alignment (Word, PowerPoint, Classic Outlook).
     /// Right-aligns genuine numeric/amount columns while strictly preserving:
     /// - Columns labelled as ID, Account, Code, Ref, Reference, Year, FY, BSB, ABN, ACN, Phone, Date, Number/No.
     /// - Leading-zero account/reference identifiers (e.g., "001245") and bare 4-digit calendar year columns.
     /// - Mixed text-and-amount columns (including "N/A", which marks a column as text).
-    /// - Only empty cells, "-", en dash "–", em dash "—", and "nil" count as neutral placeholders.
+    /// - Only empty cells, "-", en dash, em dash, and "nil" count as neutral placeholders.
     /// </summary>
     public static class NumericColumnAnalyzer
     {
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+        private static readonly char[] ControlTrimChars = { '\r', '\n', '\a' };
+
         private static readonly Regex IdentifierHeaderRegex = new Regex(
             @"(?:^|\b)(?:(?:id|ids|identifier|account|acct|acc|code|codes|ref|reference|year|years|yr|fy|calendar\s*year|tax\s*year|bsb|abn|acn|tfn|ssn|ein|iban|swift|phone|tel|mobile|fax|postcode|zip|date|period|num|number|ticket)(?:\b|$)|(?:ref\.|no\.|invoice\s*#|order\s*#|case\s*#)(?=$|\s|[\(\)\[\]:;,/\\-]))",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            RegexTimeout);
 
-        // Strictly empty, '-', en dash, em dash, or 'nil' (N/A marks a column as text)
         private static readonly Regex NeutralPlaceholderRegex = new Regex(
             @"^(?:[-–—]+|nil)$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            RegexTimeout);
 
-        // Matches signed or parenthesised numeric/currency/percentage amounts (known ISO currency code or $, €, £, ¥; supports k/m/b/bn/t)
+        // Matches signed or parenthesised numeric/currency/percentage amounts without nested optional whitespace quantifiers
         private static readonly Regex GenuineAmountRegex = new Regex(
-            @"^(?:\(\s*)?(?:[-+−]\s*)?(?:(?:(?:AUD|USD|EUR|GBP|NZD|CAD|SGD|HKD|JPY|CHF|CNY|RMB|INR|ZAR|SEK|NOK|DKK|KRW|MYR|THB|IDR|PHP|BRL|MXN)\s+)|(?:A|AU|US|NZ|CA|HK|SG)?\$|£|€|¥)?\s*(?<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:bn|BN|[kmbtKMBT]|%|\s*bps|\s*DR|\s*CR)?(?:\s*\))?$",
-            RegexOptions.Compiled);
+            @"^(?:\(\s*)?(?:[-+−]\s*)?(?:(?:(?:AUD|USD|EUR|GBP|NZD|CAD|SGD|HKD|JPY|CHF|CNY|RMB|INR|ZAR|SEK|NOK|DKK|KRW|MYR|THB|IDR|PHP|BRL|MXN)\s+)|(?:A|AU|US|NZ|CA|HK|SG)?\$|£|€|¥)?\s*(?<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*(?:bn|BN|[kmbtKMBT]|%|bps|DR|CR))?(?:\s*\))?$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            RegexTimeout);
 
-        // Reject 4-digit plain years (e.g. 2024, 2025, 2026) when unformatted (no currency/sign/decimal/comma)
-        private static readonly Regex BareFourDigitYearRegex = new Regex(@"^(?:19|20)\d{2}$", RegexOptions.Compiled);
+        // Allowed prefix strictly before '(' in accounting bracketed negatives like "$(4,273)", "AUD (120)", "-(4,273)"
+        private static readonly Regex ValidBracketPrefixRegex = new Regex(
+            @"^(?:[-+−]\s*)?(?:(?:AUD|USD|EUR|GBP|NZD|CAD|SGD|HKD|JPY|CHF|CNY|RMB|INR|ZAR|SEK|NOK|DKK|KRW|MYR|THB|IDR|PHP|BRL|MXN)|(?:A|AU|US|NZ|CA|HK|SG)?\$|£|€|¥)?$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            RegexTimeout);
+
+        private static readonly Regex BareFourDigitYearRegex = new Regex(
+            @"^(?:19|20)\d{2}$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            RegexTimeout);
 
         public static bool IsIdentifierHeader(string headerText)
         {
             if (string.IsNullOrWhiteSpace(headerText)) return false;
             string cleaned = TableCleanupLogic.TrimLeadingPastedWhitespace(headerText).Trim();
-            return IdentifierHeaderRegex.IsMatch(cleaned);
+            if (cleaned.Length > 128) return false;
+            try { return IdentifierHeaderRegex.IsMatch(cleaned); }
+            catch (RegexMatchTimeoutException) { return false; }
         }
 
         public static bool IsNeutralPlaceholder(string cellText)
         {
             if (string.IsNullOrWhiteSpace(cellText)) return true;
-            string cleaned = CleanCellValue(cellText);
-            return cleaned.Length == 0 || NeutralPlaceholderRegex.IsMatch(cleaned);
+            return IsNeutralPlaceholderCleaned(CleanCellValue(cellText));
         }
 
         public static bool IsLeadingZeroIdentifier(string cellText)
         {
-            string cleaned = CleanCellValue(cellText);
-            if (cleaned.Length < 2) return false;
-            return cleaned[0] == '0' && char.IsDigit(cleaned[1]);
+            return IsLeadingZeroCleaned(CleanCellValue(cellText));
         }
 
         public static bool IsGenuineNumericAmount(string cellText)
         {
-            string cleaned = CleanCellValue(cellText);
-            if (cleaned.Length == 0) return false;
-            if (IsLeadingZeroIdentifier(cleaned)) return false;
+            return IsGenuineNumericAmountCleaned(CleanCellValue(cellText));
+        }
 
-            bool startsOpen = cleaned.StartsWith("(", StringComparison.Ordinal);
-            bool endsClose = cleaned.EndsWith(")", StringComparison.Ordinal);
+        private static bool IsNeutralPlaceholderCleaned(string cleaned)
+        {
+            if (cleaned.Length == 0) return true;
+            if (cleaned.Length > 16) return false;
+            try { return NeutralPlaceholderRegex.IsMatch(cleaned); }
+            catch (RegexMatchTimeoutException) { return false; }
+        }
+
+        private static bool IsLeadingZeroCleaned(string cleaned)
+        {
+            return cleaned.Length >= 2 && cleaned[0] == '0' && char.IsDigit(cleaned[1]);
+        }
+
+        private static bool IsGenuineNumericAmountCleaned(string cleaned)
+        {
+            if (cleaned.Length == 0 || cleaned.Length > 64) return false;
+            if (IsLeadingZeroCleaned(cleaned)) return false;
+
+            bool startsOpen = cleaned[0] == '(';
+            bool endsClose = cleaned[cleaned.Length - 1] == ')';
             if (startsOpen != endsClose) return false;
 
-            Match m = GenuineAmountRegex.Match(cleaned);
+            Match m;
+            try { m = GenuineAmountRegex.Match(cleaned); }
+            catch (RegexMatchTimeoutException) { return false; }
             if (!m.Success) return false;
 
             string numCore = m.Groups["num"].Value;
@@ -104,14 +135,14 @@ namespace OKO.Core.Outlook
             int nonNumericCount = 0;
             int bareYearCount = 0;
 
-            foreach (string raw in dataCells)
+            for (int i = 0; i < dataCells.Count; i++)
             {
-                if (IsNeutralPlaceholder(raw))
+                string cleaned = CleanCellValue(dataCells[i]);
+                if (IsNeutralPlaceholderCleaned(cleaned))
                 {
                     continue;
                 }
-                string cleaned = CleanCellValue(raw);
-                if (IsLeadingZeroIdentifier(cleaned))
+                if (IsLeadingZeroCleaned(cleaned))
                 {
                     return new ColumnAlignmentDecision
                     {
@@ -120,10 +151,10 @@ namespace OKO.Core.Outlook
                         Reason = $"Contains leading-zero identifier '{cleaned}'."
                     };
                 }
-                if (IsGenuineNumericAmount(cleaned))
+                if (IsGenuineNumericAmountCleaned(cleaned))
                 {
                     numericCount++;
-                    if (BareFourDigitYearRegex.IsMatch(cleaned))
+                    if (cleaned.Length == 4 && BareFourDigitYearRegex.IsMatch(cleaned))
                     {
                         bareYearCount++;
                     }
@@ -175,14 +206,29 @@ namespace OKO.Core.Outlook
         /// <summary>
         /// Returns true when a cell displays a negative/accounting amount enclosed in parentheses,
         /// e.g. "(4,273)", "$(4,273.50)", "AUD (120)", or "(12.5%)".
+        /// Rejects text headers or footnote labels like "Note (1)", "FY (2026)", or "Total (100)".
         /// </summary>
         public static bool IsBracketedNegative(string rawText)
         {
             string cleaned = CleanCellValue(rawText);
-            if (cleaned.Length < 3) return false;
+            if (cleaned.Length < 3 || cleaned.Length > 64) return false;
             int openIdx = cleaned.IndexOf('(');
             int closeIdx = cleaned.LastIndexOf(')');
             if (openIdx < 0 || closeIdx <= openIdx + 1) return false;
+
+            // Prefix before '(' must be empty or strictly a valid sign/currency prefix (never prose like "Note" or "FY")
+            string before = cleaned.Substring(0, openIdx).Trim();
+            if (before.Length > 0)
+            {
+                try
+                {
+                    if (!ValidBracketPrefixRegex.IsMatch(before)) return false;
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    return false;
+                }
+            }
 
             string after = cleaned.Substring(closeIdx + 1).Trim();
             if (after.Length > 0 && after != "%" && !string.Equals(after, "bps", StringComparison.OrdinalIgnoreCase))
@@ -192,7 +238,7 @@ namespace OKO.Core.Outlook
 
             string inside = cleaned.Substring(openIdx + 1, closeIdx - openIdx - 1).Trim();
             if (inside.Length == 0) return false;
-            return IsGenuineNumericAmount(inside) || IsGenuineNumericAmount("(" + inside + ")");
+            return IsGenuineNumericAmountCleaned(inside) || IsGenuineNumericAmountCleaned("(" + inside + ")");
         }
 
         /// <summary>
@@ -222,7 +268,9 @@ namespace OKO.Core.Outlook
         private static string CleanCellValue(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return string.Empty;
-            string s = raw.Replace("\r", string.Empty).Replace("\n", string.Empty).Replace("\a", string.Empty);
+            string s = raw.IndexOfAny(ControlTrimChars) >= 0
+                ? raw.Replace("\r", string.Empty).Replace("\n", string.Empty).Replace("\a", string.Empty)
+                : raw;
             return TableCleanupLogic.TrimLeadingPastedWhitespace(s).Trim();
         }
     }

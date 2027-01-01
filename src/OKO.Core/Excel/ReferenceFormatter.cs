@@ -28,7 +28,22 @@ namespace OKO.Core.Excel
             {
                 throw new ArgumentException("Sheet name cannot be empty.", nameof(sheetName));
             }
+            if (!quoteSheetName && StartsWithFormulaTrigger(sheetName))
+            {
+                return QuoteSheetName(sheetName);
+            }
             return quoteSheetName ? QuoteSheetName(sheetName) : sheetName;
+        }
+
+        private static bool StartsWithFormulaTrigger(string value)
+        {
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (char.IsWhiteSpace(c)) continue;
+                return c == '=' || c == '+' || c == '-' || c == '@' || c == '|';
+            }
+            return false;
         }
 
         public static string ToRelativeAddress(string address)
@@ -192,7 +207,10 @@ namespace OKO.Core.Excel
         {
             string clip = (clipboardText ?? string.Empty).Trim();
             string cachedRef = (lastCopiedSheetRef ?? string.Empty).Trim();
-            string cachedUrl = (lastCopiedRangeUrl ?? string.Empty).Trim();
+            string rawCachedUrl = (lastCopiedRangeUrl ?? string.Empty).Trim();
+            string cachedUrl = IsSafeWorkbookOrCloudLinkUrl(rawCachedUrl, activeCloudWorkbookHost, out _)
+                ? rawCachedUrl
+                : string.Empty;
 
             bool clipMatchesCachedUrl = !string.IsNullOrEmpty(clip) && !string.IsNullOrEmpty(cachedUrl) &&
                 string.Equals(clip, cachedUrl, StringComparison.OrdinalIgnoreCase);
@@ -226,7 +244,7 @@ namespace OKO.Core.Excel
                     return clip;
                 }
                 // Unsafe scheme (http://, file://host/share, javascript:, etc.) -> fall back to cached OKO copy only
-                return BuildCachedPayload(cachedRef, cachedUrl, lastCopyWasRefAndLink);
+                return BuildCachedPayload(cachedRef, cachedUrl, lastCopyWasRefAndLink, activeCloudWorkbookHost);
             }
 
             // Case 3: Clipboard holds verified Excel sheet/cell reference text (e.g. from CopySheetRef or multi-area)
@@ -245,22 +263,25 @@ namespace OKO.Core.Excel
                 }
                 // Clipboard holds ordinary non-reference text (e.g. a password or prose) ->
                 // NEVER silently paste arbitrary text; use cached OKO reference if available, else return empty so caller warns!
-                return BuildCachedPayload(cachedRef, cachedUrl, lastCopyWasRefAndLink);
+                return BuildCachedPayload(cachedRef, cachedUrl, lastCopyWasRefAndLink, activeCloudWorkbookHost);
             }
 
             // Case 4: Clipboard empty/unreadable -> use cached OKO copy if available
-            return BuildCachedPayload(cachedRef, cachedUrl, lastCopyWasRefAndLink);
+            return BuildCachedPayload(cachedRef, cachedUrl, lastCopyWasRefAndLink, activeCloudWorkbookHost);
         }
 
-        private static string BuildCachedPayload(string cachedRef, string cachedUrl, bool lastCopyWasRefAndLink)
+        private static string BuildCachedPayload(string cachedRef, string cachedUrl, bool lastCopyWasRefAndLink, string activeCloudWorkbookHost)
         {
+            string safeUrl = IsSafeWorkbookOrCloudLinkUrl(cachedUrl, activeCloudWorkbookHost, out _)
+                ? cachedUrl
+                : string.Empty;
             if (!string.IsNullOrEmpty(cachedRef))
             {
-                return lastCopyWasRefAndLink && !string.IsNullOrEmpty(cachedUrl)
-                    ? cachedRef + Environment.NewLine + cachedUrl
+                return lastCopyWasRefAndLink && !string.IsNullOrEmpty(safeUrl)
+                    ? cachedRef + Environment.NewLine + safeUrl
                     : cachedRef;
             }
-            return !string.IsNullOrEmpty(cachedUrl) ? cachedUrl : string.Empty;
+            return safeUrl;
         }
 
         private static bool LooksLikeAnyUri(string value)
@@ -320,11 +341,16 @@ namespace OKO.Core.Excel
 
             if (isKnownOfficeHost) return true;
 
+            // If we know the active cloud workbook's host, do not allow unrelated third-party domains
+            // to spoof Office links merely by appending query parameters like ?nav= or ?sourcedoc=.
+            if (!string.IsNullOrWhiteSpace(activeCloudHost))
+            {
+                return false;
+            }
+
             // SharePoint On-Premises / custom vanity domains using Excel Online link signatures
             string pathAndQuery = uri.PathAndQuery ?? string.Empty;
             return pathAndQuery.IndexOf("/:x:/", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   pathAndQuery.IndexOf("&nav=", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   pathAndQuery.IndexOf("?nav=", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    pathAndQuery.IndexOf("sourcedoc=", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 

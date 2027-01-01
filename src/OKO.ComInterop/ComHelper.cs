@@ -54,6 +54,42 @@ namespace OKO.ComInterop
             }
         }
 
+        /// <summary>
+        /// O(1) COM identity set for deduplicating merged PowerPoint/Word cells without O(N^2) SameComIdentity scans.
+        /// Uses canonical IUnknown pointers for live COM RCWs and reference identity for managed test fakes.
+        /// </summary>
+        public sealed class ComIdentitySet
+        {
+            private readonly System.Collections.Generic.HashSet<IntPtr> _comPointers = new System.Collections.Generic.HashSet<IntPtr>();
+            private readonly System.Collections.Generic.HashSet<object> _managedRefs = new System.Collections.Generic.HashSet<object>(ReferenceEqualityComparer.Instance);
+
+            public bool Add(object obj)
+            {
+                if (obj == null) return false;
+                if (Marshal.IsComObject(obj))
+                {
+                    IntPtr unk = IntPtr.Zero;
+                    try
+                    {
+                        unk = Marshal.GetIUnknownForObject(obj);
+                        return _comPointers.Add(unk);
+                    }
+                    finally
+                    {
+                        if (unk != IntPtr.Zero) Marshal.Release(unk);
+                    }
+                }
+                return _managedRefs.Add(obj);
+            }
+
+            private sealed class ReferenceEqualityComparer : System.Collections.Generic.IEqualityComparer<object>
+            {
+                public static readonly ReferenceEqualityComparer Instance = new ReferenceEqualityComparer();
+                public new bool Equals(object x, object y) => ReferenceEquals(x, y);
+                public int GetHashCode(object obj) => obj == null ? 0 : RuntimeHelpers.GetHashCode(obj);
+            }
+        }
+
         public static string ReadEmbeddedResource(Assembly assembly, string resourceSuffix)
         {
             string[] names = assembly.GetManifestResourceNames();

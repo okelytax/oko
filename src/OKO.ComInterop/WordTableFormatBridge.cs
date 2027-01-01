@@ -115,6 +115,7 @@ namespace OKO.ComInterop
             };
 
             var cells = new List<SampledCellStyle>();
+            int tblNesting = ReadTableNestingLevel(tbl);
             bool usedRangeCells = false;
             try
             {
@@ -123,6 +124,7 @@ namespace OKO.ComInterop
                 {
                     foreach (dynamic cell in allCells)
                     {
+                        if (ReadCellNestingLevel(cell, tblNesting) != tblNesting) continue;
                         int rIdx = 1, colIdx = 1;
                         try { rIdx = Convert.ToInt32(cell.RowIndex); } catch { }
                         try { colIdx = Convert.ToInt32(cell.ColumnIndex); } catch { }
@@ -353,61 +355,11 @@ namespace OKO.ComInterop
                 ApplyComBorder(tbl, WdBorderVertical, preset.Borders.InsideV);
             }
 
-            bool uniformGrid = IsUniformGrid(tbl, rowCount, colCount);
-
-            // 4. Determine whether Total Row applies to Row N
-            bool applyTotalRow = false;
-            if (rowCount >= 3 && preset.HasDistinctTotalRow && preset.TotalRow != null && opts.TotalRowMode != TotalRowApplyMode.Never)
-            {
-                if (opts.TotalRowMode == TotalRowApplyMode.Always)
-                {
-                    applyTotalRow = true;
-                }
-                else
-                {
-                    applyTotalRow = DetectTargetTotalRow(tbl, rowCount);
-                }
-            }
-
-            // 5. Smart numeric column classification (reuses OKO NumericColumnAnalyzer)
-            var rightAlignCols = new HashSet<int>();
-            var bracketSpacingCols = new HashSet<int>();
-            if (opts.SmartNumericAlignment && uniformGrid && rowCount >= 2)
-            {
-                int dataEndRow = applyTotalRow && rowCount >= 3 ? rowCount - 1 : rowCount;
-                for (int c = 1; c <= colCount; c++)
-                {
-                    string header = string.Empty;
-                    try { header = Convert.ToString(tbl.Cell(1, c).Range.Text) ?? string.Empty; } catch { }
-                    var dataVals = new List<string>();
-                    for (int r = 2; r <= dataEndRow; r++)
-                    {
-                        try { dataVals.Add(Convert.ToString(tbl.Cell(r, c).Range.Text) ?? string.Empty); } catch { }
-                    }
-                    if (NumericColumnAnalyzer.ClassifyColumn(c, header, dataVals).ShouldRightAlign)
-                    {
-                        rightAlignCols.Add(c);
-                        var allColVals = new List<string>(dataVals);
-                        if (applyTotalRow && rowCount > dataEndRow)
-                        {
-                            try { allColVals.Add(Convert.ToString(tbl.Cell(rowCount, c).Range.Text) ?? string.Empty); } catch { }
-                        }
-                        if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(allColVals))
-                        {
-                            bracketSpacingCols.Add(c);
-                        }
-                    }
-                }
-            }
-
-            string defaultPresetFont = !string.IsNullOrWhiteSpace(preset.BodyOddRow?.FontName)
-                ? preset.BodyOddRow.FontName
-                : preset.HeaderRow?.FontName;
-            float defaultPresetSize = preset.BodyOddRow?.FontSizePt ?? preset.HeaderRow?.FontSizePt ?? 0f;
-
-            // 6. Apply row-by-row and cell-by-cell
-            // Prefer tbl.Range.Cells so tables with vertically merged cells never fail with Word Error 5991 on tbl.Rows[rIdx]!
-            var targetCells = new List<Tuple<int, int, object>>();
+            // Collect direct-level cells ONCE (filtering out nested child-table cells by NestingLevel)
+            // and capture text in one pass to eliminate O(R^2 * C) tbl.Cell(r, c) COM round-trips!
+            int tblNesting = ReadTableNestingLevel(tbl);
+            var targetCells = new List<Tuple<int, int, object, string>>();
+            var rowCellCounts = new Dictionary<int, int>();
             try
             {
                 dynamic allCells = tbl.Range.Cells;
@@ -415,10 +367,17 @@ namespace OKO.ComInterop
                 {
                     foreach (dynamic cell in allCells)
                     {
+                        if (ReadCellNestingLevel(cell, tblNesting) != tblNesting) continue;
                         int rIdx = 1, colIdx = 1;
                         try { rIdx = Convert.ToInt32(cell.RowIndex); } catch { }
                         try { colIdx = Convert.ToInt32(cell.ColumnIndex); } catch { }
-                        targetCells.Add(Tuple.Create(rIdx, colIdx, (object)cell));
+                        string txt = string.Empty;
+                        if (opts.SmartNumericAlignment || (rowCount >= 3 && rIdx == rowCount))
+                        {
+                            try { txt = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                        }
+                        targetCells.Add(Tuple.Create(rIdx, colIdx, (object)cell, txt));
+                        rowCellCounts[rIdx] = rowCellCounts.TryGetValue(rIdx, out int rc) ? rc + 1 : 1;
                     }
                 }
             }
@@ -437,18 +396,106 @@ namespace OKO.ComInterop
                             cFallback++;
                             int colIdx = cFallback;
                             try { colIdx = Convert.ToInt32(cell.ColumnIndex); } catch { }
-                            targetCells.Add(Tuple.Create(rIdx, colIdx, (object)cell));
+                            string txt = string.Empty;
+                            if (opts.SmartNumericAlignment || (rowCount >= 3 && rIdx == rowCount))
+                            {
+                                try { txt = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                            }
+                            targetCells.Add(Tuple.Create(rIdx, colIdx, (object)cell, txt));
+                            rowCellCounts[rIdx] = rowCellCounts.TryGetValue(rIdx, out int rc) ? rc + 1 : 1;
                         }
                     }
                     catch { }
                 }
             }
 
+            bool uniformGrid = rowCellCounts.Count == rowCount;
+            if (uniformGrid)
+            {
+                foreach (var kv in rowCellCounts)
+                {
+                    if (kv.Value != colCount) { uniformGrid = false; break; }
+                }
+            }
+
+            // 4. Determine whether Total Row applies to Row N (using already-collected last-row cells!)
+            bool applyTotalRow = false;
+            if (rowCount >= 3 && preset.HasDistinctTotalRow && preset.TotalRow != null && opts.TotalRowMode != TotalRowApplyMode.Never)
+            {
+                if (opts.TotalRowMode == TotalRowApplyMode.Always)
+                {
+                    applyTotalRow = true;
+                }
+                else
+                {
+                    applyTotalRow = DetectTargetTotalRowFromCollected(targetCells, rowCount);
+                }
+            }
+
+            // 5. Smart numeric column classification in pure C# from collected texts (zero extra COM calls!)
+            var rightAlignCols = new HashSet<int>();
+            var bracketSpacingCols = new HashSet<int>();
+            if (opts.SmartNumericAlignment && uniformGrid && rowCount >= 2)
+            {
+                int dataEndRow = applyTotalRow && rowCount >= 3 ? rowCount - 1 : rowCount;
+                var headersByCol = new Dictionary<int, string>();
+                var dataByCol = new Dictionary<int, List<string>>();
+                var totalByCol = new Dictionary<int, string>();
+
+                for (int i = 0; i < targetCells.Count; i++)
+                {
+                    var t = targetCells[i];
+                    if (t.Item1 == 1)
+                    {
+                        headersByCol[t.Item2] = t.Item4;
+                    }
+                    else if (t.Item1 >= 2 && t.Item1 <= dataEndRow)
+                    {
+                        if (!dataByCol.TryGetValue(t.Item2, out var list))
+                        {
+                            list = new List<string>();
+                            dataByCol[t.Item2] = list;
+                        }
+                        list.Add(t.Item4);
+                    }
+                    else if (applyTotalRow && t.Item1 == rowCount)
+                    {
+                        totalByCol[t.Item2] = t.Item4;
+                    }
+                }
+
+                for (int c = 1; c <= colCount; c++)
+                {
+                    headersByCol.TryGetValue(c, out string header);
+                    if (!dataByCol.TryGetValue(c, out var dataVals)) dataVals = new List<string>();
+                    if (NumericColumnAnalyzer.ClassifyColumn(c, header ?? string.Empty, dataVals).ShouldRightAlign)
+                    {
+                        rightAlignCols.Add(c);
+                        bool hasBracket = NumericColumnAnalyzer.ColumnHasBracketedNegatives(dataVals);
+                        if (!hasBracket && totalByCol.TryGetValue(c, out string totText) && NumericColumnAnalyzer.IsBracketedNegative(totText))
+                        {
+                            hasBracket = true;
+                        }
+                        if (hasBracket)
+                        {
+                            bracketSpacingCols.Add(c);
+                        }
+                    }
+                }
+            }
+
+            string defaultPresetFont = !string.IsNullOrWhiteSpace(preset.BodyOddRow?.FontName)
+                ? preset.BodyOddRow.FontName
+                : preset.HeaderRow?.FontName;
+            float defaultPresetSize = preset.BodyOddRow?.FontSizePt ?? preset.HeaderRow?.FontSizePt ?? 0f;
+
+            // 6. Apply row-by-row and cell-by-cell
             foreach (var cellTuple in targetCells)
             {
                 int rIdx = cellTuple.Item1;
                 int colIdx = cellTuple.Item2;
                 dynamic cell = cellTuple.Item3;
+                string cText = cellTuple.Item4;
                 bool isHeader = rIdx == 1;
                 bool isTotal = !isHeader && applyTotalRow && rIdx == rowCount;
                 TableZoneSpec rowZone = isHeader
@@ -502,17 +549,16 @@ namespace OKO.ComInterop
                 {
                     try
                     {
-                        cell.Range.ParagraphFormat.Alignment = 2; // wdAlignParagraphRight
-                        string cText = string.Empty;
-                        try { cText = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                        dynamic pf = cell.Range.ParagraphFormat;
+                        pf.Alignment = 2; // wdAlignParagraphRight
                         if (bracketSpacingCols.Contains(colIdx) && !NumericColumnAnalyzer.IsBracketedNegative(cText))
                         {
                             float fs = ReadWordCellFontSizePt(cell, defaultPresetSize > 0f ? defaultPresetSize : fallbackFontSizePt);
-                            cell.Range.ParagraphFormat.RightIndent = NumericColumnAnalyzer.ComputeBracketRightIndentPt(fs);
+                            pf.RightIndent = NumericColumnAnalyzer.ComputeBracketRightIndentPt(fs);
                         }
                         else
                         {
-                            cell.Range.ParagraphFormat.RightIndent = 0f;
+                            pf.RightIndent = 0f;
                         }
                     }
                     catch { }
@@ -532,6 +578,7 @@ namespace OKO.ComInterop
             try { colCount = Convert.ToInt32(tbl.Columns.Count); } catch { }
 
             var targetCells = new List<Tuple<int, object, string>>();
+            int tblNesting = ReadTableNestingLevel(tbl);
             int maxCol = colCount;
             try
             {
@@ -540,6 +587,7 @@ namespace OKO.ComInterop
                 {
                     foreach (dynamic cell in allCells)
                     {
+                        if (ReadCellNestingLevel(cell, tblNesting) != tblNesting) continue;
                         int cIdx = 1;
                         try { cIdx = Convert.ToInt32(cell.ColumnIndex); } catch { }
                         if (cIdx > maxCol) maxCol = cIdx;
@@ -645,20 +693,22 @@ namespace OKO.ComInterop
         {
             dynamic rng = cell.Range;
 
-            // Shading
+            // Shading (cache cell.Shading once)
             if (opts.ApplyShading && zone != null)
             {
                 try
                 {
                     if (!string.IsNullOrWhiteSpace(zone.FillHex) && ColorPalette.TryParseHex(zone.FillHex, out Color fillColor))
                     {
-                        cell.Shading.Texture = 0;
-                        cell.Shading.BackgroundPatternColor = ColorPalette.ToOleColor(fillColor);
+                        dynamic shading = cell.Shading;
+                        shading.Texture = 0;
+                        shading.BackgroundPatternColor = ColorPalette.ToOleColor(fillColor);
                     }
                     else if (zone.ClearFill || (!isOverlay && string.IsNullOrWhiteSpace(zone.FillHex)))
                     {
-                        cell.Shading.Texture = 0;
-                        cell.Shading.BackgroundPatternColor = -16777216; // wdColorAutomatic (clear fill)
+                        dynamic shading = cell.Shading;
+                        shading.Texture = 0;
+                        shading.BackgroundPatternColor = -16777216; // wdColorAutomatic (clear fill)
                     }
                 }
                 catch { }
@@ -673,6 +723,8 @@ namespace OKO.ComInterop
                 if (zone.RightBorder != null && zone.RightBorder.IsExplicit) ApplyComBorder(cell, WdBorderRight, zone.RightBorder);
             }
 
+            dynamic pf = null;
+
             // Paragraph spacing (only apply captured SpaceBefore/SpaceAfter; do not clobber uncaptured document line spacing)
             if (opts.ApplyPaddingAndSpacing && !isOverlay && (zone?.SpaceBeforePt.HasValue == true || zone?.SpaceAfterPt.HasValue == true))
             {
@@ -680,7 +732,7 @@ namespace OKO.ComInterop
                 float spAfter = zone?.SpaceAfterPt ?? 0f;
                 try
                 {
-                    dynamic pf = rng.ParagraphFormat;
+                    pf = rng.ParagraphFormat;
                     pf.SpaceBefore = spBefore;
                     pf.SpaceAfter = spAfter;
                     pf.SpaceBeforeAuto = 0;
@@ -689,37 +741,45 @@ namespace OKO.ComInterop
                 catch { }
             }
 
-            // Font family & size
+            // Font family, size, emphasis, & colour (cache rng.Font once per cell!)
             string fontToApply = opts.ApplyFontFamily
                 ? (!string.IsNullOrWhiteSpace(zone?.FontName) ? zone.FontName : defaultPresetFont)
                 : (!isOverlay ? fallbackFontFamily : null);
-            if (!string.IsNullOrWhiteSpace(fontToApply))
-            {
-                try { rng.Font.Name = fontToApply; } catch { }
-            }
-
             float sizeToApply = opts.ApplyFontSize
                 ? (zone?.FontSizePt ?? defaultPresetSize)
                 : (!isOverlay ? fallbackFontSizePt : 0f);
-            if (sizeToApply > 0f)
-            {
-                try { rng.Font.Size = sizeToApply; } catch { }
-            }
+            bool needFontStyle = opts.ApplyTextStyle && zone != null &&
+                (zone.Bold.HasValue || zone.Italic.HasValue || !string.IsNullOrWhiteSpace(zone.TextColorHex));
 
-            // Text emphasis & colour
-            if (opts.ApplyTextStyle && zone != null)
+            if (!string.IsNullOrWhiteSpace(fontToApply) || sizeToApply > 0f || needFontStyle)
             {
-                if (zone.Bold.HasValue)
+                dynamic font = null;
+                try { font = rng.Font; } catch { }
+                if (font != null)
                 {
-                    try { rng.Font.Bold = zone.Bold.Value ? -1 : 0; } catch { }
-                }
-                if (zone.Italic.HasValue)
-                {
-                    try { rng.Font.Italic = zone.Italic.Value ? -1 : 0; } catch { }
-                }
-                if (!string.IsNullOrWhiteSpace(zone.TextColorHex) && ColorPalette.TryParseHex(zone.TextColorHex, out Color textColor))
-                {
-                    try { rng.Font.Color = ColorPalette.ToOleColor(textColor); } catch { }
+                    if (!string.IsNullOrWhiteSpace(fontToApply))
+                    {
+                        try { font.Name = fontToApply; } catch { }
+                    }
+                    if (sizeToApply > 0f)
+                    {
+                        try { font.Size = sizeToApply; } catch { }
+                    }
+                    if (opts.ApplyTextStyle && zone != null)
+                    {
+                        if (zone.Bold.HasValue)
+                        {
+                            try { font.Bold = zone.Bold.Value ? -1 : 0; } catch { }
+                        }
+                        if (zone.Italic.HasValue)
+                        {
+                            try { font.Italic = zone.Italic.Value ? -1 : 0; } catch { }
+                        }
+                        if (!string.IsNullOrWhiteSpace(zone.TextColorHex) && ColorPalette.TryParseHex(zone.TextColorHex, out Color textColor))
+                        {
+                            try { font.Color = ColorPalette.ToOleColor(textColor); } catch { }
+                        }
+                    }
                 }
             }
 
@@ -730,7 +790,12 @@ namespace OKO.ComInterop
                 {
                     int wdH = zone.HorizontalAlign.Value == HorizontalAlign.Left ? 0
                             : zone.HorizontalAlign.Value == HorizontalAlign.Center ? 1 : 2;
-                    try { rng.ParagraphFormat.Alignment = wdH; } catch { }
+                    try
+                    {
+                        if (pf == null) pf = rng.ParagraphFormat;
+                        pf.Alignment = wdH;
+                    }
+                    catch { }
                 }
                 if (zone.VerticalAlign.HasValue)
                 {
@@ -741,40 +806,31 @@ namespace OKO.ComInterop
             }
         }
 
-        private static bool DetectTargetTotalRow(dynamic tbl, int rowCount)
+        private static int ReadTableNestingLevel(dynamic tbl)
+        {
+            try { return Convert.ToInt32(tbl.NestingLevel); }
+            catch { return 1; }
+        }
+
+        private static int ReadCellNestingLevel(dynamic cell, int fallback)
+        {
+            try { return Convert.ToInt32(cell.NestingLevel); }
+            catch { return fallback; }
+        }
+
+        private static bool DetectTargetTotalRowFromCollected(List<Tuple<int, int, object, string>> targetCells, int rowCount)
         {
             var texts = new List<string>();
             int boldCells = 0;
             int textCells = 0;
             bool hasDistinctBorder = false;
-            var lastRowCells = new List<object>();
-            try
-            {
-                dynamic allCells = tbl.Range.Cells;
-                if (allCells != null)
-                {
-                    foreach (dynamic cell in allCells)
-                    {
-                        try { if (Convert.ToInt32(cell.RowIndex) == rowCount) lastRowCells.Add((object)cell); } catch { }
-                    }
-                }
-            }
-            catch { }
 
-            if (lastRowCells.Count == 0)
+            for (int i = 0; i < targetCells.Count; i++)
             {
-                try
-                {
-                    dynamic lastRow = tbl.Rows[rowCount];
-                    foreach (dynamic cell in lastRow.Cells) lastRowCells.Add((object)cell);
-                }
-                catch { }
-            }
-
-            foreach (dynamic cell in lastRowCells)
-            {
-                string txt = string.Empty;
-                try { txt = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                var item = targetCells[i];
+                if (item.Item1 != rowCount) continue;
+                dynamic cell = item.Item3;
+                string txt = item.Item4 ?? string.Empty;
                 texts.Add(txt);
                 string clean = txt.Replace("\r", "").Replace("\a", "").Trim();
                 if (clean.Length > 0)
@@ -1234,7 +1290,8 @@ namespace OKO.ComInterop
             if (lib.Presets != null && lib.Presets.Count > 0)
             {
                 sb.AppendFormat("<menuSeparator id=\"{0}SepPresets\" title=\"Saved Presets\" />", SanitizeXmlId(idPrefix));
-                for (int i = 0; i < lib.Presets.Count; i++)
+                int maxPresets = Math.Min(lib.Presets.Count, 100);
+                for (int i = 0; i < maxPresets; i++)
                 {
                     TableFormatPreset p = lib.Presets[i];
                     if (p == null || string.IsNullOrWhiteSpace(p.Name)) continue;

@@ -27,6 +27,10 @@ namespace OKO.Word
 
         private IRibbonUI _ribbon;
         private ComEventSubscription _wordSelectionEventSub;
+        private string _cachedTimeZoneId;
+        private TimeZoneInfo _cachedTimeZone;
+        private string _cachedTimeZoneLabelKey;
+        private string _cachedTimeZoneLabel;
         private bool _isPaintingCellColors;
         private bool _colorText = true;
         private bool _colorFill = false;
@@ -44,20 +48,48 @@ namespace OKO.Word
         public dynamic App => _app;
         public ProfileConfig Profile => _profile;
         public TablePresetStore TablePresets => _tablePresets;
-        public TimeZoneInfo ActiveTimeZone => TimeService.ResolveTimeZone(_settings.TimeZoneId);
-        public string ActiveTimeZoneLabel => TimeService.ResolveDisplayLabel(ActiveTimeZone, _settings.TimeZoneLabel);
+        public TimeZoneInfo ActiveTimeZone
+        {
+            get
+            {
+                string id = _settings.TimeZoneId ?? string.Empty;
+                if (_cachedTimeZone == null || !string.Equals(id, _cachedTimeZoneId, StringComparison.Ordinal))
+                {
+                    _cachedTimeZone = TimeService.ResolveTimeZone(id);
+                    _cachedTimeZoneId = id;
+                    _cachedTimeZoneLabel = null;
+                }
+                return _cachedTimeZone;
+            }
+        }
+        public string ActiveTimeZoneLabel
+        {
+            get
+            {
+                TimeZoneInfo tz = ActiveTimeZone;
+                string key = (tz?.Id ?? string.Empty) + "|" + (_settings.TimeZoneLabel ?? string.Empty);
+                if (_cachedTimeZoneLabel == null || !string.Equals(key, _cachedTimeZoneLabelKey, StringComparison.Ordinal))
+                {
+                    _cachedTimeZoneLabel = TimeService.ResolveDisplayLabel(tz, _settings.TimeZoneLabel);
+                    _cachedTimeZoneLabelKey = key;
+                }
+                return _cachedTimeZoneLabel;
+            }
+        }
         public string GetTimeButtonLabel() => $"Time ({ActiveTimeZoneLabel})";
         public bool HasValidBulletPreset => _profile.HasValidBulletPreset;
         public bool HasBrandProfile => _profile.HasBrandProfile;
 
         public string GetProfileGroupLabel()
         {
-            return string.IsNullOrWhiteSpace(_profile.Label) ? "Profile Colours" : _profile.Label;
+            string raw = string.IsNullOrWhiteSpace(_profile.Label) ? "Profile Colours" : _profile.Label;
+            return raw.Replace("&", "&&");
         }
 
         public string GetSwatchLabel(string tag)
         {
-            return Enum.TryParse(tag, true, out SwatchKind kind) ? _profile.GetSwatchLabel(kind) : tag;
+            string raw = Enum.TryParse(tag, true, out SwatchKind kind) ? _profile.GetSwatchLabel(kind) : tag;
+            return (raw ?? string.Empty).Replace("&", "&&");
         }
         public bool ColorTextMode => _colorText;
         public bool ColorFillMode => _colorFill;
@@ -234,6 +266,16 @@ namespace OKO.Word
         {
             dynamic undo = null;
             bool started = false;
+            bool origUpdating = true;
+            bool hasUpdating = false;
+            try
+            {
+                origUpdating = Convert.ToBoolean(_app.ScreenUpdating);
+                _app.ScreenUpdating = false;
+                hasUpdating = true;
+            }
+            catch { }
+
             try
             {
                 undo = _app.UndoRecord;
@@ -254,6 +296,10 @@ namespace OKO.Word
                 if (started && undo != null)
                 {
                     try { undo.EndCustomRecord(); } catch { }
+                }
+                if (hasUpdating)
+                {
+                    try { _app.ScreenUpdating = origUpdating; } catch { }
                 }
             }
         }
@@ -560,8 +606,9 @@ namespace OKO.Word
                     ShowOkoSettings();
                     break;
                 case "BuildInfo":
-                    UiPrompts.ShowInfo("OKO - Build Info",
-                        BuildMetadata.FormatBuildInfoText("Microsoft Word (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"));
+                    UiPrompts.ShowBuildInfo("OKO - Build Info",
+                        BuildMetadata.FormatBuildInfoText("Microsoft Word (Desktop Windows)", "Microsoft 365, Office 2024, Office 2021, Office 2019"),
+                        "Microsoft Word");
                     break;
             }
         }

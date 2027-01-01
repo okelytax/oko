@@ -34,8 +34,8 @@ This one-page handoff gives IT, Endpoint Management, and Information Security re
 
 - **No outbound NTLM / symlink attacks:** All local file, brand-profile, and Open XML workbook loaders reject UNC/SMB paths (`\\`, `//`), device/pipe paths (`\\?\`, `\\.\`), DOS reserved names, and reparse points/symlinks before reading.
 - **Hardened XML & spreadsheet parsing:** All XML/Open XML readers enforce `DtdProcessing.Prohibit` and `XmlResolver = null`, streaming ZIP-bomb byte limits, canonical OPC duplicate-part checks, formula-injection sanitisation on exported audit books and clipboard text, and a strict Content Security Policy (CSP) on offline HTML dependency graphs.
-- **Hardened native C++ COM shims (`src/OKO.ComShim`):** Compiled with `/MT /W4 /WX /GS /guard:cf /sdl` and linked with `/DYNAMICBASE /NXCOMPAT /GUARD:CF /BREPRO /DEBUG:NONE` (`/HIGHENTROPYVA` on x64, `/SAFESEH` on x86). Loads `System32\mscoree.dll` explicitly via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` to prevent DLL search-order hijacking.
-- **Classic Outlook send & Outbox protection:** Fail-closed `MailOutboxGuard` blocks persisted Outbox and `Submitted=True` items across formatting, Approval, and exports; `Approval` and `Safe Reply All` drafts always add a non-send `Bcc` guard (`donotsend`) and never auto-send; `.msg` prompt exports run 100% locally with an explicit untrusted-source boundary.
+- **Hardened native C++ COM shims (`src/OKO.ComShim`):** Compiled with `/MT /W4 /WX /GS /guard:cf /sdl` and linked with `/DYNAMICBASE /NXCOMPAT /GUARD:CF /DEPENDENTLOADFLAG:0x800 /BREPRO /DEBUG:NONE` (`/HIGHENTROPYVA` + `/CETCOMPAT` on x64, `/SAFESEH` on x86). Loads `System32\mscoree.dll` explicitly via `LOAD_LIBRARY_SEARCH_SYSTEM32`, avoids overriding Office's `IDTExtensibility2` interface key, and when Authenticode-signed enforces same-signer `WinVerifyTrust` + SHA-256 certificate thumbprint matching on the managed target DLL before CLR activation.
+- **Classic Outlook send & Outbox protection:** Fail-closed `MailOutboxGuard` blocks persisted Outbox and `Submitted=True` items across formatting, Approval, and exports; `Approval` and `Safe Reply All` drafts always add a non-send `Bcc` guard (`[OKO-DO-NOT-SEND-GUARD]`), verify `Resolve()` returns `false`, discard the draft on failure, and never auto-send; `.msg` prompt exports run 100% locally with an explicit untrusted-source boundary.
 - **Read-only Excel audit (`OKO XL`):** Disabled by default on install; never modifies the active workbook (all reports and formula maps write to brand-new unsaved workbooks).
 
 ---
@@ -52,7 +52,7 @@ Get-FileHash .\OKOSetup.exe, .\OKO-*-portable.zip, .\manifest.json -Algorithm SH
 # 2. Read-only pre-flight check (zero filesystem or registry writes)
 .\OKOSetup.exe --validate
 
-# 3. Full clean-room build, 126 automated tests, and deep binary/archive audit from source
+# 3. Full clean-room build, 135 automated tests, and deep binary/archive audit from source
 pwsh -NoProfile -File .\scripts\build.ps1
 pwsh -NoProfile -File .\scripts\test.ps1 -Integration
 pwsh -NoProfile -File .\scripts\validate.ps1

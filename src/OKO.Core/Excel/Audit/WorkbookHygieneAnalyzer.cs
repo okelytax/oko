@@ -12,7 +12,9 @@ namespace OKO.Core.Excel.Audit
     /// </summary>
     public static class WorkbookHygieneAnalyzer
     {
-        public static WorkbookHygieneReport Analyze(WorkbookSnapshot snapshot)
+        public static WorkbookHygieneReport Analyze(
+            WorkbookSnapshot snapshot,
+            Dictionary<string, ParsedFormulaInfo> parseCache = null)
         {
             var report = new WorkbookHygieneReport
             {
@@ -125,7 +127,7 @@ namespace OKO.Core.Excel.Audit
                 foreach (var c in s.Cells.Values)
                 {
                     if (!c.HasFormula) continue;
-                    var p = ExcelFormulaReferenceParser.Parse(c.Formula);
+                    var p = WorkbookRiskAnalyzer.GetOrParseFormula(c.Formula, parseCache);
 
                     foreach (var r in p.References)
                     {
@@ -160,7 +162,7 @@ namespace OKO.Core.Excel.Audit
             foreach (var dn in snapshot.DefinedNames)
             {
                 if (dn == null || string.IsNullOrEmpty(dn.RefersTo)) continue;
-                var p = ExcelFormulaReferenceParser.Parse(dn.RefersTo);
+                var p = WorkbookRiskAnalyzer.GetOrParseFormula(dn.RefersTo, parseCache);
                 parsedNameMap[dn] = p;
                 foreach (var r in p.References.Where(x => x.IsExternal))
                 {

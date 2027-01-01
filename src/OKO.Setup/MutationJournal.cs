@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
+using OKO.Shared;
 
 namespace OKO.Setup
 {
@@ -52,8 +55,9 @@ namespace OKO.Setup
 
     /// <summary>
     /// Transactional file and HKCU registry backup/rollback journal for OKOSetup.exe.
-    /// Records durable intent and verified backups BEFORE every mutation so any mid-install error
-    /// restores the user's machine cleanly to its pre-install state.
+    /// Enforces non-UNC, non-reparse-point invariants across install and journal paths,
+    /// writes files atomically via sibling temp files, verifies backup SHA-256 before restore,
+    /// and batches registry-intent persistence for fast installs.
     /// </summary>
     public sealed class MutationJournal
     {
@@ -62,15 +66,24 @@ namespace OKO.Setup
 
         public MutationJournal(string targetInstallDir, string journalBaseDir = null)
         {
-            _allowedRoot = Path.GetFullPath(targetInstallDir).TrimEnd('\\');
-            AssertNotReparsePointChain(_allowedRoot);
+            if (!LocalPathGuard.TryValidateLocalPath(targetInstallDir, rejectDriveRoot: true, checkAncestorsForReparsePoints: true, out string safeRoot, out string rootErr))
+            {
+                throw new InvalidOperationException("Invalid install target directory: " + rootErr);
+            }
+            _allowedRoot = safeRoot.TrimEnd('\\');
 
-            string runId = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_") + Guid.NewGuid().ToString("N").Substring(0, 8);
-            string baseDir = string.IsNullOrWhiteSpace(journalBaseDir)
+            string rawBaseDir = string.IsNullOrWhiteSpace(journalBaseDir)
                 ? Path.Combine(InstallerEngine.DefaultDataDir, "Journals")
                 : journalBaseDir;
-            string folder = Path.Combine(baseDir, runId);
+            if (!LocalPathGuard.TryValidateLocalPath(rawBaseDir, rejectDriveRoot: true, checkAncestorsForReparsePoints: true, out string safeBaseDir, out string baseErr))
+            {
+                throw new InvalidOperationException("Invalid journal directory: " + baseErr);
+            }
+
+            string runId = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_") + Guid.NewGuid().ToString("N").Substring(0, 8);
+            string folder = Path.Combine(safeBaseDir, runId);
             Directory.CreateDirectory(folder);
+            AssertNotReparsePointChain(folder);
 
             _state = new JournalState
             {
@@ -94,7 +107,6 @@ namespace OKO.Setup
                 return;
             }
 
-            // Record every missing ancestor inside allowedRoot so rollback removes only what we created
             var toCreate = new Stack<string>();
             string cursor = full;
             while (!string.IsNullOrEmpty(cursor) && !Directory.Exists(cursor))
@@ -123,9 +135,21 @@ namespace OKO.Setup
 
         public void WriteFileWithJournal(string targetPath, byte[] bytes, string expectedSha256)
         {
+            WriteFileWithJournalCore(targetPath, bytes, expectedSha256, persistAfterWrite: true);
+        }
+
+        internal void WriteFileWithJournalDeferred(string targetPath, byte[] bytes, string expectedSha256)
+        {
+            WriteFileWithJournalCore(targetPath, bytes, expectedSha256, persistAfterWrite: false);
+        }
+
+        private void WriteFileWithJournalCore(string targetPath, byte[] bytes, string expectedSha256, bool persistAfterWrite)
+        {
             string full = Path.GetFullPath(targetPath);
             AssertWithinAllowedRoot(full);
-            AssertNotReparsePointChain(Path.GetDirectoryName(full));
+            string parentDir = Path.GetDirectoryName(full);
+            AssertNotReparsePointChain(parentDir);
+            AssertNotReparsePoint(full);
 
             JournalFileRecord record = _state.Files.FirstOrDefault(f => string.Equals(f.TargetPath, full, StringComparison.OrdinalIgnoreCase));
             if (record == null)
@@ -141,9 +165,15 @@ namespace OKO.Setup
                 };
                 if (existed)
                 {
-                    AssertNotReparsePoint(full);
-                    record.OriginalSha256 = InstallerEngine.ComputeSha256Hex(File.ReadAllBytes(full));
-                    File.Copy(full, record.BackupPath, overwrite: true);
+                    // Single read of existing target file: hash once, write backup directly, verify backup integrity.
+                    byte[] origBytes = File.ReadAllBytes(full);
+                    record.OriginalSha256 = InstallerEngine.ComputeSha256Hex(origBytes);
+                    AssertNotReparsePointChain(_state.JournalFolder);
+                    using (var bfs = new FileStream(record.BackupPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        bfs.Write(origBytes, 0, origBytes.Length);
+                        bfs.Flush(true);
+                    }
                     string backupHash = InstallerEngine.ComputeSha256Hex(File.ReadAllBytes(record.BackupPath));
                     if (!string.Equals(backupHash, record.OriginalSha256, StringComparison.OrdinalIgnoreCase))
                     {
@@ -153,7 +183,6 @@ namespace OKO.Setup
                     record.BackupReady = true;
                 }
                 _state.Files.Add(record);
-                Persist();
             }
             else if (!string.IsNullOrEmpty(expectedSha256))
             {
@@ -163,22 +192,42 @@ namespace OKO.Setup
             record.Status = "Writing";
             Persist();
 
+            string siblingTmp = Path.Combine(parentDir, Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
             try
             {
-                File.WriteAllBytes(full, bytes);
-                string writtenHash = InstallerEngine.ComputeSha256Hex(File.ReadAllBytes(full));
+                using (var tfs = new FileStream(siblingTmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    tfs.Write(bytes, 0, bytes.Length);
+                    tfs.Flush(true);
+                }
+
+                string stagedHash = InstallerEngine.ComputeSha256Hex(File.ReadAllBytes(siblingTmp));
                 if (!string.IsNullOrEmpty(expectedSha256) &&
-                    !string.Equals(writtenHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(stagedHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
                 {
                     record.Status = "HashMismatch";
                     Persist();
-                    throw new IOException($"Post-write hash mismatch for {full}: expected {expectedSha256}, actual {writtenHash}.");
+                    throw new IOException($"Post-write hash mismatch for {full}: expected {expectedSha256}, actual {stagedHash}.");
                 }
+
+                // Re-verify non-reparse right before atomic swap to close TOCTOU window
+                AssertNotReparsePointChain(parentDir);
+                AssertNotReparsePoint(full);
+                if (File.Exists(full))
+                {
+                    File.Replace(siblingTmp, full, null, ignoreMetadataErrors: true);
+                }
+                else
+                {
+                    File.Move(siblingTmp, full);
+                }
+
                 record.Status = "Written";
-                Persist();
+                if (persistAfterWrite) Persist();
             }
             catch
             {
+                try { if (File.Exists(siblingTmp)) File.Delete(siblingTmp); } catch { }
                 if (record.Status == "Writing")
                 {
                     record.Status = "WriteFailed";
@@ -188,7 +237,7 @@ namespace OKO.Setup
             }
         }
 
-        public void RecordHkcuKeyIntent(RegistryView view, string rootSubKey)
+        public void RecordHkcuKeyIntent(RegistryView view, string rootSubKey, bool persistNow = true)
         {
             string viewName = view.ToString();
             if (_state.Registry.Any(r =>
@@ -218,6 +267,11 @@ namespace OKO.Setup
 
             rec.Ready = true;
             _state.Registry.Add(rec);
+            if (persistNow) Persist();
+        }
+
+        public void FlushJournal()
+        {
             Persist();
         }
 
@@ -226,10 +280,11 @@ namespace OKO.Setup
             _state.Status = "Committed";
             Persist();
 
-            // Clean up the committed run's journal directory and binary backup blobs so Journals\ never accumulates on disk.
             try
             {
-                if (!string.IsNullOrEmpty(_state.JournalFolder) && Directory.Exists(_state.JournalFolder))
+                if (!string.IsNullOrEmpty(_state.JournalFolder) &&
+                    Directory.Exists(_state.JournalFolder) &&
+                    !LocalPathGuard.HasReparsePointInChain(_state.JournalFolder, out _))
                 {
                     Directory.Delete(_state.JournalFolder, recursive: true);
                 }
@@ -240,7 +295,9 @@ namespace OKO.Setup
                 {
                     try
                     {
-                        if (!string.IsNullOrEmpty(file.BackupPath) && File.Exists(file.BackupPath))
+                        if (!string.IsNullOrEmpty(file.BackupPath) &&
+                            File.Exists(file.BackupPath) &&
+                            !LocalPathGuard.HasReparsePointInChain(file.BackupPath, out _))
                         {
                             File.Delete(file.BackupPath);
                         }
@@ -256,37 +313,43 @@ namespace OKO.Setup
             _state.Status = "RollingBack";
             Persist();
 
-            // 1. Restore files in reverse order
+            // 1. Restore files in reverse order (verify backup integrity BEFORE touching target!)
             for (int i = _state.Files.Count - 1; i >= 0; i--)
             {
                 JournalFileRecord rec = _state.Files[i];
                 try
                 {
+                    AssertWithinAllowedRoot(rec.TargetPath);
+                    AssertNotReparsePointChain(Path.GetDirectoryName(rec.TargetPath));
+                    AssertNotReparsePoint(rec.TargetPath);
+
                     if (rec.Existed)
                     {
-                        if (!rec.BackupReady || !File.Exists(rec.BackupPath))
+                        if (!rec.BackupReady || string.IsNullOrEmpty(rec.BackupPath) || !File.Exists(rec.BackupPath))
                         {
                             throw new IOException("Verified original backup file is unavailable.");
                         }
-                        File.Copy(rec.BackupPath, rec.TargetPath, overwrite: true);
-                        string restoredHash = InstallerEngine.ComputeSha256Hex(File.ReadAllBytes(rec.TargetPath));
-                        if (!string.Equals(restoredHash, rec.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                        AssertNotReparsePointChain(rec.BackupPath);
+                        byte[] backupBytes = File.ReadAllBytes(rec.BackupPath);
+                        string backupHash = InstallerEngine.ComputeSha256Hex(backupBytes);
+                        if (!string.Equals(backupHash, rec.OriginalSha256, StringComparison.OrdinalIgnoreCase))
                         {
-                            throw new IOException("Restored file hash differs from original.");
+                            throw new IOException("Backup file hash differs from recorded original; refusing to overwrite target.");
                         }
+                        LocalPathGuard.WriteBytesAtomic(rec.TargetPath, backupBytes);
                     }
                     else if (File.Exists(rec.TargetPath))
                     {
                         File.Delete(rec.TargetPath);
                     }
                     rec.Status = "Restored";
-                    Persist();
                 }
                 catch (Exception ex)
                 {
                     failures.Add($"{rec.TargetPath}: {ex.Message}");
                 }
             }
+            Persist();
 
             // 2. Restore HKCU registry keys in reverse order
             for (int i = _state.Registry.Count - 1; i >= 0; i--)
@@ -333,6 +396,8 @@ namespace OKO.Setup
             {
                 try
                 {
+                    AssertWithinAllowedRoot(dir);
+                    AssertNotReparsePointChain(dir);
                     if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
                     {
                         Directory.Delete(dir);
@@ -352,7 +417,9 @@ namespace OKO.Setup
                 {
                     try
                     {
-                        if (!string.IsNullOrEmpty(file.BackupPath) && File.Exists(file.BackupPath))
+                        if (!string.IsNullOrEmpty(file.BackupPath) &&
+                            File.Exists(file.BackupPath) &&
+                            !LocalPathGuard.HasReparsePointInChain(file.BackupPath, out _))
                         {
                             File.Delete(file.BackupPath);
                         }
@@ -416,19 +483,11 @@ namespace OKO.Setup
 
         private void Persist()
         {
+            AssertNotReparsePointChain(_state.JournalFolder);
             var serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
             string json = serializer.Serialize(_state);
-            string pending = Path.Combine(_state.JournalFolder, "journal.pending.json");
             string finalPath = Path.Combine(_state.JournalFolder, "journal.json");
-            File.WriteAllText(pending, json);
-            if (File.Exists(finalPath))
-            {
-                File.Replace(pending, finalPath, null, ignoreMetadataErrors: true);
-            }
-            else
-            {
-                File.Move(pending, finalPath);
-            }
+            LocalPathGuard.WriteTextAtomic(finalPath, json);
         }
 
         private void AssertWithinAllowedRoot(string fullPath)
@@ -443,6 +502,7 @@ namespace OKO.Setup
 
         private static void AssertNotReparsePoint(string path)
         {
+            if (string.IsNullOrWhiteSpace(path)) return;
             if (File.Exists(path) || Directory.Exists(path))
             {
                 FileAttributes attrs = File.GetAttributes(path);
@@ -455,13 +515,9 @@ namespace OKO.Setup
 
         private static void AssertNotReparsePointChain(string path)
         {
-            string cursor = path;
-            while (!string.IsNullOrEmpty(cursor))
+            if (LocalPathGuard.HasReparsePointInChain(path, out string badSeg))
             {
-                AssertNotReparsePoint(cursor);
-                string parent = Path.GetDirectoryName(cursor);
-                if (string.Equals(parent, cursor, StringComparison.OrdinalIgnoreCase)) break;
-                cursor = parent;
+                throw new InvalidOperationException("Refusing to traverse symlink or junction: " + badSeg);
             }
         }
     }

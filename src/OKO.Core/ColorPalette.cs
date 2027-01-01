@@ -86,24 +86,35 @@ namespace OKO.Core
         public static bool TryParseHex(string hex, out Color color)
         {
             color = Color.Empty;
-            if (string.IsNullOrWhiteSpace(hex))
+            if (string.IsNullOrEmpty(hex))
             {
                 return false;
             }
-            string trimmed = hex.Trim();
-            if (!HexRegex.IsMatch(trimmed))
-            {
-                return false;
-            }
-            if (trimmed.StartsWith("#", StringComparison.Ordinal))
-            {
-                trimmed = trimmed.Substring(1);
-            }
-            int r = int.Parse(trimmed.Substring(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            int g = int.Parse(trimmed.Substring(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            int b = int.Parse(trimmed.Substring(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            color = Color.FromArgb(r, g, b);
+            int start = 0;
+            int end = hex.Length - 1;
+            while (start <= end && char.IsWhiteSpace(hex[start])) start++;
+            while (end >= start && char.IsWhiteSpace(hex[end])) end--;
+            if (start <= end && hex[start] == '#') start++;
+            if (end - start + 1 != 6) return false;
+
+            int rHi = HexNibble(hex[start]);
+            int rLo = HexNibble(hex[start + 1]);
+            int gHi = HexNibble(hex[start + 2]);
+            int gLo = HexNibble(hex[start + 3]);
+            int bHi = HexNibble(hex[start + 4]);
+            int bLo = HexNibble(hex[start + 5]);
+            if ((rHi | rLo | gHi | gLo | bHi | bLo) < 0) return false;
+
+            color = Color.FromArgb((rHi << 4) | rLo, (gHi << 4) | gLo, (bHi << 4) | bLo);
             return true;
+        }
+
+        private static int HexNibble(char c)
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
         }
 
         public static string ToHex(Color color)
@@ -158,18 +169,27 @@ namespace OKO.Core
         /// Already-readable colours are returned unchanged; overly bright/low-contrast brand colours are
         /// smoothly darkened (on light backgrounds) or lightened (on dark backgrounds) while preserving hue.
         /// </summary>
+        private static double ContrastFromLuminance(double l1, double l2)
+        {
+            double lighter = l1 >= l2 ? l1 : l2;
+            double darker = l1 >= l2 ? l2 : l1;
+            return (lighter + 0.05) / (darker + 0.05);
+        }
+
         public static Color EnsureReadableOnBackground(Color foreground, Color background, double minContrastRatio = 4.5)
         {
-            if (ContrastRatio(foreground, background) >= minContrastRatio)
+            double bgLum = RelativeLuminance(background);
+            if (ContrastFromLuminance(RelativeLuminance(foreground), bgLum) >= minContrastRatio)
             {
                 return foreground;
             }
 
-            bool lightBackground = RelativeLuminance(background) >= 0.179;
+            bool lightBackground = bgLum >= 0.179;
             Color target = lightBackground ? Color.Black : Color.White;
-            if (ContrastRatio(target, background) < minContrastRatio)
+            double targetLum = lightBackground ? 0.0 : 1.0;
+            if (ContrastFromLuminance(targetLum, bgLum) < minContrastRatio)
             {
-                return ContrastRatio(Color.Black, background) >= ContrastRatio(Color.White, background)
+                return ContrastFromLuminance(0.0, bgLum) >= ContrastFromLuminance(1.0, bgLum)
                     ? Color.Black
                     : Color.White;
             }
@@ -181,7 +201,7 @@ namespace OKO.Core
             {
                 double mid = (lo + hi) * 0.5;
                 Color candidate = BlendColors(foreground, target, mid);
-                if (ContrastRatio(candidate, background) >= minContrastRatio)
+                if (ContrastFromLuminance(RelativeLuminance(candidate), bgLum) >= minContrastRatio)
                 {
                     best = candidate;
                     hi = mid;
@@ -201,9 +221,12 @@ namespace OKO.Core
         /// </summary>
         public static Color EnsureReadableScaleFill(Color accentColor, Color inkColor, double minContrastRatio = 7.0)
         {
-            Color darkRef = RelativeLuminance(inkColor) <= 0.179 ? inkColor : Color.Black;
-            if (ContrastRatio(accentColor, darkRef) >= minContrastRatio &&
-                ContrastRatio(accentColor, Color.Black) >= minContrastRatio)
+            double inkLum = RelativeLuminance(inkColor);
+            Color darkRef = inkLum <= 0.179 ? inkColor : Color.Black;
+            double darkLum = inkLum <= 0.179 ? inkLum : 0.0;
+            double accentLum = RelativeLuminance(accentColor);
+            if (ContrastFromLuminance(accentLum, darkLum) >= minContrastRatio &&
+                ContrastFromLuminance(accentLum, 0.0) >= minContrastRatio)
             {
                 return accentColor;
             }
@@ -217,8 +240,9 @@ namespace OKO.Core
             {
                 double mid = (lo + hi) * 0.5;
                 Color candidate = HslToRgb(h, cappedS, mid);
-                if (ContrastRatio(candidate, darkRef) >= minContrastRatio &&
-                    ContrastRatio(candidate, Color.Black) >= minContrastRatio)
+                double candLum = RelativeLuminance(candidate);
+                if (ContrastFromLuminance(candLum, darkLum) >= minContrastRatio &&
+                    ContrastFromLuminance(candLum, 0.0) >= minContrastRatio)
                 {
                     best = candidate;
                     hi = mid;

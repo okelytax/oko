@@ -1456,6 +1456,7 @@ namespace OKO.Excel.Audit
         private readonly VScrollBar _vScroll;
         private readonly HScrollBar _hScroll;
         private readonly Dictionary<FormulaMapCellKind, SolidBrush> _cellBrushes = new Dictionary<FormulaMapCellKind, SolidBrush>();
+        private readonly Dictionary<FormulaMapCellKind, Bitmap> _tileBitmaps = new Dictionary<FormulaMapCellKind, Bitmap>();
         private readonly SolidBrush _headerBgBrush = new SolidBrush(Color.FromArgb(0xF1, 0xF5, 0xF9));
         private readonly SolidBrush _headerTextBrush = new SolidBrush(Color.FromArgb(0x33, 0x41, 0x55));
         private readonly SolidBrush _codeTextBrush = new SolidBrush(Color.FromArgb(0x0F, 0x17, 0x2A));
@@ -1497,6 +1498,7 @@ namespace OKO.Excel.Audit
             }
             // GraphicsUnit.Pixel keeps code glyphs strictly inside _cellSize x _cellSize at 100%-200% DPI!
             _codeFont = new Font("Consolas", Math.Max(8f, _cellSize * 0.68f), FontStyle.Bold, GraphicsUnit.Pixel);
+            RebuildTileBitmaps();
 
             _vScroll = new VScrollBar { Dock = DockStyle.Right, Visible = false };
             _hScroll = new HScrollBar { Dock = DockStyle.Bottom, Visible = false };
@@ -1513,6 +1515,7 @@ namespace OKO.Excel.Audit
             if (disposing && !_disposed)
             {
                 _disposed = true;
+                DisposeTileBitmaps();
                 foreach (var b in _cellBrushes.Values) b.Dispose();
                 _cellBrushes.Clear();
                 _headerBgBrush.Dispose();
@@ -1547,8 +1550,38 @@ namespace OKO.Excel.Audit
             var oldFont = _codeFont;
             _codeFont = new Font("Consolas", Math.Max(8f, _cellSize * 0.68f), FontStyle.Bold, GraphicsUnit.Pixel);
             oldFont?.Dispose();
+            RebuildTileBitmaps();
             UpdateScrollBars(resetPosition: false);
             Invalidate();
+        }
+
+        private void DisposeTileBitmaps()
+        {
+            foreach (var bmp in _tileBitmaps.Values)
+            {
+                try { bmp.Dispose(); } catch { }
+            }
+            _tileBitmaps.Clear();
+        }
+
+        private void RebuildTileBitmaps()
+        {
+            DisposeTileBitmaps();
+            int tilePx = Math.Max(2, _cellSize - 1);
+            foreach (var kv in _cellBrushes)
+            {
+                var bmp = new Bitmap(tilePx, tilePx, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                using (var tg = Graphics.FromImage(bmp))
+                {
+                    tg.FillRectangle(kv.Value, 0, 0, tilePx, tilePx);
+                    if (_cellSize >= 12)
+                    {
+                        tg.DrawString(FormulaMapSheet.GetCode(kv.Key), _codeFont, _codeTextBrush,
+                            new RectangleF(0, 0, tilePx, tilePx), _centerFormat);
+                    }
+                }
+                _tileBitmaps[kv.Key] = bmp;
+            }
         }
 
         protected override void OnResize(EventArgs e)
@@ -1659,14 +1692,13 @@ namespace OKO.Excel.Audit
                         kind != FormulaMapCellKind.Empty)
                     {
                         int x = _headerColWidth + ci * _cellSize;
-                        var rect = new Rectangle(x + 1, y + 1, _cellSize - 1, _cellSize - 1);
-                        if (_cellBrushes.TryGetValue(kind, out SolidBrush b))
+                        if (_tileBitmaps.TryGetValue(kind, out Bitmap tile))
                         {
-                            g.FillRectangle(b, rect);
+                            g.DrawImageUnscaled(tile, x + 1, y + 1);
                         }
-                        if (_cellSize >= 12)
+                        else if (_cellBrushes.TryGetValue(kind, out SolidBrush b))
                         {
-                            g.DrawString(FormulaMapSheet.GetCode(kind), _codeFont, _codeTextBrush, rect, _centerFormat);
+                            g.FillRectangle(b, new Rectangle(x + 1, y + 1, _cellSize - 1, _cellSize - 1));
                         }
                     }
                 }
@@ -1682,47 +1714,56 @@ namespace OKO.Excel.Audit
             }
             g.Restore(state);
 
-            // 2. Column headers (clipped cleanly to header strip; centered strictly on each column!)
-            int colStepLabel = _cellSize >= 14 ? 1 : (_cellSize >= 10 ? 2 : 5);
-            state = g.Save();
-            g.SetClip(new Rectangle(_headerColWidth, 0, vpW, _headerRowHeight));
-            for (int ci = 0; ci < visCols; ci++)
+            // 2. Column headers (skip redraw when hover repaint clip lies strictly below header strip!)
+            if (clip.Top < _headerRowHeight)
             {
-                int col = firstCol + ci;
-                int x = _headerColWidth + ci * _cellSize;
-                if (colStepLabel == 1 || (col - 1) % colStepLabel == 0)
+                int colStepLabel = _cellSize >= 14 ? 1 : (_cellSize >= 10 ? 2 : 5);
+                state = g.Save();
+                g.SetClip(new Rectangle(_headerColWidth, 0, vpW, _headerRowHeight));
+                for (int ci = 0; ci < visCols; ci++)
                 {
-                    float labelW = Math.Max(_cellSize, 26f);
-                    float labelX = x + (_cellSize - labelW) / 2f;
-                    g.DrawString(ExcelFormulaReferenceParser.ColumnIndexToLetters(col), _headerFont, _headerTextBrush,
-                        new RectangleF(labelX, 0, labelW, _headerRowHeight), _centerFormat);
+                    int col = firstCol + ci;
+                    int x = _headerColWidth + ci * _cellSize;
+                    if (colStepLabel == 1 || (col - 1) % colStepLabel == 0)
+                    {
+                        float labelW = Math.Max(_cellSize, 26f);
+                        float labelX = x + (_cellSize - labelW) / 2f;
+                        g.DrawString(ExcelFormulaReferenceParser.ColumnIndexToLetters(col), _headerFont, _headerTextBrush,
+                            new RectangleF(labelX, 0, labelW, _headerRowHeight), _centerFormat);
+                    }
                 }
+                g.Restore(state);
             }
-            g.Restore(state);
 
-            // 3. Row headers (clipped cleanly to left strip; centered vertically on each row!)
-            int minRowLabelPx = _headerFont.Height + 2;
-            int rowStepLabel = Math.Max(1, (int)Math.Ceiling((double)minRowLabelPx / _cellSize));
-            state = g.Save();
-            g.SetClip(new Rectangle(0, _headerRowHeight, _headerColWidth, vpH));
-            for (int ri = 0; ri < visRows; ri++)
+            // 3. Row headers (skip redraw when hover repaint clip lies strictly right of row header strip!)
+            if (clip.Left < _headerColWidth)
             {
-                int row = firstRow + ri;
-                int y = _headerRowHeight + ri * _cellSize;
-                if (rowStepLabel == 1 || (row - 1) % rowStepLabel == 0)
+                int minRowLabelPx = _headerFont.Height + 2;
+                int rowStepLabel = Math.Max(1, (int)Math.Ceiling((double)minRowLabelPx / _cellSize));
+                state = g.Save();
+                g.SetClip(new Rectangle(0, _headerRowHeight, _headerColWidth, vpH));
+                for (int ri = 0; ri < visRows; ri++)
                 {
-                    float labelH = Math.Max(_cellSize, minRowLabelPx);
-                    float labelY = y + (_cellSize - labelH) / 2f;
-                    g.DrawString(row.ToString(CultureInfo.InvariantCulture), _headerFont, _headerTextBrush,
-                        new RectangleF(0, labelY, _headerColWidth - 4, labelH), _centerFormat);
+                    int row = firstRow + ri;
+                    int y = _headerRowHeight + ri * _cellSize;
+                    if (rowStepLabel == 1 || (row - 1) % rowStepLabel == 0)
+                    {
+                        float labelH = Math.Max(_cellSize, minRowLabelPx);
+                        float labelY = y + (_cellSize - labelH) / 2f;
+                        g.DrawString(row.ToString(CultureInfo.InvariantCulture), _headerFont, _headerTextBrush,
+                            new RectangleF(0, labelY, _headerColWidth - 4, labelH), _centerFormat);
+                    }
                 }
+                g.Restore(state);
             }
-            g.Restore(state);
 
-            // Top-left corner + crisp header dividers
-            g.FillRectangle(_headerBgBrush, 0, 0, _headerColWidth, _headerRowHeight);
-            g.DrawLine(_headerBorderPen, _headerColWidth, 0, _headerColWidth, ClientSize.Height);
-            g.DrawLine(_headerBorderPen, 0, _headerRowHeight, ClientSize.Width, _headerRowHeight);
+            // Top-left corner + crisp header dividers (only if clip touches header bands)
+            if (clip.Top < _headerRowHeight || clip.Left < _headerColWidth)
+            {
+                g.FillRectangle(_headerBgBrush, 0, 0, _headerColWidth, _headerRowHeight);
+                g.DrawLine(_headerBorderPen, _headerColWidth, 0, _headerColWidth, ClientSize.Height);
+                g.DrawLine(_headerBorderPen, 0, _headerRowHeight, ClientSize.Width, _headerRowHeight);
+            }
         }
 
         protected override void OnMouseEnter(EventArgs e)

@@ -18,6 +18,13 @@ namespace OKO.Excel.Audit
         Hygiene = 2
     }
 
+    [ComVisible(true)]
+    [Guid("E220D4B2-8C3E-4D9F-8B22-000100000111")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+    public interface IOkoXlSidePaneHost
+    {
+    }
+
     /// <summary>
     /// Native Excel Custom Task Pane ActiveX host (ProgId: OKO.ExcelTaskPaneHost) providing a
     /// compact, vertical dockable side pane for side-by-side audit workflows:
@@ -27,8 +34,9 @@ namespace OKO.Excel.Audit
     [ComVisible(true)]
     [Guid("E220D4B2-8C3E-4D9F-8B22-000100000011")]
     [ProgId("OKO.ExcelTaskPaneHost")]
-    [ClassInterface(ClassInterfaceType.AutoDual)]
-    public sealed class OkoXlSidePaneHost : UserControl
+    [ClassInterface(ClassInterfaceType.None)]
+    [ComDefaultInterface(typeof(IOkoXlSidePaneHost))]
+    public sealed class OkoXlSidePaneHost : UserControl, IOkoXlSidePaneHost
     {
         private ExcelAuditCommands _commands;
         private readonly Font _baseFont;
@@ -57,6 +65,7 @@ namespace OKO.Excel.Audit
         private TextBox _txtRiskSearch;
         private Label _lblRiskFilterCount;
         private ListView _lvFindings;
+        private readonly List<BundledAuditFinding> _filteredFindings = new List<BundledAuditFinding>();
         private TextBox _txtFindingDetail;
 
         // Tab 2: Tracer
@@ -180,7 +189,13 @@ namespace OKO.Excel.Audit
                     _cmbRiskSheet.SelectedIndex = 0;
                     _cmbRiskSheet.EndUpdate();
                 }
-                _lvFindings?.Items.Clear();
+                _filteredFindings.Clear();
+                if (_lvFindings != null)
+                {
+                    _lvFindings.SelectedIndices.Clear();
+                    _lvFindings.VirtualListSize = 0;
+                    _lvFindings.Invalidate();
+                }
                 if (_lblRiskFilterCount != null) _lblRiskFilterCount.Text = string.Empty;
                 if (_txtFindingDetail != null) _txtFindingDetail.Text = string.Empty;
                 _tvTrace?.Nodes.Clear();
@@ -578,9 +593,30 @@ namespace OKO.Excel.Audit
             filterPanel.Controls.Add(filterRow2, 0, 1);
 
             _lvFindings = CreateCompactListView();
+            _lvFindings.VirtualMode = true;
             _lvFindings.Columns.Add("Sev", 54);
             _lvFindings.Columns.Add("Location", 112);
             _lvFindings.Columns.Add("Finding", 220);
+            _lvFindings.RetrieveVirtualItem += (s, e) =>
+            {
+                if (e.ItemIndex >= 0 && e.ItemIndex < _filteredFindings.Count)
+                {
+                    var f = _filteredFindings[e.ItemIndex];
+                    string sevShort = f.Severity == AuditSeverity.HighRisk ? "HIGH"
+                                    : f.Severity == AuditSeverity.Weakness ? "WARN"
+                                    : "INFO";
+                    string loc = string.IsNullOrEmpty(f.SheetName) ? f.RangeAddress : $"{f.SheetName}!{f.RangeAddress}";
+                    string findingLabel = f.CellCount > 1 ? $"{f.Title} ({f.CellCount:N0})" : f.Title;
+                    var lvi = new ListViewItem(new[] { sevShort, loc, findingLabel }) { Tag = f };
+                    if (f.Severity == AuditSeverity.HighRisk) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
+                    else if (f.Severity == AuditSeverity.Weakness) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
+                    e.Item = lvi;
+                }
+                else
+                {
+                    e.Item = new ListViewItem(new[] { string.Empty, string.Empty, string.Empty });
+                }
+            };
             _lvFindings.SelectedIndexChanged += (s, e) => ShowSelectedFindingDetail();
             _lvFindings.DoubleClick += (s, e) => JumpToSelectedFinding();
             _lvFindings.KeyDown += (s, e) =>
@@ -694,14 +730,19 @@ namespace OKO.Excel.Audit
         private void RefreshFindingsList()
         {
             _lvFindings.BeginUpdate();
-            _lvFindings.Items.Clear();
-            if (_bundle?.RiskReport == null) { _lvFindings.EndUpdate(); return; }
+            _lvFindings.SelectedIndices.Clear();
+            _filteredFindings.Clear();
+            if (_bundle?.RiskReport == null)
+            {
+                _lvFindings.VirtualListSize = 0;
+                _lvFindings.EndUpdate();
+                return;
+            }
 
             int sevIdx = _cmbRiskSeverity.SelectedIndex;
             string sheetFilter = _cmbRiskSheet.SelectedIndex > 0 ? Convert.ToString(_cmbRiskSheet.SelectedItem) : null;
             string query = (_txtRiskSearch.Text ?? string.Empty).Trim();
 
-            var batch = new List<ListViewItem>(_bundle.RiskReport.Findings.Count);
             foreach (var f in _bundle.RiskReport.Findings)
             {
                 if (sevIdx == 1 && f.Severity != AuditSeverity.HighRisk) continue;
@@ -716,28 +757,19 @@ namespace OKO.Excel.Audit
                 {
                     continue;
                 }
-
-                string sevShort = f.Severity == AuditSeverity.HighRisk ? "HIGH"
-                                : f.Severity == AuditSeverity.Weakness ? "WARN"
-                                : "INFO";
-                string loc = string.IsNullOrEmpty(f.SheetName) ? f.RangeAddress : $"{f.SheetName}!{f.RangeAddress}";
-                string findingLabel = f.CellCount > 1 ? $"{f.Title} ({f.CellCount:N0})" : f.Title;
-
-                var lvi = new ListViewItem(new[] { sevShort, loc, findingLabel }) { Tag = f };
-                if (f.Severity == AuditSeverity.HighRisk) lvi.BackColor = Color.FromArgb(0xFE, 0xF2, 0xF2);
-                else if (f.Severity == AuditSeverity.Weakness) lvi.BackColor = Color.FromArgb(0xFF, 0xFB, 0xEB);
-                batch.Add(lvi);
+                _filteredFindings.Add(f);
             }
-            if (batch.Count > 0) _lvFindings.Items.AddRange(batch.ToArray());
+            _lvFindings.VirtualListSize = _filteredFindings.Count;
             _lvFindings.EndUpdate();
+            _lvFindings.Invalidate();
 
             int totalAll = _bundle.RiskReport.Findings.Count;
-            int shown = _lvFindings.Items.Count;
+            int shown = _filteredFindings.Count;
             _lblRiskFilterCount.Text = shown == totalAll ? $"{shown:N0} total" : $"{shown:N0} / {totalAll:N0}";
 
             if (shown > 0)
             {
-                _lvFindings.Items[0].Selected = true;
+                _lvFindings.SelectedIndices.Add(0);
                 ShowSelectedFindingDetail();
             }
             else
@@ -748,11 +780,17 @@ namespace OKO.Excel.Audit
             }
         }
 
+        private BundledAuditFinding GetSelectedFinding()
+        {
+            if (_lvFindings == null || _lvFindings.SelectedIndices.Count != 1) return null;
+            int idx = _lvFindings.SelectedIndices[0];
+            return idx >= 0 && idx < _filteredFindings.Count ? _filteredFindings[idx] : null;
+        }
+
         private void ShowSelectedFindingDetail()
         {
-            if (_lvFindings.SelectedItems.Count != 1) { _txtFindingDetail.Text = string.Empty; return; }
-            var f = _lvFindings.SelectedItems[0].Tag as BundledAuditFinding;
-            if (f == null) return;
+            var f = GetSelectedFinding();
+            if (f == null) { _txtFindingDetail.Text = string.Empty; return; }
             string sampleLine = string.IsNullOrWhiteSpace(f.SampleFormula) ? string.Empty : $"{Environment.NewLine}Formula: {f.SampleFormula}";
             string cycleLine = string.IsNullOrWhiteSpace(f.CyclePath) ? string.Empty : $"{Environment.NewLine}Cycle: {f.CyclePath}";
             _txtFindingDetail.Text =
@@ -765,8 +803,7 @@ namespace OKO.Excel.Audit
 
         private void JumpToSelectedFinding()
         {
-            if (_lvFindings.SelectedItems.Count != 1) return;
-            var f = _lvFindings.SelectedItems[0].Tag as BundledAuditFinding;
+            var f = GetSelectedFinding();
             if (f == null || f.StartRow <= 0) return;
             JumpToBundleCell(f.SheetName, f.RangeAddress);
         }
@@ -806,9 +843,9 @@ namespace OKO.Excel.Audit
                 if (firstNonWs < s.Length)
                 {
                     char lead = s[firstNonWs];
-                    if (lead == '=' || lead == '+' || lead == '-' || lead == '@')
+                    if (lead == '=' || lead == '+' || lead == '-' || lead == '@' || lead == '|' || lead == '\'')
                     {
-                        sb.Append(' ');
+                        sb.Append('\'');
                     }
                 }
                 sb.Append(s);
@@ -893,7 +930,12 @@ namespace OKO.Excel.Audit
                 Padding = new Padding(5, 1, 5, 1),
                 Margin = new Padding(0, 0, 4, 2)
             };
-            btnExpand.Click += (s, e) => _tvTrace.ExpandAll();
+            btnExpand.Click += (s, e) =>
+            {
+                _tvTrace.BeginUpdate();
+                try { _tvTrace.ExpandAll(); }
+                finally { _tvTrace.EndUpdate(); }
+            };
 
             var btnCollapse = new Button
             {
@@ -905,8 +947,13 @@ namespace OKO.Excel.Audit
             };
             btnCollapse.Click += (s, e) =>
             {
-                _tvTrace.CollapseAll();
-                if (_tvTrace.Nodes.Count > 0) _tvTrace.Nodes[0].Expand();
+                _tvTrace.BeginUpdate();
+                try
+                {
+                    _tvTrace.CollapseAll();
+                    if (_tvTrace.Nodes.Count > 0) _tvTrace.Nodes[0].Expand();
+                }
+                finally { _tvTrace.EndUpdate(); }
             };
 
             actionRow.Controls.AddRange(new Control[] { btnTraceNow, btnExpand, btnCollapse });
