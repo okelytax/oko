@@ -577,6 +577,22 @@ namespace OKO.PowerPoint
 
         public void ExecuteAlignOrSpacingAction(string tag)
         {
+            if (tag == "FirstLRestR" || tag == "FirstLRestRLastL")
+            {
+                if (!TryResolveSelectedTables(out List<dynamic> tables, out string tblErr))
+                {
+                    UiPrompts.ShowWarning("OKO - Table Alignment", tblErr ?? "Select a PowerPoint table first.");
+                    return;
+                }
+                StartUndo();
+                bool lastLeft = tag == "FirstLRestRLastL";
+                foreach (dynamic tblShape in tables)
+                {
+                    PowerPointTableFormatBridge.ApplyColumnAlignmentPattern(tblShape, lastLeft);
+                }
+                return;
+            }
+
             if (!TryResolveTargets(allowSlideBulk: true, out var units, out string key, out string err))
             {
                 if (!string.IsNullOrEmpty(err)) UiPrompts.ShowWarning("OKO - PowerPoint", err);

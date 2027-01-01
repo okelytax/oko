@@ -255,6 +255,7 @@ namespace OKO.PowerPoint
 
             // Smart numeric column classification
             var rightAlignCols = new HashSet<int>();
+            var bracketSpacingCols = new HashSet<int>();
             if (opts.SmartNumericAlignment && rows >= 2)
             {
                 int dataEndRow = applyTotalRow && rows >= 3 ? rows - 1 : rows;
@@ -270,6 +271,15 @@ namespace OKO.PowerPoint
                     if (NumericColumnAnalyzer.ClassifyColumn(c, header, vals).ShouldRightAlign)
                     {
                         rightAlignCols.Add(c);
+                        var allVals = new List<string>(vals);
+                        if (applyTotalRow && rows > dataEndRow)
+                        {
+                            try { allVals.Add(Convert.ToString(tbl.Cell(rows, c).Shape.TextFrame2.TextRange.Text) ?? string.Empty); } catch { }
+                        }
+                        if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(allVals))
+                        {
+                            bracketSpacingCols.Add(c);
+                        }
                     }
                 }
             }
@@ -353,16 +363,32 @@ namespace OKO.PowerPoint
                         if (opts.ApplyBorders) deferredZoneBorders.Add(Tuple.Create((object)cell, preset.FirstColumn));
                     }
 
-                    // 4. Smart numeric right-alignment (respecting explicit preset HorizontalAlign)
+                    // 4. Smart numeric right-alignment + closing-bracket right spacing for columns with parenthesised negatives
                     if (opts.SmartNumericAlignment && rightAlignCols.Contains(c) && !(rowZone?.HorizontalAlign.HasValue ?? false))
                     {
                         try
                         {
-                            dynamic tr = cell.Shape.TextFrame2.TextRange;
+                            dynamic tf2 = cell.Shape.TextFrame2;
+                            dynamic tr = tf2.TextRange;
                             int pCount = Convert.ToInt32(tr.Paragraphs.Count);
                             for (int p = 1; p <= pCount; p++)
                             {
                                 tr.Paragraphs[p].ParagraphFormat.Alignment = 3; // msoAlignRight
+                            }
+                            if (bracketSpacingCols.Contains(c))
+                            {
+                                string cText = string.Empty;
+                                try { cText = Convert.ToString(tr.Text) ?? string.Empty; } catch { }
+                                float baseRight = padRightPt ?? ReadPptBaseRightMargin(tbl, rows, c);
+                                if (NumericColumnAnalyzer.IsBracketedNegative(cText))
+                                {
+                                    tf2.MarginRight = baseRight;
+                                }
+                                else
+                                {
+                                    float fs = ReadPptCellFontSizePt(tr, defaultPresetSize);
+                                    tf2.MarginRight = baseRight + NumericColumnAnalyzer.ComputeBracketRightIndentPt(fs);
+                                }
                             }
                         }
                         catch { }
@@ -380,6 +406,119 @@ namespace OKO.PowerPoint
                 if (zone.LeftBorder != null && zone.LeftBorder.IsExplicit) ApplyPptBorder(cell, PpBorderLeft, zone.LeftBorder);
                 if (zone.RightBorder != null && zone.RightBorder.IsExplicit) ApplyPptBorder(cell, PpBorderRight, zone.RightBorder);
             }
+        }
+
+        /// <summary>
+        /// Aligns a PowerPoint table using Excel's financial table convention:
+        /// Column 1 Left, remaining columns Right (or Last column Left when <paramref name="lastColumnLeft"/> is true),
+        /// top vertical anchor, and idempotent closing-bracket MarginRight spacing when columns contain parenthesised negatives.
+        /// </summary>
+        public static void ApplyColumnAlignmentPattern(dynamic tableShape, bool lastColumnLeft)
+        {
+            if (tableShape == null) return;
+            dynamic tbl = tableShape.Table;
+            int rows = Convert.ToInt32(tbl.Rows.Count);
+            int cols = Convert.ToInt32(tbl.Columns.Count);
+            if (rows == 0 || cols == 0) return;
+
+            var bracketCols = new HashSet<int>();
+            var colBaseMargins = new Dictionary<int, float>();
+            for (int c = 1; c <= cols; c++)
+            {
+                bool isLeft = (c == 1) || (lastColumnLeft && cols > 1 && c == cols);
+                if (isLeft) continue;
+                var vals = new List<string>();
+                for (int r = 1; r <= rows; r++)
+                {
+                    try { vals.Add(Convert.ToString(tbl.Cell(r, c).Shape.TextFrame2.TextRange.Text) ?? string.Empty); } catch { }
+                }
+                if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(vals))
+                {
+                    bracketCols.Add(c);
+                    colBaseMargins[c] = ReadPptBaseRightMargin(tbl, rows, c);
+                }
+            }
+
+            var seen = new List<object>();
+            for (int r = 1; r <= rows; r++)
+            {
+                for (int c = 1; c <= cols; c++)
+                {
+                    dynamic cell;
+                    try { cell = tbl.Cell(r, c); } catch { continue; }
+                    bool dup = false;
+                    for (int s = 0; s < seen.Count; s++)
+                    {
+                        if (OKO.ComInterop.ComHelper.SameComIdentity(seen[s], (object)cell)) { dup = true; break; }
+                    }
+                    if (dup) continue;
+                    seen.Add((object)cell);
+
+                    bool isLeft = (c == 1) || (lastColumnLeft && cols > 1 && c == cols);
+                    int msoAlign = isLeft ? 1 : 3; // msoAlignLeft / msoAlignRight
+                    try
+                    {
+                        dynamic tf2 = cell.Shape.TextFrame2;
+                        tf2.VerticalAnchor = 1; // msoAnchorTop
+                        dynamic tr = tf2.TextRange;
+                        int pCount = Convert.ToInt32(tr.Paragraphs.Count);
+                        for (int p = 1; p <= pCount; p++)
+                        {
+                            tr.Paragraphs[p].ParagraphFormat.Alignment = msoAlign;
+                        }
+                        if (!isLeft && bracketCols.Contains(c))
+                        {
+                            string cText = string.Empty;
+                            try { cText = Convert.ToString(tr.Text) ?? string.Empty; } catch { }
+                            float baseRight = colBaseMargins[c];
+                            if (NumericColumnAnalyzer.IsBracketedNegative(cText))
+                            {
+                                tf2.MarginRight = baseRight;
+                            }
+                            else
+                            {
+                                float fs = ReadPptCellFontSizePt(tr, 10f);
+                                tf2.MarginRight = baseRight + NumericColumnAnalyzer.ComputeBracketRightIndentPt(fs);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private static float ReadPptBaseRightMargin(dynamic tbl, int rows, int col)
+        {
+            float minBracketMargin = float.MaxValue;
+            float minAnyMargin = float.MaxValue;
+            for (int r = 1; r <= rows; r++)
+            {
+                try
+                {
+                    dynamic tf2 = tbl.Cell(r, col).Shape.TextFrame2;
+                    float mr = Convert.ToSingle(tf2.MarginRight);
+                    if (mr >= 0f && mr < minAnyMargin) minAnyMargin = mr;
+                    string txt = Convert.ToString(tf2.TextRange.Text) ?? string.Empty;
+                    if (NumericColumnAnalyzer.IsBracketedNegative(txt) && mr >= 0f && mr < minBracketMargin)
+                    {
+                        minBracketMargin = mr;
+                    }
+                }
+                catch { }
+            }
+            if (minBracketMargin < float.MaxValue) return minBracketMargin;
+            return minAnyMargin < float.MaxValue ? minAnyMargin : 0f;
+        }
+
+        private static float ReadPptCellFontSizePt(dynamic tr, float fallbackPt)
+        {
+            try
+            {
+                float fs = Convert.ToSingle(tr.Font.Size);
+                if (fs > 1f && fs < 200f) return fs;
+            }
+            catch { }
+            return fallbackPt > 1f && fallbackPt < 200f ? fallbackPt : 10f;
         }
 
         private static void ApplyZoneToCell(

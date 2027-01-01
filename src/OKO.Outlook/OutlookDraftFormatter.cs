@@ -539,6 +539,7 @@ namespace OKO.Outlook
 
             // Read column values to classify numeric vs identifier/mixed columns cleanly
             var rightAlignCols = new HashSet<int>();
+            var bracketSpacingCols = new HashSet<int>();
             bool uniformGrid = IsUniformGrid(tbl, rowCount, colCount);
             if (uniformGrid && rowCount >= 2)
             {
@@ -555,6 +556,10 @@ namespace OKO.Outlook
                     if (decision.ShouldRightAlign)
                     {
                         rightAlignCols.Add(c);
+                        if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(dataVals))
+                        {
+                            bracketSpacingCols.Add(c);
+                        }
                     }
                 }
             }
@@ -581,6 +586,14 @@ namespace OKO.Outlook
                         if (rightAlignCols.Contains(colIdx))
                         {
                             r.ParagraphFormat.Alignment = 2; // wdAlignParagraphRight
+                            if (bracketSpacingCols.Contains(colIdx))
+                            {
+                                r.ParagraphFormat.RightIndent = NumericColumnAnalyzer.ComputeBracketRightIndentPt(bodySizePt);
+                            }
+                            else
+                            {
+                                r.ParagraphFormat.RightIndent = 0f;
+                            }
                         }
                     }
                 }
@@ -604,6 +617,16 @@ namespace OKO.Outlook
                             if (rightAlignCols.Contains(colIdx))
                             {
                                 rng.ParagraphFormat.Alignment = 2; // wdAlignParagraphRight
+                                string cText = string.Empty;
+                                try { cText = Convert.ToString(rng.Text) ?? string.Empty; } catch { }
+                                if (bracketSpacingCols.Contains(colIdx) && !NumericColumnAnalyzer.IsBracketedNegative(cText))
+                                {
+                                    rng.ParagraphFormat.RightIndent = NumericColumnAnalyzer.ComputeBracketRightIndentPt(bodySizePt);
+                                }
+                                else
+                                {
+                                    rng.ParagraphFormat.RightIndent = 0f;
+                                }
                                 try { cell.VerticalAlignment = 0; } catch { } // wdCellAlignVerticalTop
                             }
                         }

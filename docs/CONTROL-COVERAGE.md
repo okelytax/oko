@@ -10,12 +10,13 @@ This guide maps every section and control I built across **Excel** (`OKO` and `O
 | Host Undo / `UndoRecord` grouping | Word (`UndoRecord`), PowerPoint (`StartNewUndoEntry`), Outlook (`WordEditor.Application.UndoRecord`); Excel warns + writes a workbook backup sheet before COM mutations that clear Undo | Integration |
 | Profile colours (`Text` & `Fill` toggles + 9 swatches: `Primary`, `Accent`, `Highlight`, `Dark accent`, `Light accent`, `Bright accent`, `Positive`, `Negative`, `Ink`) | Excel (`OKO` + `Home`), Word (`OKO`), PowerPoint (`OKO` + `Home`), Classic Outlook (Compose + Inline Reply); hidden until a valid external brand profile is loaded | `ProfileAndColorTests` + Integration |
 | Configurable civil time & UTC | Defaults to Windows system time zone (configurable via in-Ribbon **OKO Settings** or `OKOSetup.exe` with optional short label); `Date` & `Time (<zone>)` on all 4 hosts; `Zulu (UTC)` on Excel; `UTC` & `Zulu (UTC)` on Classic Outlook | `TimeServiceTests` + `ProfileAndColorTests` + `SafeRegressionTests` |
-| In-Ribbon `OKO Settings` | Brand Profile (`.json` / Schema=1 `.ini`) import/reset and civil Time Zone configuration directly inside Office with instant Ribbon refresh (no `.exe` required) | Excel (`OKO > Tools > Advanced > OKO Settings…`), Word (`Tools > Settings`), PowerPoint (`Tools > Settings`), Classic Outlook (`Explorer > Current Time & About > Settings`) | `ProfileAndColorTests` + `SafeRegressionTests` |
-| Template-free Cross-Host Table Formats (`Apply Default`, smart `Set Default` sniffer for All or per-app defaults, `Copy Format`, `Paste Format`, dynamic `Table Presets`; sniffs distinct Total Row & First Column) | Word, PowerPoint, Classic Outlook (`Mail.Compose` + `Explorer` inline reply); stored in `%LOCALAPPDATA%\OKO\table-presets.json` | `TableFormatTests` + `SafeRegressionTests` |
+| In-Ribbon `OKO Settings` (Brand Profile `.json` / Schema=1 `.ini` import/reset and civil Time Zone configuration with instant Ribbon refresh) | Excel (`OKO > Tools > Advanced > OKO Settings…`), Word (`Tools > Settings`), PowerPoint (`Tools > Settings`), Classic Outlook (`Explorer > Current Time & About > Settings`) | `ProfileAndColorTests` + `SafeRegressionTests` |
+| Cross-Host Table Formats (`Apply Default`, smart `Set Default` sniffer for All or per-app defaults, `Copy Format`, `Paste Format`, dynamic `Table Presets`; sniffs distinct Total Row & First Column; automatic numeric right-alignment with closing-bracket spacing) | Word, PowerPoint, Classic Outlook (`Mail.Compose` + `Explorer` inline reply); stored in `%LOCALAPPDATA%\OKO\table-presets.json` | `TableFormatTests` + `OutlookCoreTests` + `SafeRegressionTests` |
+| Table Column Alignment (`1st L / Rest R` and `1st L / Rest R / Last L` with automatic closing-bracket right spacing for parenthesised negatives) | Excel (`OKO` + `Home > Alignment`), Word (`Paragraph & Alignment`), PowerPoint (`Paragraph & Alignment`), Classic Outlook (`Bullets & Position` + `Table & Padding`) | `GeometryAndAlignmentTests` + `OutlookCoreTests` + `SafeRegressionTests` |
 | One-shot Cell Colour Painter (`Cell Fill` and `Fill + Text` toggles; sniffs effective fill/No-Fill and text colour, pastes on next click, and auto-disarms) | Excel (`OKO > Cell Paint` + `Home > More`), Word (`Table Formats`), PowerPoint (`Table Formats`), Classic Outlook (`Table Tools` + `Table & Padding`) | `CellColorPainterTests` + `SafeRegressionTests` |
 | Unicode clipboard copy & `Build info` | All hosts (`ClipboardHelper`) | Unit + Integration |
 
-## 2. Excel (`OKO.Excel` — `OKO` Tab & `Home` Shortcuts)
+## 2. Excel (`OKO.Excel`: `OKO` Tab & `Home` Shortcuts)
 
 **Excel `Home` tab (`OKO Formats` & `OKO Tools`):**
 ![Microsoft Excel Home tab showing OKO Formats and OKO Tools](images/excel-home-ribbon.png)
@@ -41,13 +42,13 @@ Key `Home` & style behaviours:
 | Tools & Right-Click | `Inspect`, `Prepare and Save`, `Zulu (UTC)`, `Gridlines`, `Breaks`, `Date`, `Time (<zone>)`, `Workbook palette`, `Copy sheet and cell reference` (single, multi-area, and grouped sheets), `Copy sheet and cell reference & link` (OneDrive/SharePoint `CopyLinkToRange` or local `file:///`), `Copy formula reference`, `Paste reference & link to comment` (Threaded Comments/replies + safe legacy-Note confirmation), `Single quotes around sheet name`, `Show OKO XL tab`, `OKO Settings…`, `Build info` | `OKO` (`Tools` + `Advanced`), `OKO XL` (`Ref to Comment`), all 9 native `<contextMenus>` | `ExcelCoreTests` + `ExcelAuditCoreTests` + `SafeRegressionTests` + `ExcelIntegrationTests` |
 | Lambda Library (29) | `Add Names` (5 constants + 24 `LAMBDA` functions with rollback), `Show Names`, `Remove Names`, `Remove "OKO"`, `Embed Names` (preview + `OKO_Embedded_Backup`) | `OKO` tab (Microsoft 365 Excel) | `ExcelCoreTests` + `ExcelIntegrationTests` |
 
-## 2b. Excel Audit & Visualisation (`OKO XL` Tab — Opt-In)
+## 2b. Excel Audit & Visualisation (`OKO XL` Tab, Opt-In)
 
 `OKO XL` stays strictly read-only on your active model and is off by default (enable in `OKOSetup.exe` or under **OKO > Tools > Advanced > Show OKO XL tab**). It pairs a **dockable Excel Custom Task Pane** (`OKO.ExcelTaskPaneHost`) for **Risks**, **Tracer**, and **Hygiene** with a **wide Visualise & Compare window**.
 
 ![Live Microsoft Excel with OKO XL tab, P&L model, and docked Audit Side Pane](images/excel-oko-xl-live.png)
 
-### Dockable Audit Side Pane — Risks, Multi-Level Tracer & Pre-Share Hygiene
+### Dockable Audit Side Pane: Risks, Multi-Level Tracer & Pre-Share Hygiene
 ![OKO XL Dockable Side Pane: Risks & Sheet Matrix, Multi-Level Precedent Tracer, and Pre-Share Hygiene](images/oko-xl-side-pane-trio.png)
 
 ### Interactive 2D Formula Map
@@ -66,21 +67,21 @@ Key `Home` & style behaviours:
 | **Check & Audit** | `Scan Workbook`, `Scan Active Sheet`, `Pre-Share Hygiene` (hidden/very-hidden sheets, hidden rows/cols, comments, external links, unused/broken names, bloated UsedRange, merged cells), `Circular Refs` (Tarjan SCC + shortest-cycle extraction) | Dockable Excel Side Pane (`OKO.ExcelTaskPaneHost`) | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Visualise** | `Formula Map` (2D canvas + hover inspect + click-to-jump), `Dependency Graph` (layered DAG + node/edge drill-down), `Export HTML Graph` (offline CSP-hardened HTML5/SVG), `Export Map Book` (new unsaved 1:1 Excel workbook + Legend) | Wide Visualise & Compare window / Browser / New workbook | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Trace** | `Trace Precedents`, `Trace Dependents` (multi-level cross-sheet & Defined Name tree with `[Circular]` markers, configurable depth, and double-click jump) | Dockable Side Pane (`Tracer` tab) | `ExcelAuditCoreTests` + `SafeRegressionTests` |
-| **Compare** | `Compare Workbooks` (compare a local `.xlsx`/`.xlsm` file against the currently open live Excel workbook — including unsaved edits, `Book1`, and OneDrive/SharePoint files — or compare two saved files offline, with Myers/Hirschberg LCS row/column shift alignment, `⇄ Swap`, `Active` shortcut, formula/value/structure/name/link diffs, `vbaProject.bin` SHA-256 check, and Excel Report export with optional hidden-sheet redaction) | Wide Visualise & Compare window (`3. Compare Workbooks`) | `ExcelAuditCoreTests` + `SafeRegressionTests` |
+| **Compare** | `Compare Workbooks` (compare a local `.xlsx`/`.xlsm` file against the currently open live Excel workbook, including unsaved edits, `Book1`, and OneDrive/SharePoint files, or compare two saved files offline, with Myers/Hirschberg LCS row/column shift alignment, `⇄ Swap`, `Active` shortcut, formula/value/structure/name/link diffs, `.xlsm` embedded code SHA-256 check, and Excel Report export with optional hidden-sheet redaction) | Wide Visualise & Compare window (`3. Compare Workbooks`) | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 | **Comments & Reports** | `Ref to Comment` (Threaded Comment reference + link paste), `Export Audit Book`, `OKO XL Settings` (allowed constants, nested-IF/length thresholds, numeric tolerance), `Audit Side Pane` toggle | Active cell Comment / New workbook / Side Pane | `ExcelAuditCoreTests` + `SafeRegressionTests` |
 
-## 3. Word (`OKO.Word` — Application-Level COM Add-in, No `.dotm`)
+## 3. Word (`OKO.Word`)
 
-![Microsoft Word OKO tab with Table Formats](images/word-oko-ribbon.png)
+![Microsoft Word OKO tab with Table Formats and right-aligned numeric columns with closing-bracket spacing](images/word-oko-ribbon.png)
 
 ### `Set Default Table` Sniffer (Word, PowerPoint & Classic Outlook)
-Clicking **`Set Default`** inside a table sniffs its applied formatting (including distinct Total Row and First Column detection) and lets you save and assign it as default for **All programs** or individual hosts in one dialog — **`Apply Default`** on the ribbon face applies it in one click:
+Clicking **`Set Default`** inside a table sniffs its applied formatting (including distinct Total Row and First Column detection) and lets you save and assign it as default for **All programs** or individual hosts in one dialog. **`Apply Default`** on the ribbon face applies it in one click:
 
 ![OKO Set Default Table dialog sniffing the selected table](images/table-set-default-dialog.png)
 
 | Section | Controls / Options | Contexts | Test Coverage |
 |---|---|---|---|
-| Paragraph & Alignment | `Spacing 0`, `Indent 0`, `Top Left`, `Centre`, `Top Right` (T→M→B vertical cycles starting at Top) | Selection, paragraphs, table cells, text boxes | `GeometryAndAlignmentTests` + `WordIntegrationTests` |
+| Paragraph & Alignment | `Spacing 0`, `Indent 0`, `Top Left`, `Centre`, `Top Right` (T→M→B vertical cycles starting at Top), `1st L / Rest R`, `1st L / Rest R / Last L` (table column alignment with automatic closing-bracket right spacing for parenthesised negatives) | Selection, paragraphs, table cells, text boxes | `GeometryAndAlignmentTests` + `OutlookCoreTests` + `SafeRegressionTests` + `WordIntegrationTests` |
 | Margins | `All 0`, `All 0.01`, `Set`, `Top +0.01`, `Bottom +0.01`, `L/R +0.01` | Selected cells, whole table, text boxes | `GeometryAndAlignmentTests` + `WordIntegrationTests` |
 | Bullets | `Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off` (retains indents), `Profile default` (brand profile only) | Active paragraphs / text boxes | `GeometryAndAlignmentTests` + `WordIntegrationTests` |
 | Profile Colours | `Text` / `Fill` toggles + 9 swatches | Selected text, table cells, text boxes | `ProfileAndColorTests` |
@@ -95,7 +96,7 @@ Clicking **`Set Default`** inside a table sniffs its applied formatting (includi
 |---|---|---|---|
 | Margins | `All 0`, `All 0.01`, `Set`, `Top +0.01`, `Bottom +0.01`, `L/R +0.01` (text insets/padding only; never resizes shapes) | Text boxes, cells, whole tables, confirmed multi-slide selection | `GeometryAndAlignmentTests` + `PowerPointIntegrationTests` |
 | Bullets | `Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off` (retains indents) | Text boxes / table cells | `GeometryAndAlignmentTests` + `PowerPointIntegrationTests` |
-| Paragraph & Alignment | `Spacing 0`, `Top Left` (T→M→B), `Centre` (M→B→T), `Top Right` (T→M→B) | Text boxes, cells, whole tables | `GeometryAndAlignmentTests` + `PowerPointIntegrationTests` |
+| Paragraph & Alignment | `Spacing 0`, `Top Left` (T→M→B), `Centre` (M→B→T), `Top Right` (T→M→B), `1st L / Rest R`, `1st L / Rest R / Last L` (table column alignment with automatic closing-bracket right spacing for parenthesised negatives) | Text boxes, cells, whole tables | `GeometryAndAlignmentTests` + `OutlookCoreTests` + `SafeRegressionTests` + `PowerPointIntegrationTests` |
 | Profile Colours | `Text` / `Fill` toggles + 9 swatches | `OKO` tab + `TabHome` | `ProfileAndColorTests` + `PowerPointIntegrationTests` |
 | Table Formats | `Apply Default`, `Set Default`, `Copy Format`, `Paste Format`, `Table Presets`, `Clean Table` (1..Rows × 1..Cols), plus one-shot `Cell Fill` and `Fill + Text` painters | Selected slide tables | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` + `PowerPointIntegrationTests` |
 | Tools | `Date`, `Time (<zone>)`, `Format Pane`, `Inspect`, `Settings`, `Build info` | Active slide selection | `SafeRegressionTests` + `PowerPointIntegrationTests` |
@@ -105,9 +106,9 @@ Clicking **`Set Default`** inside a table sniffs its applied formatting (includi
 | Section | Controls / Options | Contexts | Test Coverage |
 |---|---|---|---|
 | Context Isolation | Separate Ribbons for `Mail.Compose`, `Explorer` (Mail, Inline Reply, `TabCalendar`), `Mail.Read` (no editing controls), and `Appointment` / Meeting windows; strict `control.Context` isolation | Classic Outlook desktop windows | `OutlookIntegrationTests` + `SafeRegressionTests` |
-| Draft Formatting | `Paste & Format`, `Paste Overwrite`, `Format Selection` (single spacing, smart table formatting & numeric alignment, preserves lists/sign-off/links/signatures; allows verified unsaved compose drafts while blocking Outbox and submitted items) | Editable HTML/RTF drafts (`Mail.Compose` + `Explorer` inline replies) | `OutlookCoreTests` + `SafeRegressionTests` + `OutlookIntegrationTests` |
+| Draft Formatting | `Paste & Format`, `Paste Overwrite`, `Format Selection` (single spacing, smart table formatting & numeric alignment with closing-bracket spacing, preserves lists/sign-off/links/signatures; allows verified unsaved compose drafts while blocking Outbox and submitted items) | Editable HTML/RTF drafts (`Mail.Compose` + `Explorer` inline replies) | `OutlookCoreTests` + `SafeRegressionTests` + `OutlookIntegrationTests` |
 | Native Font & Paragraph | `Font` group (`ClearFormatting` + native `Font`, `FontSize`, `ChangeCaseGallery`, colour/highlight, emphasis, `FontDialog`); `Paragraph` group (native bullets/numbering/alignment/borders/shading + `Spacing 0`, `Indent 0`) | `Mail.Compose` (`Explorer` inline exposes `Spacing 0`/`Indent 0`) | `SafeRegressionTests` Ribbon XML validation |
-| Margins & Bullets | `All 0`, `All 0.01`, `Set`, `Top/Bottom/L/R +0.01`, `Fixed layout`, `Cell indents 0`; `Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`, `Profile default`; fixed `Top Left`, `Centre`, `Top Right` | `Mail.Compose` & `Explorer` (`Table & Padding`) | `GeometryAndAlignmentTests` + `SafeRegressionTests` |
+| Margins & Bullets | `All 0`, `All 0.01`, `Set`, `Top/Bottom/L/R +0.01`, `Fixed layout`, `Cell indents 0`; `Reset 0/0.1`, `Bullet ±0.1`, `Gap ±0.1`, `Off`, `Profile default`; fixed `Top Left`, `Centre`, `Top Right`, `1st L / Rest R`, and `1st L / Rest R / Last L` (with closing-bracket right spacing) | `Mail.Compose` & `Explorer` (`Table & Padding`) | `GeometryAndAlignmentTests` + `OutlookCoreTests` + `SafeRegressionTests` |
 | Profile Colours | `Text` / `Fill` toggles + 9 swatches | `Mail.Compose` & `Explorer` inline replies | `ProfileAndColorTests` |
 | Table & Inspection Tools | `Apply Default`, `Set Default`, `Copy Format`, `Paste Format`, `Table Presets`, `Clean Table`, one-shot `Cell Fill` & `Fill + Text` painters (document-isolated + pre-mutation Outbox/submitted revalidation), `Inspect` | `Mail.Compose` (`Table Tools`) & `Explorer` (`Inline Reply Formatting`) | `TableCleanupAndCurrencyTests` + `TableFormatTests` + `CellColorPainterTests` + `SafeRegressionTests` |
 | Approval & Safe Reply All | `Approval` (unsent review draft with blank `To`/`Cc`, mandatory `donotsend` `Bcc` guard, current user excluded from proposed `Cc`, regular + inline CID attachments preserved) + `Safe Reply All` (keeps original `To`/`Cc` with `donotsend` `Bcc` guard; never auto-sends) | `Mail.Read` & `Explorer` (omitted from `Mail.Compose`) | `OutlookCoreTests` + `SafeRegressionTests` |

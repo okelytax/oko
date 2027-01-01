@@ -317,6 +317,20 @@ namespace OKO.Word
                 return;
             }
 
+            if (tag == "FirstLRestR" || tag == "FirstLRestRLastL")
+            {
+                if (!_tableAndBullet.TryResolveSingleContainingTable(sel, out dynamic tbl))
+                {
+                    UiPrompts.ShowWarning("OKO - Table Alignment", "Place the cursor inside a Word table first.");
+                    return;
+                }
+                RunWithUndo("OKO Table Column Alignment", () =>
+                {
+                    WordTableFormatBridge.ApplyColumnAlignmentPattern(tbl, lastColumnLeft: tag == "FirstLRestRLastL");
+                });
+                return;
+            }
+
             string targetKey = BuildSelectionTargetKey(sel);
             AlignmentButtonKind btn = tag == "TopLeft"
                 ? AlignmentButtonKind.TopLeft

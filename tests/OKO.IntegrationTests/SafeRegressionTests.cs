@@ -97,6 +97,7 @@ namespace OKO.IntegrationTests
                 Check(ctx, "Outlook", "Session export folder uses Windows IFileOpenDialog folder picker, opens at current folder, preserves cancel, and supports Reset to Downloads", OutlookSaveFolderUsesModernWindowsFolderPickerAndPreservesCancelAndReset);
                 Check(ctx, "AllHosts", "In-Ribbon OKO Settings controls, live Brand Profile import/reset, and Time Zone reload invalidate Ribbons across all 4 Office apps", OkoSettingsRibbonControlsAndLiveReloadWorkAcrossAllFourHosts);
                 Check(ctx, "Portable", "Portable ZIP ships hardened x64/x86 native COM shims with embedded TypeLibs, exact PE exports, and live in-process COM activation", () => PortableZipContainsValidNativeComShimsWithTypeLibsAndLiveComActivation(setup));
+                Check(ctx, "AllHosts", "Word, PowerPoint, and Classic Outlook expose 1st L / Rest R and 1st L / Rest R / Last L with bracket-negative spacing", CrossHostTableColumnAlignmentAndBracketSpacing);
                 UiPrompts.ClearLastNotification();
                 if (directOffice)
                 {
@@ -4748,6 +4749,93 @@ namespace OKO.IntegrationTests
             {
                 Require(exports.Contains(requiredExport));
             }
+        }
+
+        private static void CrossHostTableColumnAlignmentAndBracketSpacing()
+        {
+            XNamespace ns = "http://schemas.microsoft.com/office/2009/07/customui";
+
+            // 1. Verify Ribbon controls exist in Word, PowerPoint, Outlook Compose, and Outlook Explorer
+            var wdDoc = XDocument.Parse((string)Call(Create("Word", "WordAddIn"), "GetRibbonXml"));
+            Require(wdDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestR"));
+            Require(wdDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestRLastL"));
+
+            var pptDoc = XDocument.Parse((string)Call(Create("PowerPoint", "PowerPointAddIn"), "GetRibbonXml"));
+            Require(pptDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestR"));
+            Require(pptDoc.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestRLastL"));
+
+            var olAddIn = Create("Outlook", "OutlookAddIn");
+            var olCompose = XDocument.Parse((string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Mail.Compose"));
+            Require(olCompose.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestR"));
+            Require(olCompose.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestRLastL"));
+
+            var olExplorer = XDocument.Parse((string)Call(olAddIn, "GetCustomUI", "Microsoft.Outlook.Explorer"));
+            Require(olExplorer.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestR"));
+            Require(olExplorer.Descendants(ns + "button").Any(b => (string)b.Attribute("tag") == "FirstLRestRLastL"));
+
+            // 2. Verify WordTableFormatBridge.ApplyColumnAlignmentPattern (shared by Word & Classic Outlook)
+            FakeCom MakeWordCell(int colIdx, string text)
+            {
+                var pf = new FakeCom().Value("Alignment", 0).Value("RightIndent", 0f);
+                var font = new FakeCom().Value("Size", 10f);
+                var rng = new FakeCom().Value("Text", text + "\r\a").Value("ParagraphFormat", pf).Value("Font", font);
+                return new FakeCom().Value("ColumnIndex", colIdx).Value("VerticalAlignment", 1).Value("Range", rng);
+            }
+
+            var c11 = MakeWordCell(1, "Metric"); var c12 = MakeWordCell(2, "FY26F"); var c13 = MakeWordCell(3, "Notes");
+            var c21 = MakeWordCell(1, "Revenue"); var c22 = MakeWordCell(2, "13,140"); var c23 = MakeWordCell(3, "Forecast");
+            var c31 = MakeWordCell(1, "Costs"); var c32 = MakeWordCell(2, "(4,273)"); var c33 = MakeWordCell(3, "Includes FX");
+            var fakeWordTable = new FakeCom()
+                .Value("Columns", new FakeList(new FakeCom(), new FakeCom(), new FakeCom()))
+                .Value("Range", new FakeCom().Value("Cells", new FakeList(c11, c12, c13, c21, c22, c23, c31, c32, c33)));
+
+            WordTableFormatBridge.ApplyColumnAlignmentPattern(fakeWordTable, lastColumnLeft: false);
+            Require(Convert.ToInt32(((dynamic)c11).Range.ParagraphFormat.Alignment) == 0);
+            Require(Convert.ToInt32(((dynamic)c22).Range.ParagraphFormat.Alignment) == 2);
+            Require(Convert.ToSingle(((dynamic)c22).Range.ParagraphFormat.RightIndent) > 2.5f, "Positive cell in bracketed column must get closing-bracket RightIndent.");
+            Require(Convert.ToSingle(((dynamic)c32).Range.ParagraphFormat.RightIndent) == 0f, "Bracketed negative cell must keep 0 RightIndent.");
+            Require(Convert.ToInt32(((dynamic)c23).Range.ParagraphFormat.Alignment) == 2);
+            Require(Convert.ToSingle(((dynamic)c23).Range.ParagraphFormat.RightIndent) == 0f, "Column without bracketed negatives must have 0 RightIndent.");
+
+            WordTableFormatBridge.ApplyColumnAlignmentPattern(fakeWordTable, lastColumnLeft: true);
+            Require(Convert.ToInt32(((dynamic)c23).Range.ParagraphFormat.Alignment) == 0, "Last column must be Left on FirstLRestRLastL.");
+            Require(Convert.ToSingle(((dynamic)c22).Range.ParagraphFormat.RightIndent) > 2.5f);
+            Require(Convert.ToSingle(((dynamic)c32).Range.ParagraphFormat.RightIndent) == 0f);
+
+            // 3. Verify PowerPointTableFormatBridge.ApplyColumnAlignmentPattern is idempotent on MarginRight
+            FakeCom MakePptCell(string text)
+            {
+                var pf = new FakeCom().Value("Alignment", 1);
+                var para = new FakeCom().Value("ParagraphFormat", pf);
+                var font = new FakeCom().Value("Size", 10f);
+                var tr = new FakeCom().Value("Text", text).Value("Font", font).Value("Paragraphs", new FakeList(para));
+                var tf2 = new FakeCom().Value("VerticalAnchor", 3).Value("MarginRight", 7.2f).Value("TextRange", tr);
+                return new FakeCom().Value("Shape", new FakeCom().Value("TextFrame2", tf2));
+            }
+
+            var pptGrid = new[,]
+            {
+                { MakePptCell("Metric"), MakePptCell("FY26F"), MakePptCell("Notes") },
+                { MakePptCell("Revenue"), MakePptCell("13,140"), MakePptCell("Base") },
+                { MakePptCell("Costs"), MakePptCell("(4,273)"), MakePptCell("Opex") }
+            };
+            var pptTbl = new FakeCom()
+                .Value("Rows", new FakeList(new FakeCom(), new FakeCom(), new FakeCom()))
+                .Value("Columns", new FakeList(new FakeCom(), new FakeCom(), new FakeCom()))
+                .Method("Cell", a => pptGrid[Convert.ToInt32(a[0]) - 1, Convert.ToInt32(a[1]) - 1]);
+            var pptShape = new FakeCom().Value("Table", pptTbl);
+            Type pptBridge = TypeFor("PowerPoint", "PowerPointTableFormatBridge");
+
+            Call(pptBridge, "ApplyColumnAlignmentPattern", pptShape, true);
+            float posMargin1 = Convert.ToSingle(((dynamic)pptGrid[1, 1]).Shape.TextFrame2.MarginRight);
+            float negMargin1 = Convert.ToSingle(((dynamic)pptGrid[2, 1]).Shape.TextFrame2.MarginRight);
+            Require(posMargin1 > negMargin1 + 2.5f && Math.Abs(negMargin1 - 7.2f) < 0.01f);
+            Require(Convert.ToInt32(((dynamic)pptGrid[1, 2]).Shape.TextFrame2.TextRange.Paragraphs[1].ParagraphFormat.Alignment) == 1);
+
+            // Second invocation must be strictly idempotent (never accumulates MarginRight!)
+            Call(pptBridge, "ApplyColumnAlignmentPattern", pptShape, true);
+            float posMargin2 = Convert.ToSingle(((dynamic)pptGrid[1, 1]).Shape.TextFrame2.MarginRight);
+            Require(Math.Abs(posMargin2 - posMargin1) < 0.01f, "PowerPoint bracket MarginRight must be idempotent.");
         }
 
         private static void WriteMinimalTestXlsx(string path, string sheetRowsXml)

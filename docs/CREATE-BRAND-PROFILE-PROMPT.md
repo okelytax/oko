@@ -2,13 +2,13 @@
 
 OKO ships with clean, neutral colours out of the box. You can ask your workplace AI assistant (such as ChatGPT Enterprise, Microsoft 365 Copilot, Claude, or Gemini) to read your organisation's **brand guidelines**, **writing/style guide**, or **website** and generate a ready-to-import `profile.json` file.
 
-Your `profile.json` stays **100% on your own computer** — nothing about your organisation is ever uploaded to GitHub.
+Your `profile.json` stays **100% on your own computer**. Nothing about your organisation is ever uploaded to GitHub.
 
 > **Privacy tip:** If your brand or writing guide is an internal company document, use your organisation's approved work AI tool (not a personal public account).
 
 ---
 
-## Step 1 — Copy this prompt into your work AI
+## Step 1: Copy this prompt into your work AI
 
 Attach your company's brand guidelines PDF, colour palette, writing/style guide, or paste your company's public website link alongside the prompt below:
 
@@ -105,7 +105,7 @@ Exact `profile.json` schema to output:
 }
 ```
 
-OPTIONAL — Writing Guide Prompt Templates:
+OPTIONAL: Writing Guide Prompt Templates:
 If I attached a writing or tone-of-voice guide, also output three short plain-text files I can optionally save locally for Classic Outlook's Prompt Export commands (keeping each to 4–6 concise bullet points, matching my house spelling, tone, and clarity rules, with no confidential facts):
 - `Prompt_Email.txt` (drafting a reply to an incoming email)
 - `Prompt_Review_Draft.txt` (light-touch review suggestions without rewriting in full)
@@ -114,7 +114,7 @@ If I attached a writing or tone-of-voice guide, also output three short plain-te
 
 ---
 
-## Step 2 — Save the JSON to a file
+## Step 2: Save the JSON to a file
 
 1. Copy the JSON block your AI produced (everything from the opening `{` to the closing `}`).
 2. Open **Notepad** on Windows and paste it in.
@@ -124,7 +124,7 @@ If I attached a writing or tone-of-voice guide, also output three short plain-te
 
 ---
 
-## Step 3 — Import `profile.json` into OKO
+## Step 3: Import `profile.json` into OKO
 
 1. Double-click **`OKOSetup.exe`**.
 2. Click **Import Brand Profile (.json)...** and select the `profile.json` file you just saved.

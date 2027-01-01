@@ -371,6 +371,7 @@ namespace OKO.ComInterop
 
             // 5. Smart numeric column classification (reuses OKO NumericColumnAnalyzer)
             var rightAlignCols = new HashSet<int>();
+            var bracketSpacingCols = new HashSet<int>();
             if (opts.SmartNumericAlignment && uniformGrid && rowCount >= 2)
             {
                 int dataEndRow = applyTotalRow && rowCount >= 3 ? rowCount - 1 : rowCount;
@@ -386,6 +387,15 @@ namespace OKO.ComInterop
                     if (NumericColumnAnalyzer.ClassifyColumn(c, header, dataVals).ShouldRightAlign)
                     {
                         rightAlignCols.Add(c);
+                        var allColVals = new List<string>(dataVals);
+                        if (applyTotalRow && rowCount > dataEndRow)
+                        {
+                            try { allColVals.Add(Convert.ToString(tbl.Cell(rowCount, c).Range.Text) ?? string.Empty); } catch { }
+                        }
+                        if (NumericColumnAnalyzer.ColumnHasBracketedNegatives(allColVals))
+                        {
+                            bracketSpacingCols.Add(c);
+                        }
                     }
                 }
             }
@@ -493,10 +503,134 @@ namespace OKO.ComInterop
                     try
                     {
                         cell.Range.ParagraphFormat.Alignment = 2; // wdAlignParagraphRight
+                        string cText = string.Empty;
+                        try { cText = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                        if (bracketSpacingCols.Contains(colIdx) && !NumericColumnAnalyzer.IsBracketedNegative(cText))
+                        {
+                            float fs = ReadWordCellFontSizePt(cell, defaultPresetSize > 0f ? defaultPresetSize : fallbackFontSizePt);
+                            cell.Range.ParagraphFormat.RightIndent = NumericColumnAnalyzer.ComputeBracketRightIndentPt(fs);
+                        }
+                        else
+                        {
+                            cell.Range.ParagraphFormat.RightIndent = 0f;
+                        }
                     }
                     catch { }
                 }
             }
+        }
+
+        /// <summary>
+        /// Aligns a Word or Outlook table using Excel's financial table convention:
+        /// Column 1 Left, remaining columns Right (or Last column Left when <paramref name="lastColumnLeft"/> is true),
+        /// top vertical alignment, and automatic closing-bracket right-indent spacing in columns with parenthesised negatives.
+        /// </summary>
+        public static void ApplyColumnAlignmentPattern(dynamic tbl, bool lastColumnLeft)
+        {
+            if (tbl == null) return;
+            int colCount = 0;
+            try { colCount = Convert.ToInt32(tbl.Columns.Count); } catch { }
+
+            var targetCells = new List<Tuple<int, object, string>>();
+            int maxCol = colCount;
+            try
+            {
+                dynamic allCells = tbl.Range.Cells;
+                if (allCells != null)
+                {
+                    foreach (dynamic cell in allCells)
+                    {
+                        int cIdx = 1;
+                        try { cIdx = Convert.ToInt32(cell.ColumnIndex); } catch { }
+                        if (cIdx > maxCol) maxCol = cIdx;
+                        string text = string.Empty;
+                        try { text = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                        targetCells.Add(Tuple.Create(cIdx, (object)cell, text));
+                    }
+                }
+            }
+            catch { }
+
+            if (targetCells.Count == 0)
+            {
+                int rowCount = 0;
+                try { rowCount = Convert.ToInt32(tbl.Rows.Count); } catch { }
+                for (int r = 1; r <= rowCount; r++)
+                {
+                    try
+                    {
+                        int cFallback = 0;
+                        foreach (dynamic cell in tbl.Rows[r].Cells)
+                        {
+                            cFallback++;
+                            int cIdx = cFallback;
+                            try { cIdx = Convert.ToInt32(cell.ColumnIndex); } catch { }
+                            if (cIdx > maxCol) maxCol = cIdx;
+                            string text = string.Empty;
+                            try { text = Convert.ToString(cell.Range.Text) ?? string.Empty; } catch { }
+                            targetCells.Add(Tuple.Create(cIdx, (object)cell, text));
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (targetCells.Count == 0) return;
+
+            var bracketCols = new HashSet<int>();
+            foreach (var item in targetCells)
+            {
+                int cIdx = item.Item1;
+                bool isLeft = (cIdx == 1) || (lastColumnLeft && maxCol > 1 && cIdx == maxCol);
+                if (!isLeft && NumericColumnAnalyzer.IsBracketedNegative(item.Item3))
+                {
+                    bracketCols.Add(cIdx);
+                }
+            }
+
+            foreach (var item in targetCells)
+            {
+                int cIdx = item.Item1;
+                dynamic cell = item.Item2;
+                string text = item.Item3;
+                bool isLeft = (cIdx == 1) || (lastColumnLeft && maxCol > 1 && cIdx == maxCol);
+
+                try { cell.VerticalAlignment = 0; } catch { } // wdCellAlignVerticalTop
+                try
+                {
+                    dynamic pf = cell.Range.ParagraphFormat;
+                    if (isLeft)
+                    {
+                        pf.Alignment = 0; // wdAlignParagraphLeft
+                        pf.RightIndent = 0f;
+                    }
+                    else
+                    {
+                        pf.Alignment = 2; // wdAlignParagraphRight
+                        if (bracketCols.Contains(cIdx) && !NumericColumnAnalyzer.IsBracketedNegative(text))
+                        {
+                            float fs = ReadWordCellFontSizePt(cell, 10f);
+                            pf.RightIndent = NumericColumnAnalyzer.ComputeBracketRightIndentPt(fs);
+                        }
+                        else
+                        {
+                            pf.RightIndent = 0f;
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static float ReadWordCellFontSizePt(dynamic cell, float fallbackPt)
+        {
+            try
+            {
+                float fs = Convert.ToSingle(cell.Range.Font.Size);
+                if (fs > 1f && fs < 200f) return fs;
+            }
+            catch { }
+            return fallbackPt > 1f && fallbackPt < 200f ? fallbackPt : 10f;
         }
 
         private static void ApplyZoneToCell(

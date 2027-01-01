@@ -67,7 +67,7 @@ namespace OKO.Core.Excel.Audit
             sb.AppendLine("<body>");
             sb.AppendLine("<div class=\"app\">");
             sb.AppendLine("  <div class=\"toolbar\">");
-            sb.AppendLine($"    <h1>OKO XL Dependency Map — {safeTitle}</h1>");
+            sb.AppendLine($"    <h1>OKO XL Dependency Map - {safeTitle}</h1>");
             sb.AppendLine("    <input id=\"searchBox\" type=\"text\" placeholder=\"Filter sheets...\" />");
             sb.AppendLine("    <button id=\"btnFit\">Fit to Screen</button>");
             sb.AppendLine("    <button id=\"btnResetLayout\">Reset Layout</button>");

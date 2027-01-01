@@ -105,6 +105,19 @@ namespace OKO.Tests
             Assert.IsFalse(poCol.ShouldRightAlign);
             var bnCol = NumericColumnAnalyzer.ClassifyColumn(7, "Revenue", new[] { "$1.5bn", "$2.4bn" });
             Assert.IsTrue(bnCol.ShouldRightAlign);
+
+            // Bracketed negative detection and non-destructive right-indent calculation
+            Assert.IsTrue(NumericColumnAnalyzer.IsBracketedNegative("(4,273)"));
+            Assert.IsTrue(NumericColumnAnalyzer.IsBracketedNegative("$(4,273.50)\r\a"));
+            Assert.IsTrue(NumericColumnAnalyzer.IsBracketedNegative("AUD (120)"));
+            Assert.IsTrue(NumericColumnAnalyzer.IsBracketedNegative("(12.5%)"));
+            Assert.IsFalse(NumericColumnAnalyzer.IsBracketedNegative("13,140"));
+            Assert.IsFalse(NumericColumnAnalyzer.IsBracketedNegative("-4,273"));
+            Assert.IsFalse(NumericColumnAnalyzer.IsBracketedNegative("Total ($k)"));
+            Assert.IsTrue(NumericColumnAnalyzer.ColumnHasBracketedNegatives(new[] { "13,140", "(4,273)", "8,867" }));
+            Assert.IsFalse(NumericColumnAnalyzer.ColumnHasBracketedNegatives(new[] { "13,140", "8,867", "-" }));
+            Assert.IsTrue(NumericColumnAnalyzer.ComputeBracketRightIndentPt(10.0) >= 3.0f && NumericColumnAnalyzer.ComputeBracketRightIndentPt(10.0) <= 4.0f);
+            Assert.IsTrue(NumericColumnAnalyzer.ComputeBracketRightIndentPt(0.0) >= 3.0f);
         }
 
         [Test]

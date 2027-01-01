@@ -172,6 +172,53 @@ namespace OKO.Core.Outlook
             };
         }
 
+        /// <summary>
+        /// Returns true when a cell displays a negative/accounting amount enclosed in parentheses,
+        /// e.g. "(4,273)", "$(4,273.50)", "AUD (120)", or "(12.5%)".
+        /// </summary>
+        public static bool IsBracketedNegative(string rawText)
+        {
+            string cleaned = CleanCellValue(rawText);
+            if (cleaned.Length < 3) return false;
+            int openIdx = cleaned.IndexOf('(');
+            int closeIdx = cleaned.LastIndexOf(')');
+            if (openIdx < 0 || closeIdx <= openIdx + 1) return false;
+
+            string after = cleaned.Substring(closeIdx + 1).Trim();
+            if (after.Length > 0 && after != "%" && !string.Equals(after, "bps", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string inside = cleaned.Substring(openIdx + 1, closeIdx - openIdx - 1).Trim();
+            if (inside.Length == 0) return false;
+            return IsGenuineNumericAmount(inside) || IsGenuineNumericAmount("(" + inside + ")");
+        }
+
+        /// <summary>
+        /// Returns true when any cell in a right-aligned column contains a parenthesised negative amount,
+        /// indicating non-bracketed cells in that column should reserve closing-bracket width on the right.
+        /// </summary>
+        public static bool ColumnHasBracketedNegatives(IEnumerable<string> cellTexts)
+        {
+            if (cellTexts == null) return false;
+            foreach (string raw in cellTexts)
+            {
+                if (IsBracketedNegative(raw)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Computes the non-destructive right indent (in points) matching a closing parenthesis ')'
+        /// so right-aligned positive numbers line up vertically above parenthesised negatives.
+        /// </summary>
+        public static float ComputeBracketRightIndentPt(double fontSizePt)
+        {
+            double effective = (fontSizePt > 1.0 && fontSizePt < 200.0) ? fontSizePt : 10.0;
+            return (float)Math.Round(Math.Max(2.0, Math.Min(10.0, effective * 0.34)), 2);
+        }
+
         private static string CleanCellValue(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return string.Empty;

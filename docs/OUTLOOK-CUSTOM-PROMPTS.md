@@ -25,9 +25,9 @@ Click **Load Prompts** inside the **Prompts** group on any of these ribbons:
 ## Step-by-Step: Load Your Own `.txt` or `.md` Prompts
 
 1. Prepare one, two, or three plain-text (`.txt`) or Markdown (`.md`) files containing your preferred instructions:
-   - **Respond** — instructions for drafting a reply to a received email.
-   - **Review draft** — instructions for giving light-touch review feedback on your working draft without rewriting it completely.
-   - **Change draft** — instructions for rewriting/polishing your working draft into a replacement draft.
+   - **Respond**: instructions for drafting a reply to a received email.
+   - **Review draft**: instructions for giving light-touch review feedback on your working draft without rewriting it completely.
+   - **Change draft**: instructions for rewriting/polishing your working draft into a replacement draft.
 2. In Classic Outlook, click **Load Prompts**.
 3. Next to **Respond**, **Review draft**, or **Change draft**, click **Load .txt / .md...** and select your file.
 4. Confirm the status changes from `Built-in default` to `Custom: <your filename>`.
@@ -75,9 +75,9 @@ Attach your organisation's writing/style guide to your workplace AI assistant an
 ````text
 Please read my writing style guide and draft three separate Markdown (.md) prompt files for me to load into OKO for Classic Outlook:
 
-1. respond.md — Instructions for drafting a clear, accurate reply to an incoming email.
-2. review-draft.md — Instructions for giving a light-touch, numbered review of my working draft email without rewriting it in full.
-3. change-draft.md — Instructions for revising my working draft email into a polished replacement while preserving all facts, figures, dates, and links.
+1. respond.md: Instructions for drafting a clear, accurate reply to an incoming email.
+2. review-draft.md: Instructions for giving a light-touch, numbered review of my working draft email without rewriting it in full.
+3. change-draft.md: Instructions for revising my working draft email into a polished replacement while preserving all facts, figures, dates, and links.
 
 Rules:
 - Match my house tone, spelling conventions, and brevity standards from the attached writing guide.

@@ -77,7 +77,7 @@ namespace OKO.Word
             return false;
         }
 
-        private bool TryResolveSingleContainingTable(dynamic sel, out dynamic table)
+        internal bool TryResolveSingleContainingTable(dynamic sel, out dynamic table)
         {
             table = null;
             try

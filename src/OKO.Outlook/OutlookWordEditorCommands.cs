@@ -578,6 +578,20 @@ namespace OKO.Outlook
 
             if (!EnsureStillEditable(ctx, "OKO - Positioning")) return;
 
+            if (tag == "FirstLRestR" || tag == "FirstLRestRLastL")
+            {
+                if (!TryResolveSingleTable(sel, out dynamic tbl))
+                {
+                    UiPrompts.ShowWarning("OKO - Table Alignment", "Place the cursor inside a table first.");
+                    return;
+                }
+                RunWithUndo((object)doc, "OKO Table Column Alignment", () =>
+                {
+                    WordTableFormatBridge.ApplyColumnAlignmentPattern(tbl, lastColumnLeft: tag == "FirstLRestRLastL");
+                });
+                return;
+            }
+
             RunWithUndo((object)doc, "OKO Position", () =>
             {
                 if (TryGetSelectedShapes(sel, out List<dynamic> shapes))
