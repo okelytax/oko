@@ -188,10 +188,13 @@ namespace
 #endif
 
     // Excel ActiveX Custom Task Pane control metadata (mirrors OKO.Setup/ComRegistrar.cs)
-    static const wchar_t* const kTaskPaneClsid    = L"{E220D4B2-8C3E-4D9F-8B22-000100000011}";
-    static const wchar_t* const kTaskPaneProgId   = L"OKO.ExcelTaskPaneHost";
-    static const wchar_t* const kTaskPaneClass    = L"OKO.Excel.Audit.OkoXlSidePaneHost";
-    static const wchar_t* const kTaskPaneAssembly = OKO_TASKPANE_ASM_WSTR;
+    static const wchar_t* const kTaskPaneClsid        = L"{E220D4B2-8C3E-4D9F-8B22-000100000011}";
+    static const wchar_t* const kTaskPaneProgId       = L"OKO.ExcelTaskPaneHost";
+    static const wchar_t* const kTaskPaneClass        = L"OKO.Excel.Audit.OkoXlSidePaneHost";
+    static const wchar_t* const kLambdaPaneClsid      = L"{E220D4B2-8C3E-4D9F-8B22-000100000012}";
+    static const wchar_t* const kLambdaPaneProgId     = L"OKO.ExcelLambdaPaneHost";
+    static const wchar_t* const kLambdaPaneClass      = L"OKO.Excel.Lambda.OkoLambdaSidePaneHost";
+    static const wchar_t* const kTaskPaneAssembly     = OKO_TASKPANE_ASM_WSTR;
     static const wchar_t* const kRuntimeVersion   = L"v4.0.30319";
     static const wchar_t* const kDotNetCategory   = L"{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}";
     static const wchar_t* const kActiveXCategory  = L"{40FC6ED4-2438-11CF-A3DB-080036F12502}";
@@ -727,24 +730,21 @@ namespace
         LONG _refCount;
     };
 
-    HRESULT RegisterExcelTaskPaneControl(const std::wstring& managedDir)
+    HRESULT RegisterSingleExcelTaskPane(const std::wstring& codeBase, const wchar_t* progId, const wchar_t* clsid, const wchar_t* className)
     {
-        std::wstring codeBase = PathToFileUri(managedDir + L"\\OKO.Excel.dll");
-        if (codeBase.empty()) return E_INVALIDARG;
-
-        std::wstring progRoot = std::wstring(L"Software\\Classes\\") + kTaskPaneProgId;
-        std::wstring clsidRoot = std::wstring(L"Software\\Classes\\CLSID\\") + kTaskPaneClsid;
+        std::wstring progRoot = std::wstring(L"Software\\Classes\\") + progId;
+        std::wstring clsidRoot = std::wstring(L"Software\\Classes\\CLSID\\") + clsid;
 
         RegDeleteTreeW(HKEY_CURRENT_USER, clsidRoot.c_str());
 
-        HRESULT hr = RegSetString(HKEY_CURRENT_USER, progRoot, nullptr, kTaskPaneClass);
+        HRESULT hr = RegSetString(HKEY_CURRENT_USER, progRoot, nullptr, className);
         if (FAILED(hr)) return hr;
-        hr = RegSetString(HKEY_CURRENT_USER, progRoot + L"\\CLSID", nullptr, kTaskPaneClsid);
+        hr = RegSetString(HKEY_CURRENT_USER, progRoot + L"\\CLSID", nullptr, clsid);
         if (FAILED(hr)) return hr;
 
-        hr = RegSetString(HKEY_CURRENT_USER, clsidRoot, nullptr, kTaskPaneClass);
+        hr = RegSetString(HKEY_CURRENT_USER, clsidRoot, nullptr, className);
         if (FAILED(hr)) return hr;
-        hr = RegSetString(HKEY_CURRENT_USER, clsidRoot + L"\\ProgId", nullptr, kTaskPaneProgId);
+        hr = RegSetString(HKEY_CURRENT_USER, clsidRoot + L"\\ProgId", nullptr, progId);
         if (FAILED(hr)) return hr;
         hr = RegCreateEmptyKey(HKEY_CURRENT_USER, clsidRoot + L"\\Control");
         if (FAILED(hr)) return hr;
@@ -764,13 +764,23 @@ namespace
         if (FAILED(hr)) return hr;
         hr = RegSetString(HKEY_CURRENT_USER, inproc, L"ThreadingModel", L"Both");
         if (FAILED(hr)) return hr;
-        hr = RegSetString(HKEY_CURRENT_USER, inproc, L"Class", kTaskPaneClass);
+        hr = RegSetString(HKEY_CURRENT_USER, inproc, L"Class", className);
         if (FAILED(hr)) return hr;
         hr = RegSetString(HKEY_CURRENT_USER, inproc, L"Assembly", kTaskPaneAssembly);
         if (FAILED(hr)) return hr;
         hr = RegSetString(HKEY_CURRENT_USER, inproc, L"RuntimeVersion", kRuntimeVersion);
         if (FAILED(hr)) return hr;
         return RegSetString(HKEY_CURRENT_USER, inproc, L"CodeBase", codeBase);
+    }
+
+    HRESULT RegisterExcelTaskPaneControl(const std::wstring& managedDir)
+    {
+        std::wstring codeBase = PathToFileUri(managedDir + L"\\OKO.Excel.dll");
+        if (codeBase.empty()) return E_INVALIDARG;
+
+        HRESULT hr = RegisterSingleExcelTaskPane(codeBase, kTaskPaneProgId, kTaskPaneClsid, kTaskPaneClass);
+        if (FAILED(hr)) return hr;
+        return RegisterSingleExcelTaskPane(codeBase, kLambdaPaneProgId, kLambdaPaneClsid, kLambdaPaneClass);
     }
 }
 
@@ -901,6 +911,11 @@ STDAPI DllUnregisterServer()
         std::wstring tpClsid = std::wstring(L"Software\\Classes\\CLSID\\") + kTaskPaneClsid;
         RegDeleteTreeW(HKEY_CURRENT_USER, tpProg.c_str());
         RegDeleteTreeW(HKEY_CURRENT_USER, tpClsid.c_str());
+
+        std::wstring lpProg = std::wstring(L"Software\\Classes\\") + kLambdaPaneProgId;
+        std::wstring lpClsid = std::wstring(L"Software\\Classes\\CLSID\\") + kLambdaPaneClsid;
+        RegDeleteTreeW(HKEY_CURRENT_USER, lpProg.c_str());
+        RegDeleteTreeW(HKEY_CURRENT_USER, lpClsid.c_str());
     }
 
     return S_OK;

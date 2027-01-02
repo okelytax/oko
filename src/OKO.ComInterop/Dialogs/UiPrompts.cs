@@ -37,10 +37,13 @@ namespace OKO.ComInterop.Dialogs
     public sealed class ImportNamesChoice
     {
         public bool Cancelled { get; set; } = true;
+        public bool SourceIsActiveWorkbook { get; set; }
+        public bool InstallIntoActiveWorkbook { get; set; } = true;
         public WorkbookNameScanResult Scan { get; set; }
         public List<string> SelectedNames { get; set; } = new List<string>();
         public bool CopyCompanionSheets { get; set; }
         public bool SaveStandaloneToLibrary { get; set; }
+        public string SaveCategory { get; set; } = "Imported";
     }
 
     public enum FinanceFormatPromptAction
@@ -1074,6 +1077,13 @@ namespace OKO.ComInterop.Dialogs
 
         public static ImportNamesChoice PromptImportNames(IList<Tuple<string, string>> openWorkbookSources)
         {
+            return PromptAddNameFromWorkbook(null, openWorkbookSources);
+        }
+
+        public static ImportNamesChoice PromptAddNameFromWorkbook(
+            WorkbookNameScanResult activeWorkbookScan,
+            IList<Tuple<string, string>> openWorkbookSources)
+        {
             if (AutomationHook != null || IsHeadlessAutomation)
             {
                 return new ImportNamesChoice { Cancelled = true };
@@ -1083,23 +1093,32 @@ namespace OKO.ComInterop.Dialogs
             using (var form = new Form())
             {
                 BeginDialogLayout(form, baseFont);
-                form.Text = "OKO - Import Workbook Names & LAMBDAs";
+                form.Text = "OKO LAMBDA - Add New Name from Workbook";
                 form.StartPosition = FormStartPosition.CenterScreen;
                 form.MinimizeBox = false;
-                form.MinimumSize = new Size(560, 420);
+                form.MinimumSize = new Size(580, 460);
 
                 var topPanel = new Panel { Dock = DockStyle.Top, Height = 72, Padding = new Padding(10, 8, 10, 4) };
-                var lblSource = new Label { Text = "Source workbook (.xlsx / .xlsm):", Left = 10, Top = 10, Width = 200, Height = 20 };
+                var lblSource = new Label { Text = "Source workbook (active workbook, another open workbook, or .xlsx / .xlsm file):", Left = 10, Top = 10, Width = 540, Height = 20 };
                 var cmbSource = new ComboBox { Left = 10, Top = 34, Width = 470, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
                 var btnBrowse = new Button { Text = "Browse...", Left = 488, Top = 32, Width = 92, Height = 26, Anchor = AnchorStyles.Top | AnchorStyles.Right };
                 topPanel.Controls.AddRange(new Control[] { lblSource, cmbSource, btnBrowse });
 
+                // Parallel tracking: null path means activeWorkbookScan
                 var sourcePaths = new List<string>();
+                var sourceIsActive = new List<bool>();
+                if (activeWorkbookScan != null)
+                {
+                    sourcePaths.Add(null);
+                    sourceIsActive.Add(true);
+                    cmbSource.Items.Add($"[Active Workbook] {activeWorkbookScan.SourceDisplayName}");
+                }
                 if (openWorkbookSources != null)
                 {
                     foreach (var src in openWorkbookSources)
                     {
                         sourcePaths.Add(src.Item2);
+                        sourceIsActive.Add(false);
                         cmbSource.Items.Add($"[Open] {src.Item1}");
                     }
                 }
@@ -1107,65 +1126,113 @@ namespace OKO.ComInterop.Dialogs
                 var statusLabel = new Label
                 {
                     Text = sourcePaths.Count > 0
-                        ? "Select an open workbook above or click Browse... to scan a downloaded .xlsx / .xlsm workbook."
+                        ? "Select a source workbook above or click Browse... to scan a downloaded .xlsx / .xlsm workbook."
                         : "Click Browse... to select a downloaded .xlsx / .xlsm workbook containing LAMBDAs or Defined Names.",
                     Dock = DockStyle.Top,
-                    Height = 36,
+                    Height = 38,
                     Padding = new Padding(10, 4, 10, 4)
                 };
 
                 var list = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true };
 
-                var optPanel = new Panel { Dock = DockStyle.Bottom, Height = 58, Padding = new Padding(10, 4, 10, 4) };
+                var optPanel = new Panel { Dock = DockStyle.Bottom, Height = 106, Padding = new Padding(10, 4, 10, 4) };
+                var chkInstallActive = new CheckBox
+                {
+                    Text = "Install selected names into the active workbook",
+                    Left = 10,
+                    Top = 4,
+                    Width = 560,
+                    Height = 22,
+                    Checked = true
+                };
                 var chkCopySheets = new CheckBox
                 {
                     Text = "Copy companion explanatory sheet(s) if missing from active workbook",
                     Left = 10,
-                    Top = 6,
+                    Top = 28,
                     Width = 560,
                     Height = 22,
                     Checked = true
                 };
                 var chkSaveLibrary = new CheckBox
                 {
-                    Text = "Also save standalone LAMBDAs to my OKO Add Names library (for future workbooks)",
+                    Text = "Save standalone names to my OKO LAMBDA library (available in all future workbooks)",
                     Left = 10,
-                    Top = 30,
+                    Top = 52,
                     Width = 560,
                     Height = 22,
                     Checked = false
                 };
-                optPanel.Controls.AddRange(new Control[] { chkCopySheets, chkSaveLibrary });
+                var lblCategory = new Label
+                {
+                    Text = "Library category:",
+                    Left = 28,
+                    Top = 80,
+                    Width = 106,
+                    Height = 20
+                };
+                var cmbCategory = new ComboBox
+                {
+                    Left = 136,
+                    Top = 76,
+                    Width = 220,
+                    DropDownStyle = ComboBoxStyle.DropDown
+                };
+                cmbCategory.Items.AddRange(new object[] { "Custom", "Imported", "Financial", "Tax Review", "Arrays and text" });
+                cmbCategory.Text = "Custom";
+                optPanel.Controls.AddRange(new Control[] { chkInstallActive, chkCopySheets, chkSaveLibrary, lblCategory, cmbCategory });
 
                 var bottomPanel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(8, 6, 8, 6) };
                 var btnAll = new Button { Text = "Select All", Width = 88, Height = 28 };
                 var btnNone = new Button { Text = "Select None", Width = 92, Height = 28 };
-                var btnImport = new Button { Text = "Import", Width = 92, Height = 28, DialogResult = DialogResult.OK, Enabled = false };
+                var btnImport = new Button { Text = "Add Names", Width = 108, Height = 28, DialogResult = DialogResult.OK, Enabled = false };
                 var btnCancel = new Button { Text = "Cancel", Width = 88, Height = 28, DialogResult = DialogResult.Cancel };
                 bottomPanel.Controls.AddRange(new Control[] { btnAll, btnNone, btnImport, btnCancel });
 
                 WorkbookNameScanResult currentScan = null;
+                bool currentIsActive = false;
                 bool suppressEvents = false;
 
                 Action updateOptionLabels = () =>
                 {
-                    if (currentScan == null || currentScan.Names.Count == 0)
+                    bool hasNames = currentScan != null && currentScan.Names.Count > 0;
+                    var checkedNames = new List<string>();
+                    if (hasNames)
                     {
-                        btnImport.Enabled = false;
+                        for (int i = 0; i < currentScan.Names.Count && i < list.Items.Count; i++)
+                        {
+                            if (list.GetItemChecked(i)) checkedNames.Add(currentScan.Names[i].Name);
+                        }
+                    }
+
+                    bool anyTarget = currentIsActive ? chkSaveLibrary.Checked : (chkInstallActive.Checked || chkSaveLibrary.Checked);
+                    btnImport.Enabled = checkedNames.Count > 0 && anyTarget;
+                    btnImport.Text = currentIsActive ? "Save to Library" : (chkInstallActive.Checked ? "Import Names" : "Save to Library");
+                    lblCategory.Enabled = chkSaveLibrary.Checked;
+                    cmbCategory.Enabled = chkSaveLibrary.Checked;
+
+                    if (currentIsActive)
+                    {
+                        chkInstallActive.Checked = false;
+                        chkInstallActive.Enabled = false;
+                        chkCopySheets.Checked = false;
+                        chkCopySheets.Enabled = false;
+                        chkSaveLibrary.Checked = true;
+                        chkSaveLibrary.Enabled = false;
                         return;
                     }
-                    var checkedNames = new List<string>();
-                    for (int i = 0; i < currentScan.Names.Count && i < list.Items.Count; i++)
-                    {
-                        if (list.GetItemChecked(i)) checkedNames.Add(currentScan.Names[i].Name);
-                    }
-                    btnImport.Enabled = checkedNames.Count > 0;
+
+                    chkInstallActive.Enabled = true;
+                    chkSaveLibrary.Enabled = true;
+                    chkCopySheets.Enabled = chkInstallActive.Checked;
+
+                    if (!hasNames) return;
                     var ordered = WorkbookNameImporter.ResolveImportOrder(checkedNames, currentScan.Names);
                     var reqSheets = WorkbookNameImporter.ResolveRequiredSheets(ordered);
                     if (reqSheets.Count > 0)
                     {
                         chkCopySheets.Text = $"Copy required companion sheet(s) if missing: {string.Join(", ", reqSheets)}";
-                        chkCopySheets.Checked = true;
+                        if (chkInstallActive.Checked) chkCopySheets.Checked = true;
                     }
                     else if (currentScan.SheetNames.Count == 1)
                     {
@@ -1177,14 +1244,15 @@ namespace OKO.ComInterop.Dialogs
                     }
                 };
 
-                Action<string> loadWorkbookPath = path =>
+                Action<WorkbookNameScanResult, bool> populateScan = (scan, isActive) =>
                 {
-                    try
+                    currentScan = scan;
+                    currentIsActive = isActive;
+                    suppressEvents = true;
+                    list.Items.Clear();
+                    if (scan != null)
                     {
-                        currentScan = WorkbookNameImporter.ScanOpenXmlFile(path);
-                        suppressEvents = true;
-                        list.Items.Clear();
-                        foreach (var spec in currentScan.Names)
+                        foreach (var spec in scan.Names)
                         {
                             string kind = spec.RequiresCompanionSheet
                                 ? $"[uses sheet: {string.Join(", ", spec.ReferencedSheets)}]"
@@ -1192,24 +1260,54 @@ namespace OKO.ComInterop.Dialogs
                             string depTag = spec.Dependencies.Length > 0
                                 ? $" [requires: {string.Join(", ", spec.Dependencies)}]"
                                 : string.Empty;
-                            string desc = string.IsNullOrWhiteSpace(spec.Comment) ? string.Empty : $" — {spec.Comment}";
-                            list.Items.Add($"{spec.Name}{desc} {kind}{depTag}", true);
+                            string desc = string.IsNullOrWhiteSpace(spec.Comment) ? string.Empty : $" - {spec.Comment}";
+                            bool precheck = isActive ? !spec.RequiresCompanionSheet : true;
+                            list.Items.Add($"{spec.Name}{desc} {kind}{depTag}", precheck);
                         }
-                        suppressEvents = false;
-                        if (currentScan.Names.Count == 0)
-                        {
-                            statusLabel.Text = $"No importable workbook-scoped Defined Names or LAMBDAs were found in '{currentScan.SourceDisplayName}'.";
-                        }
-                        else
-                        {
-                            statusLabel.Text = $"Found {currentScan.Names.Count} name(s) in '{currentScan.SourceDisplayName}' ({currentScan.SheetNames.Count} sheet(s)).";
-                        }
-                        chkCopySheets.Checked = currentScan.Names.Any(n => n.RequiresCompanionSheet) || currentScan.SheetNames.Count == 1;
-                        updateOptionLabels();
+                    }
+                    suppressEvents = false;
+
+                    if (scan == null || scan.Names.Count == 0)
+                    {
+                        statusLabel.Text = isActive
+                            ? $"No custom workbook-scoped LAMBDAs or Defined Names were found in '{scan?.SourceDisplayName ?? "active workbook"}'. Create one in Name Manager or pick another workbook above."
+                            : $"No importable workbook-scoped Defined Names or LAMBDAs were found in '{scan?.SourceDisplayName ?? "workbook"}'.";
+                    }
+                    else
+                    {
+                        statusLabel.Text = isActive
+                            ? $"Found {scan.Names.Count} custom name(s) in active workbook '{scan.SourceDisplayName}'. Select standalone names to save into your OKO LAMBDA library."
+                            : $"Found {scan.Names.Count} name(s) in '{scan.SourceDisplayName}' ({scan.SheetNames.Count} sheet(s)).";
+                    }
+
+                    if (isActive)
+                    {
+                        chkInstallActive.Checked = false;
+                        chkCopySheets.Checked = false;
+                        chkSaveLibrary.Checked = true;
+                        cmbCategory.Text = "Custom";
+                    }
+                    else
+                    {
+                        chkInstallActive.Checked = true;
+                        chkCopySheets.Checked = scan != null && (scan.Names.Any(n => n.RequiresCompanionSheet) || scan.SheetNames.Count == 1);
+                        chkSaveLibrary.Checked = false;
+                        cmbCategory.Text = "Imported";
+                    }
+                    updateOptionLabels();
+                };
+
+                Action<string> loadWorkbookPath = path =>
+                {
+                    try
+                    {
+                        WorkbookNameScanResult scanned = WorkbookNameImporter.ScanOpenXmlFile(path);
+                        populateScan(scanned, false);
                     }
                     catch (Exception ex)
                     {
                         currentScan = null;
+                        currentIsActive = false;
                         list.Items.Clear();
                         btnImport.Enabled = false;
                         statusLabel.Text = "Could not scan workbook: " + ex.Message;
@@ -1218,26 +1316,44 @@ namespace OKO.ComInterop.Dialogs
 
                 cmbSource.SelectedIndexChanged += (s, e) =>
                 {
-                    if (cmbSource.SelectedIndex >= 0 && cmbSource.SelectedIndex < sourcePaths.Count)
+                    int idx = cmbSource.SelectedIndex;
+                    if (idx < 0 || idx >= sourcePaths.Count) return;
+                    if (sourceIsActive[idx])
                     {
-                        loadWorkbookPath(sourcePaths[cmbSource.SelectedIndex]);
+                        populateScan(activeWorkbookScan, true);
+                    }
+                    else
+                    {
+                        loadWorkbookPath(sourcePaths[idx]);
                     }
                 };
+
+                chkInstallActive.CheckedChanged += (s, e) => updateOptionLabels();
+                chkSaveLibrary.CheckedChanged += (s, e) => updateOptionLabels();
 
                 btnBrowse.Click += (s, e) =>
                 {
                     using (var ofd = new OpenFileDialog())
                     {
-                        ofd.Title = "Select Excel Workbook to Import Names From";
+                        ofd.Title = "Select Excel Workbook to Add Names From";
                         ofd.Filter = "Excel Workbooks (*.xlsx;*.xlsm)|*.xlsx;*.xlsm";
                         ofd.CheckFileExists = true;
                         ofd.Multiselect = false;
                         if (ofd.ShowDialog(form) == DialogResult.OK && !string.IsNullOrWhiteSpace(ofd.FileName))
                         {
-                            int existingIdx = sourcePaths.FindIndex(p => string.Equals(p, ofd.FileName, StringComparison.OrdinalIgnoreCase));
+                            int existingIdx = -1;
+                            for (int i = 0; i < sourcePaths.Count; i++)
+                            {
+                                if (!sourceIsActive[i] && string.Equals(sourcePaths[i], ofd.FileName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    existingIdx = i;
+                                    break;
+                                }
+                            }
                             if (existingIdx < 0)
                             {
                                 sourcePaths.Add(ofd.FileName);
+                                sourceIsActive.Add(false);
                                 cmbSource.Items.Add(Path.GetFileName(ofd.FileName) + "  (" + Path.GetDirectoryName(ofd.FileName) + ")");
                                 existingIdx = sourcePaths.Count - 1;
                             }
@@ -1300,11 +1416,17 @@ namespace OKO.ComInterop.Dialogs
                 form.Controls.Add(bottomPanel);
                 form.AcceptButton = btnImport;
                 form.CancelButton = btnCancel;
-                EndDialogLayout(form, new Size(620, 500));
+                EndDialogLayout(form, new Size(640, 540));
 
                 if (sourcePaths.Count > 0)
                 {
-                    cmbSource.SelectedIndex = 0;
+                    // Prefer active workbook if it has custom names; otherwise prefer first other open workbook if present
+                    int initialIdx = 0;
+                    if (sourceIsActive[0] && (activeWorkbookScan == null || activeWorkbookScan.Names.Count == 0) && sourcePaths.Count > 1)
+                    {
+                        initialIdx = 1;
+                    }
+                    cmbSource.SelectedIndex = initialIdx;
                 }
 
                 if (form.ShowDialog() != DialogResult.OK || currentScan == null)
@@ -1317,15 +1439,276 @@ namespace OKO.ComInterop.Dialogs
                 {
                     if (list.GetItemChecked(i)) selected.Add(currentScan.Names[i].Name);
                 }
+                string category = string.IsNullOrWhiteSpace(cmbCategory.Text)
+                    ? (currentIsActive ? "Custom" : "Imported")
+                    : cmbCategory.Text.Trim();
                 return new ImportNamesChoice
                 {
                     Cancelled = selected.Count == 0,
+                    SourceIsActiveWorkbook = currentIsActive,
+                    InstallIntoActiveWorkbook = !currentIsActive && chkInstallActive.Checked,
                     Scan = currentScan,
                     SelectedNames = selected,
-                    CopyCompanionSheets = chkCopySheets.Checked,
-                    SaveStandaloneToLibrary = chkSaveLibrary.Checked
+                    CopyCompanionSheets = !currentIsActive && chkInstallActive.Checked && chkCopySheets.Checked,
+                    SaveStandaloneToLibrary = currentIsActive || chkSaveLibrary.Checked,
+                    SaveCategory = category
                 };
             }
+        }
+
+        public static bool PromptManageLambdaLibrary(CustomNameStore store)
+        {
+            if (AutomationHook != null || IsHeadlessAutomation || store == null) return false;
+
+            bool changed = false;
+            using (var baseFont = SystemFonts.MessageBoxFont)
+            using (var form = new Form())
+            {
+                BeginDialogLayout(form, baseFont);
+                form.Text = "OKO LAMBDA - Manage Saved Library";
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.MinimizeBox = false;
+                form.MinimumSize = new Size(580, 380);
+
+                var lblIntro = new Label
+                {
+                    Text = "Custom LAMBDAs and Defined Names saved to your local OKO profile (available across all workbooks):",
+                    Dock = DockStyle.Top,
+                    Height = 34,
+                    Padding = new Padding(10, 8, 10, 4)
+                };
+
+                var lv = new ListView
+                {
+                    Dock = DockStyle.Fill,
+                    View = View.Details,
+                    FullRowSelect = true,
+                    GridLines = true,
+                    CheckBoxes = true
+                };
+                lv.Columns.Add("Name", 180);
+                lv.Columns.Add("Category", 110);
+                lv.Columns.Add("Source Workbook", 140);
+                lv.Columns.Add("Description", 200);
+
+                Action reload = () =>
+                {
+                    lv.Items.Clear();
+                    foreach (var entry in store.LoadAll().OrderBy(e => e.Category).ThenBy(e => e.Name))
+                    {
+                        var lvi = new ListViewItem(new[]
+                        {
+                            entry.Name,
+                            entry.Category ?? "Imported",
+                            entry.SourceWorkbook ?? string.Empty,
+                            entry.Description ?? string.Empty
+                        })
+                        { Tag = entry.Name };
+                        lv.Items.Add(lvi);
+                    }
+                };
+                reload();
+
+                var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(8, 6, 8, 6) };
+                var btnRemove = new Button { Text = "Remove Checked", Width = 128, Height = 28 };
+                var btnClose = new Button { Text = "Close", Width = 88, Height = 28, DialogResult = DialogResult.OK };
+
+                btnRemove.Click += (s, e) =>
+                {
+                    var checkedNames = lv.CheckedItems.Cast<ListViewItem>().Select(i => Convert.ToString(i.Tag)).Where(n => !string.IsNullOrEmpty(n)).ToList();
+                    if (checkedNames.Count == 0)
+                    {
+                        ShowInfo("OKO LAMBDA", "Tick one or more saved names to remove from your local OKO library.");
+                        return;
+                    }
+                    int removed = store.RemoveNames(checkedNames);
+                    if (removed > 0)
+                    {
+                        changed = true;
+                        reload();
+                    }
+                };
+
+                bottom.Controls.AddRange(new Control[] { btnRemove, btnClose });
+                form.Controls.Add(lv);
+                form.Controls.Add(lblIntro);
+                form.Controls.Add(bottom);
+                form.CancelButton = btnClose;
+                EndDialogLayout(form, new Size(660, 420));
+                form.ShowDialog();
+            }
+            return changed;
+        }
+
+        public static LambdaPackInstallResult PromptInstallPackZip(LambdaPackStore packStore)
+        {
+            if (AutomationHook != null || IsHeadlessAutomation || packStore == null)
+            {
+                return new LambdaPackInstallResult { Success = false, Message = "Cancelled." };
+            }
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = "Select Extension Pack ZIP (e.g. OkelyTaxReview-*-templates.zip)";
+                ofd.Filter = "Extension Pack Archives (*.zip)|*.zip";
+                ofd.CheckFileExists = true;
+                ofd.Multiselect = false;
+                if (ofd.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(ofd.FileName))
+                {
+                    return new LambdaPackInstallResult { Success = false, Message = string.Empty };
+                }
+                return packStore.InstallPackFromZip(ofd.FileName);
+            }
+        }
+
+        public static LambdaPackInstallResult PromptLinkPackFolder(LambdaPackStore packStore)
+        {
+            if (AutomationHook != null || IsHeadlessAutomation || packStore == null)
+            {
+                return new LambdaPackInstallResult { Success = false, Message = "Cancelled." };
+            }
+            using (var fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "Select a local folder containing Okely Tax Review or custom .xlsx / .xlsm LAMBDA templates:";
+                fbd.ShowNewFolderButton = false;
+                if (fbd.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(fbd.SelectedPath))
+                {
+                    return new LambdaPackInstallResult { Success = false, Message = string.Empty };
+                }
+                return packStore.LinkPackFolder(fbd.SelectedPath);
+            }
+        }
+
+        public static bool PromptManageLambdaPacks(LambdaPackStore packStore)
+        {
+            if (AutomationHook != null || IsHeadlessAutomation || packStore == null) return false;
+
+            bool changed = false;
+            using (var baseFont = SystemFonts.MessageBoxFont)
+            using (var form = new Form())
+            {
+                BeginDialogLayout(form, baseFont);
+                form.Text = "OKO LAMBDA - Manage Extension Packs";
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.MinimizeBox = false;
+                form.MinimumSize = new Size(640, 420);
+
+                var lblIntro = new Label
+                {
+                    Text = "Offline local extension packs (such as Okely Tax Review). Install a release .zip or link a local templates folder:",
+                    Dock = DockStyle.Top,
+                    Height = 36,
+                    Padding = new Padding(10, 8, 10, 4)
+                };
+
+                var lv = new ListView
+                {
+                    Dock = DockStyle.Fill,
+                    View = View.Details,
+                    FullRowSelect = true,
+                    GridLines = true,
+                    MultiSelect = false
+                };
+                lv.Columns.Add("Pack", 160);
+                lv.Columns.Add("Version", 86);
+                lv.Columns.Add("Templates", 74, HorizontalAlignment.Right);
+                lv.Columns.Add("Names", 62, HorizontalAlignment.Right);
+                lv.Columns.Add("Integrity", 86);
+                lv.Columns.Add("Location / Mode", 210);
+
+                var lblStatus = new Label
+                {
+                    Dock = DockStyle.Bottom,
+                    Height = 26,
+                    Padding = new Padding(10, 4, 10, 2),
+                    ForeColor = Color.DimGray
+                };
+
+                Action reload = () =>
+                {
+                    lv.Items.Clear();
+                    var packs = packStore.LoadAllPacks();
+                    foreach (LoadedLambdaPack pack in packs)
+                    {
+                        string integrity = !pack.IsAvailableOnDisk
+                            ? "Missing"
+                            : (pack.Record.HashVerified ? "SHA-256 OK" : "Unverified");
+                        string mode = pack.Record.IsLinkedExternalFolder
+                            ? "Linked: " + pack.Record.RootDirectory
+                            : "Installed: " + pack.Record.SourceOrigin;
+                        var lvi = new ListViewItem(new[]
+                        {
+                            pack.Record.DisplayName ?? pack.Record.PackId,
+                            pack.Record.Version ?? string.Empty,
+                            pack.Templates.Count.ToString(),
+                            pack.TotalNameCount.ToString(),
+                            integrity,
+                            mode
+                        })
+                        { Tag = pack };
+                        lv.Items.Add(lvi);
+                    }
+                    lblStatus.Text = packs.Count == 0
+                        ? "No extension packs installed yet. Click 'Install Pack ZIP...' or 'Link Folder...' to add Okely Tax Review."
+                        : $"{packs.Count} pack(s) loaded ({packs.Sum(p => p.TotalNameCount)} discoverable name(s)).";
+                };
+                reload();
+
+                var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, Padding = new Padding(8, 6, 8, 6) };
+                var btnZip = new Button { Text = "Install Pack ZIP...", Width = 128, Height = 28 };
+                var btnFolder = new Button { Text = "Link Folder...", Width = 100, Height = 28 };
+                var btnRemove = new Button { Text = "Remove", Width = 80, Height = 28 };
+                var btnOpenDir = new Button { Text = "Open Packs Folder", Width = 132, Height = 28 };
+                var btnClose = new Button { Text = "Close", Width = 82, Height = 28, DialogResult = DialogResult.OK };
+
+                btnZip.Click += (s, e) =>
+                {
+                    var res = PromptInstallPackZip(packStore);
+                    if (string.IsNullOrEmpty(res.Message)) return;
+                    if (res.Success) { changed = true; reload(); ShowInfo("OKO LAMBDA - Extension Pack", res.Message); }
+                    else { ShowError("OKO LAMBDA - Extension Pack", res.Message); }
+                };
+                btnFolder.Click += (s, e) =>
+                {
+                    var res = PromptLinkPackFolder(packStore);
+                    if (string.IsNullOrEmpty(res.Message)) return;
+                    if (res.Success) { changed = true; reload(); ShowInfo("OKO LAMBDA - Extension Pack", res.Message); }
+                    else { ShowError("OKO LAMBDA - Extension Pack", res.Message); }
+                };
+                btnRemove.Click += (s, e) =>
+                {
+                    if (lv.SelectedItems.Count != 1) return;
+                    var pack = lv.SelectedItems[0].Tag as LoadedLambdaPack;
+                    if (pack?.Record == null) return;
+                    if (!ShowConfirm("OKO LAMBDA - Remove Pack", $"Remove extension pack '{pack.DisplayLabel}' from OKO?")) return;
+                    if (packStore.RemovePack(pack.Record.PackId))
+                    {
+                        changed = true;
+                        reload();
+                    }
+                };
+                btnOpenDir.Click += (s, e) =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(packStore.PacksDirectory);
+                        Process.Start(BuildSafeExplorerLaunch(packStore.PacksDirectory, false));
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowError("OKO LAMBDA", "Could not open packs folder: " + ex.Message);
+                    }
+                };
+
+                bottom.Controls.AddRange(new Control[] { btnZip, btnFolder, btnRemove, btnOpenDir, btnClose });
+                form.Controls.Add(lv);
+                form.Controls.Add(lblIntro);
+                form.Controls.Add(lblStatus);
+                form.Controls.Add(bottom);
+                form.CancelButton = btnClose;
+                EndDialogLayout(form, new Size(720, 440));
+                form.ShowDialog();
+            }
+            return changed;
         }
 
         public static List<string> PromptSimpleMultiSelect(string title, string description, IList<string> items, bool preselectAll = true)

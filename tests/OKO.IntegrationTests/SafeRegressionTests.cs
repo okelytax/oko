@@ -109,6 +109,7 @@ namespace OKO.IntegrationTests
                 Check(ctx, "Excel", "Copy sheet and cell reference supports single-quotes toggle, multi-area selections, and grouped sheets while keeping formula/link single-area", ExcelCopyReferenceQuoteToggleAndMultiAreaMultiSheet);
                 Check(ctx, "Excel", "OKO XL audit, formula map, dependency graph, tracer, Open XML compare, tab visibility, and comment ref paste work end-to-end", OkoXlAuditVisualisationCompareAndCommentRefPasteWorkEndToEnd);
                 Check(ctx, "Excel", "OKO XL security hardening: Edit Mode abort, UNC block, jump folder isolation, close cache eviction, clipboard/cell sanitization, and populated zero-clip UI layout", OkoXlHardeningLiveEditModeJumpIsolationAndZeroUiClipping);
+                Check(ctx, "Excel", "OKO LAMBDA tab, Install Name dropdown, active-workbook capture, Function Panel insertion, and Okely Tax Review pack workflow work end-to-end", OkoLambdaTabSidePaneAndExtensionPacksWorkEndToEnd);
                 Check(ctx, "Word", "Template-free Copy/Paste Table Format works across Word, Outlook, and PowerPoint with custom Total Row, First Column, toolbar presets, and per-program defaults", CrossHostTableFormatCopyPastePresetsAndPerHostDefaults);
                 Check(ctx, "AllHosts", "One-shot Cell Fill and Cell Fill + Text auto-painter works across Excel, Word, PowerPoint, and Outlook with COM sink IDispatch and draft/window guards", CellColorPainterWorksAcrossAllFourOfficeAppsAndComSinksExposeIDispatch);
                 Check(ctx, "Word", "D8 Clean Table stays in the selected story", CleanWordStory);
@@ -258,11 +259,25 @@ namespace OKO.IntegrationTests
             Require(full.Elements(ns + "group").Single(g => (string)g.Attribute("id") == "grpFormats").Elements(ns + "button").Any(e => (string)e.Attribute("id") == "btnPercent" && (string)e.Attribute("tag") == "Percent" && (string)e.Attribute("getLabel") == "GetPercentLabel"));
             Require(full.Elements(ns + "group").Single(g => (string)g.Attribute("id") == "grpFormats").Elements(ns + "button").Any(e => (string)e.Attribute("id") == "btnCurrency" && (string)e.Attribute("tag") == "Currency"));
 
+            var lambdaTab = tabs.Single(t => (string)t.Attribute("id") == "okoLambdaTab");
+            Require((string)lambdaTab.Attribute("label") == "OKO LAMBDA" &&
+                (string)lambdaTab.Attribute("keytip") == "OL" &&
+                (string)lambdaTab.Attribute("getVisible") == "GetOkoLambdaTabVisible" &&
+                !lambdaTab.Attributes().Any(a => a.Name.LocalName.StartsWith("insert", StringComparison.Ordinal)));
+            Require(!full.Elements(ns + "group").Any(g => (string)g.Attribute("id") == "grpLambda"));
+            var lambdaGroupIds = lambdaTab.Elements(ns + "group").Select(g => (string)g.Attribute("id")).ToList();
+            Require(lambdaGroupIds.SequenceEqual(new[] { "grpLambdaInsert", "grpLambdaInstall", "grpLambdaPacks", "grpLambdaManage" }));
+            Require(lambdaTab.Descendants(ns + "button").Any(b => (string)b.Attribute("id") == "btnLambdaFunctionPanel" && (string)b.Attribute("tag") == "ToggleFunctionPanel"));
+            Require(lambdaTab.Descendants(ns + "dynamicMenu").Any(m => (string)m.Attribute("id") == "mnuLambdaInstallCatalog" && (string)m.Attribute("getContent") == "GetLambdaInstallMenuContent" && (string)m.Attribute("invalidateContentOnDrop") == "true"));
+            Require(lambdaTab.Descendants(ns + "button").Any(b => (string)b.Attribute("id") == "btnAddNameFromWorkbook" && (string)b.Attribute("tag") == "AddNameFromWorkbook"));
+            Require(lambdaTab.Descendants(ns + "dynamicMenu").Any(m => (string)m.Attribute("id") == "mnuLambdaPacks" && (string)m.Attribute("getContent") == "GetLambdaPacksMenuContent" && (string)m.Attribute("invalidateContentOnDrop") == "true"));
+
+            var fullAndLambdaButtons = full.Descendants(ns + "button").Concat(lambdaTab.Descendants(ns + "button")).ToList();
             foreach (string tag in new[] { "ScaleThousands", "ScaleMillions", "Unscaled", "Decimals", "Negatives", "Percent", "Flags", "ColorScale", "ClearAll", "AddNames", "LoadFinanceStyles", "LoadFinanceSilent", "PrepareAndSave", "Gridlines", "Inspect" })
             {
                 // Require a small direct button, rather than a duplicate hidden inside More.
                 var compact = home.Elements(ns + "group").Elements(ns + "button").Single(e => (string)e.Attribute("tag") == tag);
-                var original = full.Descendants(ns + "button").First(e => (string)e.Attribute("tag") == tag);
+                var original = fullAndLambdaButtons.First(e => (string)e.Attribute("tag") == tag);
                 foreach (string attribute in new[] { "onAction", "getEnabled" })
                     Require((string)compact.Attribute(attribute) == (string)original.Attribute(attribute));
                 Require((string)compact.Attribute("size") != "large");
@@ -340,6 +355,10 @@ namespace OKO.IntegrationTests
                 (string)t.Attribute("id") == "tglQuoteSheetRef" &&
                 (string)t.Attribute("getPressed") == "GetQuoteSheetRefPressed" &&
                 (string)t.Attribute("onAction") == "OnQuoteSheetRefToggle"));
+            Require(advMenu.Elements(ns + "toggleButton").Any(t =>
+                (string)t.Attribute("id") == "tglShowOkoLambdaTab" &&
+                (string)t.Attribute("getPressed") == "GetShowOkoLambdaTabPressed" &&
+                (string)t.Attribute("onAction") == "OnShowOkoLambdaTabToggle"));
             Require(advMenu.Elements(ns + "toggleButton").Any(t =>
                 (string)t.Attribute("id") == "tglShowOkoXlTab" &&
                 (string)t.Attribute("getPressed") == "GetShowOkoXlTabPressed" &&
@@ -5012,6 +5031,163 @@ namespace OKO.IntegrationTests
             Call(pptBridge, "ApplyColumnAlignmentPattern", pptShape, true);
             float posMargin2 = Convert.ToSingle(((dynamic)pptGrid[1, 1]).Shape.TextFrame2.MarginRight);
             Require(Math.Abs(posMargin2 - posMargin1) < 0.01f, "PowerPoint bracket MarginRight must be idempotent.");
+        }
+
+        private static void OkoLambdaTabSidePaneAndExtensionPacksWorkEndToEnd()
+        {
+            string tempRoot = Path.Combine(Path.GetTempPath(), "OKO_Lambda_E2E_" + Guid.NewGuid().ToString("N"));
+            string isolatedData = Path.Combine(tempRoot, "data");
+            string packStage = Path.Combine(tempRoot, "pack_stage");
+            Directory.CreateDirectory(isolatedData);
+            Directory.CreateDirectory(packStage);
+
+            string prevData = Environment.GetEnvironmentVariable("OKO_DATA_DIR");
+            Environment.SetEnvironmentVariable("OKO_DATA_DIR", isolatedData);
+            try
+            {
+                // Build a fake Excel workbook with one user-authored LAMBDA already in wb.Names
+                var wbNamesMap = new Dictionary<string, FakeCom>(StringComparer.OrdinalIgnoreCase);
+                FakeCom MakeNameObj(string nm, string refersTo, string comment = "", bool visible = true)
+                {
+                    var obj = new FakeCom()
+                        .Value("Name", nm)
+                        .Value("RefersTo", refersTo)
+                        .Value("Comment", comment)
+                        .Value("Visible", visible);
+                    obj.Method("Delete", _ => { wbNamesMap.Remove(nm); return null; });
+                    return obj;
+                }
+                wbNamesMap["User_TaxMargin"] = MakeNameObj("User_TaxMargin", "=LAMBDA(rev,cost,(rev-cost)/rev)", "Custom workbook margin helper");
+
+                var namesColl = new FakeCom()
+                    .Method("Item", a => wbNamesMap[Convert.ToString(a[0])])
+                    .Method("Add", a =>
+                    {
+                        string nm = Convert.ToString(a[0]);
+                        string rt = Convert.ToString(a[1]);
+                        var created = MakeNameObj(nm, rt);
+                        wbNamesMap[nm] = created;
+                        return created;
+                    });
+                namesColl.OnEnumerate = () => wbNamesMap.Values.ToList().GetEnumerator();
+
+                var ws = new FakeCom()
+                    .Value("Name", "Model")
+                    .Value("ProtectContents", false)
+                    .Value("ListObjects", new FakeList());
+                var activeCell = new FakeCom()
+                    .Value("Worksheet", ws)
+                    .Value("Formula2", string.Empty)
+                    .Value("Formula", string.Empty)
+                    .Value("Address", new FakeCom { OnIndex = _ => "C5" });
+                activeCell.Value("Areas", new FakeList(activeCell));
+                activeCell.Value("Cells", new FakeCom { OnIndex = _ => activeCell });
+
+                var wb = new FakeCom()
+                    .Value("Name", "ClientModel.xlsx")
+                    .Value("FullName", string.Empty)
+                    .Value("Names", namesColl)
+                    .Value("Worksheets", new FakeList(ws))
+                    .Value("ActiveSheet", ws);
+                ws.Value("Parent", wb);
+
+                var excelApp = new FakeCom()
+                    .Value("ActiveWorkbook", wb)
+                    .Value("ActiveSheet", ws)
+                    .Value("ActiveWindow", new FakeCom().Value("Hwnd", 9001))
+                    .Value("Selection", activeCell)
+                    .Value("Workbooks", new FakeList(wb))
+                    .Value("Hwnd", 9001);
+
+                object ctrl = Create("Excel", "ExcelController", excelApp);
+
+                // 1. OKO LAMBDA tab defaults to visible=true and persists toggle
+                Require((bool)ctrl.GetType().GetProperty("ShowOkoLambdaTab").GetValue(ctrl));
+                Require((string)Call(ctrl, "InvokeCommandForAutomation", "SetShowOkoLambdaTab", "false") == "OK");
+                Require(!(bool)ctrl.GetType().GetProperty("ShowOkoLambdaTab").GetValue(ctrl));
+                object ctrlReloaded = Create("Excel", "ExcelController", excelApp);
+                Require(!(bool)ctrlReloaded.GetType().GetProperty("ShowOkoLambdaTab").GetValue(ctrlReloaded));
+                Require((string)Call(ctrlReloaded, "InvokeCommandForAutomation", "SetShowOkoLambdaTab", "true") == "OK");
+                Require((bool)ctrlReloaded.GetType().GetProperty("ShowOkoLambdaTab").GetValue(ctrlReloaded));
+
+                // 2. Capture active workbook custom LAMBDA into persistent library -> shows in Install Name dropdown XML
+                string capRes = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "CaptureActiveNamesToLibrary", "Tax Review");
+                Require(capRes.StartsWith("OK|SAVED:1", StringComparison.Ordinal), "Unexpected capture result: " + capRes);
+                string installMenuXml = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "LambdaInstallMenuXml", "");
+                XDocument installDoc = XDocument.Parse(installMenuXml);
+                XNamespace cui = LambdaRibbonMenuBuilder.CustomUiNamespace;
+                Require(installDoc.Descendants(cui + "button").Any(b => (string)b.Attribute("tag") == "User_TaxMargin" && ((string)b.Attribute("label")).Contains("[Installed]")));
+                Require(installDoc.Descendants(cui + "button").Any(b => (string)b.Attribute("tag") == "OKO_Percent_Change"));
+
+                // 3. Insert Function from Panel auto-installs dependencies (OKO_TestThreshold + OKO_SignificantMovement) and writes formula into active cell!
+                string insRes = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "InsertLambdaFromPanel", "OKO_SignificantMovement|C5|B5|10000|0.1");
+                Require(insRes == "OK|=OKO_SignificantMovement(C5, B5, 10000, 0.1)", "Unexpected insert result: " + insRes);
+                Require(wbNamesMap.ContainsKey("OKO_TestThreshold"), "Dependency OKO_TestThreshold should be auto-installed.");
+                Require(wbNamesMap.ContainsKey("OKO_SignificantMovement"), "OKO_SignificantMovement should be auto-installed.");
+                Require((string)activeCell.Values["Formula2"] == "=OKO_SignificantMovement(C5, B5, 10000, 0.1)");
+
+                // 4. Install an offline Okely Tax Review pack ZIP -> surfaces in Extension Packs menu & installs standalone LAMBDA with dependencies!
+                string tplXlsx = Path.Combine(packStage, "OKO_TR97_23_Repairs_Triage.xlsx");
+                using (var fs = File.Create(tplXlsx))
+                using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+                {
+                    void AddZ(string entryName, string content)
+                    {
+                        var e = zip.CreateEntry(entryName);
+                        using (var sw = new StreamWriter(e.Open(), new System.Text.UTF8Encoding(false))) sw.Write(content);
+                    }
+                    AddZ("xl/workbook.xml", @"<?xml version=""1.0"" encoding=""UTF-8""?>
+<workbook xmlns=""http://schemas.openxmlformats.org/spreadsheetml/2006/main"" xmlns:r=""http://schemas.openxmlformats.org/officeDocument/2006/relationships"">
+  <sheets><sheet name=""OKO_TR97_23"" sheetId=""1"" r:id=""rId1""/></sheets>
+  <definedNames>
+    <definedName name=""OKO_TR97_23_DefaultPatterns"" comment=""Default regexes"">_xlfn.LAMBDA(_xlpm.rule_index,CHOOSE(_xlpm.rule_index,&quot;repair&quot;))</definedName>
+    <definedName name=""OKO_TR97_23_Triage"" comment=""Repairs triage"">_xlfn.LAMBDA(_xlpm.description,_xlop.output_mode,OKO_TR97_23_DefaultPatterns(1))</definedName>
+  </definedNames>
+</workbook>");
+                    AddZ("xl/_rels/workbook.xml.rels", @"<?xml version=""1.0"" encoding=""UTF-8""?><Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships""><Relationship Id=""rId1"" Type=""http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"" Target=""worksheets/sheet1.xml""/></Relationships>");
+                    AddZ("xl/worksheets/sheet1.xml", @"<?xml version=""1.0"" encoding=""UTF-8""?><worksheet xmlns=""http://schemas.openxmlformats.org/spreadsheetml/2006/main""><sheetData/></worksheet>");
+                }
+                string packZip = Path.Combine(tempRoot, "OkelyTaxReview-Test.zip");
+                using (var zfs = File.Create(packZip))
+                using (var z = new ZipArchive(zfs, ZipArchiveMode.Create))
+                {
+                    var e = z.CreateEntry("OKO_TR97_23_Repairs_Triage.xlsx");
+                    using (var dst = e.Open())
+                    using (var src = File.OpenRead(tplXlsx))
+                    {
+                        src.CopyTo(dst);
+                    }
+                }
+
+                string packInstallRes = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "InstallLambdaPackZip", packZip);
+                Require(packInstallRes.StartsWith("OK|PACK:", StringComparison.Ordinal), "Pack ZIP install failed: " + packInstallRes);
+
+                string packsXml = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "LambdaPacksMenuXml", "");
+                XDocument packsDoc = XDocument.Parse(packsXml);
+                Require(packsDoc.Descendants(cui + "button").Any(b => (string)b.Attribute("tag") == "OKO_TR97_23_Triage"));
+
+                string quickRes = (string)Call(ctrlReloaded, "InvokeCommandForAutomation", "LambdaQuickInstall", "OKO_TR97_23_Triage");
+                Require(quickRes == "OK|INSTALLED:2", "Expected triage + default patterns installed, got: " + quickRes);
+                Require(wbNamesMap.ContainsKey("OKO_TR97_23_DefaultPatterns") && wbNamesMap.ContainsKey("OKO_TR97_23_Triage"));
+
+                // 5. Instantiate OkoLambdaSidePaneHost WinForms control and verify reload & disposal cleanly
+                Type paneType = TypeFor("Excel", "Lambda.OkoLambdaSidePaneHost");
+                using (var pane = (System.Windows.Forms.UserControl)Activator.CreateInstance(paneType))
+                {
+                    object lambdaCmds = ctrlReloaded.GetType().GetField("_lambdaCommands", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(ctrlReloaded);
+                    Call(pane, "AttachCommands", lambdaCmds);
+                    var effectiveCatalog = (IReadOnlyList<DefinedNameSpec>)Call(lambdaCmds, "GetEffectiveCatalog");
+                    var installedSet = (ISet<string>)Call(lambdaCmds, "GetInstalledWorkbookNameSet");
+                    Call(pane, "ReloadCatalog", effectiveCatalog, installedSet);
+                    var lv = (System.Windows.Forms.ListView)paneType.GetField("_lvFunctions", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pane);
+                    Require(lv.Items.Count == DefinedNameCatalog.PickerNames.Count + 3, "Expected 29 built-in + 1 custom + 2 pack items in side pane.");
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevData);
+                try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+            }
         }
 
         private static void WriteMinimalTestXlsx(string path, string sheetRowsXml)

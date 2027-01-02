@@ -35,6 +35,7 @@
     <Compile Include="ExcelFormatCommands.cs" />
     <Compile Include="ExcelStyleCommands.cs" />
     <Compile Include="ExcelLambdaCommands.cs" />
+    <Compile Include="Lambda\OkoLambdaSidePaneHost.cs" />
     <Compile Include="Audit\ExcelWorkbookSnapshotter.cs" />
     <Compile Include="Audit\ExcelAuditReportExporter.cs" />
     <Compile Include="Audit\OkoXlSidePaneHost.cs" />

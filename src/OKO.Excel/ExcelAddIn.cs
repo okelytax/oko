@@ -53,6 +53,9 @@ namespace OKO.Excel
         void OnReplaceAllSheetsToggle(IRibbonControl control, bool pressed);
         bool GetQuoteSheetRefPressed(IRibbonControl control);
         void OnQuoteSheetRefToggle(IRibbonControl control, bool pressed);
+        bool GetOkoLambdaTabVisible(IRibbonControl control);
+        bool GetShowOkoLambdaTabPressed(IRibbonControl control);
+        void OnShowOkoLambdaTabToggle(IRibbonControl control, bool pressed);
         bool GetOkoXlTabVisible(IRibbonControl control);
         bool GetOkoXlWorkbookActionEnabled(IRibbonControl control);
         bool GetShowOkoXlTabPressed(IRibbonControl control);
@@ -81,6 +84,10 @@ namespace OKO.Excel
 
         void OnConditionalAction(IRibbonControl control);
         void OnLambdaAction(IRibbonControl control);
+        string GetLambdaInstallMenuContent(IRibbonControl control);
+        string GetLambdaPacksMenuContent(IRibbonControl control);
+        void OnLambdaQuickInstall(IRibbonControl control);
+        void OnLambdaPackAction(IRibbonControl control);
 
         bool GetZuluPressed(IRibbonControl control);
         void OnZuluToggle(IRibbonControl control, bool pressed);
@@ -279,6 +286,9 @@ namespace OKO.Excel
         public void OnReplaceAllSheetsToggle(IRibbonControl control, bool pressed) => Controller.SetReplaceAllSheets(pressed);
         public bool GetQuoteSheetRefPressed(IRibbonControl control) => Controller.QuoteSheetNameInReference;
         public void OnQuoteSheetRefToggle(IRibbonControl control, bool pressed) => Controller.SetQuoteSheetNameInReference(pressed);
+        public bool GetOkoLambdaTabVisible(IRibbonControl control) => Controller.ShowOkoLambdaTab;
+        public bool GetShowOkoLambdaTabPressed(IRibbonControl control) => Controller.ShowOkoLambdaTab;
+        public void OnShowOkoLambdaTabToggle(IRibbonControl control, bool pressed) => Controller.SetShowOkoLambdaTab(pressed);
         public bool GetOkoXlTabVisible(IRibbonControl control) => Controller.ShowOkoXlTab;
         public bool GetOkoXlWorkbookActionEnabled(IRibbonControl control) => Controller.IsOkoXlWorkbookActionEnabled();
         public bool GetShowOkoXlTabPressed(IRibbonControl control) => Controller.ShowOkoXlTab;
@@ -307,6 +317,10 @@ namespace OKO.Excel
 
         public void OnConditionalAction(IRibbonControl control) => Controller.ExecuteConditionalFormat(control.Tag);
         public void OnLambdaAction(IRibbonControl control) => Controller.ExecuteLambdaAction(control.Tag);
+        public string GetLambdaInstallMenuContent(IRibbonControl control) => Controller.GetLambdaInstallMenuContent();
+        public string GetLambdaPacksMenuContent(IRibbonControl control) => Controller.GetLambdaPacksMenuContent();
+        public void OnLambdaQuickInstall(IRibbonControl control) => Controller.ExecuteLambdaQuickInstall(control?.Tag);
+        public void OnLambdaPackAction(IRibbonControl control) => Controller.ExecuteLambdaPackAction(control?.Tag);
 
         public bool GetZuluPressed(IRibbonControl control) => Controller.ZuluUtc;
         public void OnZuluToggle(IRibbonControl control, bool pressed) => Controller.SetZuluUtc(pressed);

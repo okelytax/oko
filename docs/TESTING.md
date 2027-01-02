@@ -13,8 +13,8 @@ Use **PowerShell 7 (`pwsh`)** for `test.ps1 -Integration` and `validate.ps1` (th
 
 ## Current Automated Baseline
 
-- **Unit tests (`OKO.Tests`):** **84 passed, 0 failed**
-- **Safe adapter & package integration tests (`OKO.IntegrationTests`):** **47 passed, 0 failed, 0 skipped**
+- **Unit tests (`OKO.Tests`):** **89 passed, 0 failed**
+- **Safe adapter & package integration tests (`OKO.IntegrationTests`):** **48 passed, 0 failed, 0 skipped**
 - **Validator regressions (`ValidateRegression.ps1`):** **4 passed, 0 failed** (source, packaged/embedded binaries, neutral package, missing artefact)
 - **Installer pre-flight & clean-room audit:** `OKOSetup.exe --validate` (all embedded payloads verified) and `validate.ps1` (**0 findings**, including `src/OKO.ComShim` C++ sources and all 8 native COM shim DLLs)
 
@@ -22,7 +22,7 @@ These safe tests extract a temporary installer payload in `%TEMP%`, load unregis
 
 ## What the Safe Suite Covers
 
-- **Excel core, formatting & styles:** Multi-section number formats (coloured DR/CR, arrows, bidirectional bps), `Finance Silent` (49 `Ctrl+1` custom formats with zero Cell Styles or palette edits), `Finance Styles` (26 `__*` styles), first-click setup prompt & remembered preference, `Insert model styles` colour-source chooser (`Page Layout > Colors` overwrite/adopt/styles-only + Custom XML restore backup + 15 built-in overwrites + 27 `_` styles + legacy `A_*` migration), Quick Style backup/rollback/underline signatures, 29-entry `LAMBDA` library rollback & calculated `Show Names`, single-quote toggle + multi-area/grouped-sheet reference copy, and `SheetSelectionChange` toggle resets.
+- **Excel core, formatting, styles & `OKO LAMBDA`:** Multi-section number formats (coloured DR/CR, arrows, bidirectional bps), `Finance Silent` (49 `Ctrl+1` custom formats with zero Cell Styles or palette edits), `Finance Styles` (26 `__*` styles), first-click setup prompt & remembered preference, `Insert model styles` colour-source chooser (`Page Layout > Colors` overwrite/adopt/styles-only + Custom XML restore backup + 15 built-in overwrites + 27 `_` styles + legacy `A_*` migration), Quick Style backup/rollback/underline signatures, 29-entry `LAMBDA` library rollback & calculated `Show Names`, dedicated `OKO LAMBDA` tab visibility & `<dynamicMenu>` XML validation, `LAMBDA` required/optional parameter extraction and formula builder, unified active-workbook capture to `CustomNameStore`, offline `LambdaPackStore` ZIP SHA-256 verification / tamper rejection / zip-slip blocking / folder linking (verified against `okely-tax-review`), dockable `OkoLambdaSidePaneHost` lifecycle & auto-install insertion, single-quote toggle + multi-area/grouped-sheet reference copy, and `SheetSelectionChange` toggle resets.
 - **`OKO XL` audit, visualisation, compare & UI layout:**
   - Unified `ExcelFormulaReferenceParser` (scientific notation, whole-row/col refs, leading-zero IDs, 3D spans, nested structured table refs with apostrophes, `_xlfn.ANCHORARRAY`/`_xlfn.SINGLE` → `#`/`@`, `LET`/`LAMBDA` scoping).
   - `WorkbookRiskAnalyzer` (R1C1 range bundling, iterative Tarjan + BFS circular paths, date-header/cumulative-`SUM` false-positive suppression), `FormulaMapBuilder`, `DependencyGraphBuilder`, `PrecedentDependentTracer`, `WorkbookHygieneAnalyzer`, and CSP-hardened `OfflineDependencyHtmlExporter` (including cross-sheet hidden-formula redaction).

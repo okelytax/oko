@@ -83,17 +83,22 @@ namespace OKO.Core.Excel
 
         public List<DefinedNameSpec> LoadAsDefinedNameSpecs()
         {
-            return LoadAll().Select(e => new DefinedNameSpec
+            return LoadAll().Select(e =>
             {
-                Name = e.Name,
-                Category = string.IsNullOrWhiteSpace(e.Category) ? "Imported" : e.Category,
-                Description = string.IsNullOrWhiteSpace(e.Description)
-                    ? (string.IsNullOrWhiteSpace(e.SourceWorkbook) ? "Imported custom name." : $"Imported from {e.SourceWorkbook}.")
-                    : e.Description,
-                Formula = e.Formula,
-                Dependencies = e.Dependencies ?? new string[0],
-                IsImportedCustom = true,
-                SourceWorkbook = e.SourceWorkbook
+                var sigs = DefinedNameCatalog.ExtractLambdaParameterSignatures(e.Formula);
+                return new DefinedNameSpec
+                {
+                    Name = e.Name,
+                    Category = string.IsNullOrWhiteSpace(e.Category) ? "Imported" : e.Category,
+                    Description = string.IsNullOrWhiteSpace(e.Description)
+                        ? (string.IsNullOrWhiteSpace(e.SourceWorkbook) ? "Imported custom name." : $"Imported from {e.SourceWorkbook}.")
+                        : e.Description,
+                    Formula = e.Formula,
+                    Parameters = sigs.Select(p => p.Name).ToArray(),
+                    Dependencies = e.Dependencies ?? new string[0],
+                    IsImportedCustom = true,
+                    SourceWorkbook = e.SourceWorkbook
+                };
             }).ToList();
         }
 

@@ -2,38 +2,79 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows.Forms;
+using OKO.ComInterop;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
 using OKO.Core.Excel;
+using OKO.Excel.Lambda;
 
 namespace OKO.Excel
 {
     /// <summary>
-    /// Implements Excel Lambda Library commands: Add Names (29-name picker with dependency enforcement and rollback),
-    /// Show Names (8-column workbook/sheet usage audit capped at 200 locations),
-    /// Remove Names (approved 29-name workbook scope, unselected by default, multi-surface check &amp; rollback),
-    /// Remove "OKO" (native Excel name renaming with reverse-order rollback),
-    /// and Embed Names (20-pass / 8,192-char / Formula2-verified inliner).
+    /// Implements OKO LAMBDA tab commands: dockable Function Insert Panel, dynamic Install Name dropdown,
+    /// unified Add New Name from Workbook (active workbook capture + external .xlsx/.xlsm import),
+    /// offline Extension Packs (such as Okely Tax Review), Show Names, Remove Names, Remove "OKO", and Embed Names.
     /// </summary>
-    internal sealed class ExcelLambdaCommands
+    internal sealed class ExcelLambdaCommands : IDisposable
     {
         private const int MaxUsageLocationsPerName = 200;
+        private const int ExcelEditModeHResult = unchecked((int)0x800AC472);
+        private const string LambdaPaneProgId = "OKO.ExcelLambdaPaneHost";
+        private const string LambdaPaneTitle = "OKO LAMBDA - Insert Function";
+        private const int DefaultLambdaPaneWidth = 420;
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        private sealed class NativeLambdaPaneEntry
+        {
+            public long WindowHwnd;
+            public dynamic TaskPane;
+            public OkoLambdaSidePaneHost Control;
+        }
+
+        private sealed class ExcelOwnerWindow : IWin32Window
+        {
+            public IntPtr Handle { get; }
+            public ExcelOwnerWindow(IntPtr handle) { Handle = handle; }
+        }
 
         private readonly ExcelController _ctrl;
+        private readonly Dictionary<long, NativeLambdaPaneEntry> _nativeSidePanes = new Dictionary<long, NativeLambdaPaneEntry>();
+        private ICTPFactory _ctpFactory;
+        private OkoLambdaSidePaneFallbackForm _fallbackSidePaneForm;
 
         public ExcelLambdaCommands(ExcelController ctrl)
         {
             _ctrl = ctrl;
         }
 
+        public void SetCtpFactory(ICTPFactory factory)
+        {
+            _ctpFactory = factory;
+        }
+
+        private static CustomNameStore CreateCustomStore() => new CustomNameStore();
+        private static LambdaPackStore CreatePackStore() => new LambdaPackStore();
+
         public void Execute(string tag)
         {
             switch (tag)
             {
+                case "ToggleFunctionPanel": ToggleFunctionPanel(); break;
                 case "AddNames": RunAddNames(); break;
-                case "ImportNames": RunImportNames(); break;
+                case "InstallAllBuiltIn": RunInstallAllBuiltIn(); break;
+                case "AddNameFromWorkbook":
+                case "ImportNames": RunAddNameFromWorkbook(); break;
+                case "ManageLibrary": RunManageLibrary(); break;
+                case "InstallPackZip": RunInstallPackZip(); break;
+                case "LinkPackFolder": RunLinkPackFolder(); break;
+                case "ManagePacks": RunManagePacks(); break;
                 case "ShowNames": RunShowNames(); break;
                 case "RemoveNames": RunRemoveNames(); break;
                 case "RemoveOKO": RunRemoveOKO(); break;
@@ -41,14 +82,588 @@ namespace OKO.Excel
             }
         }
 
+        public List<DefinedNameSpec> GetEffectiveCatalog()
+        {
+            return DefinedNameCatalog.GetEffectivePickerNames(CreateCustomStore(), CreatePackStore());
+        }
+
+        public HashSet<string> GetInstalledWorkbookNameSet()
+        {
+            try
+            {
+                dynamic wb = _ctrl.App?.ActiveWorkbook;
+                if (wb == null) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                return new HashSet<string>(SnapshotExistingWorkbookNames((object)wb).Keys, StringComparer.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        public string BuildInstallCatalogMenuXml()
+        {
+            try
+            {
+                return LambdaRibbonMenuBuilder.BuildInstallCatalogMenuXml(GetEffectiveCatalog(), GetInstalledWorkbookNameSet());
+            }
+            catch (Exception ex)
+            {
+                OkoDiagnostics.LogException("ExcelLambda.BuildInstallCatalogMenuXml", ex);
+                return LambdaRibbonMenuBuilder.BuildInstallCatalogMenuXml(DefinedNameCatalog.PickerNames, null);
+            }
+        }
+
+        public string BuildExtensionPacksMenuXml()
+        {
+            try
+            {
+                return LambdaRibbonMenuBuilder.BuildExtensionPacksMenuXml(CreatePackStore().LoadAllPacks());
+            }
+            catch (Exception ex)
+            {
+                OkoDiagnostics.LogException("ExcelLambda.BuildExtensionPacksMenuXml", ex);
+                return LambdaRibbonMenuBuilder.BuildExtensionPacksMenuXml(new List<LoadedLambdaPack>());
+            }
+        }
+
+        public void OnWorkbookActivated()
+        {
+            PruneClosedWindowPanes();
+            RefreshOpenFunctionPanels();
+        }
+
+        public void OnWorkbookClosing(object wb)
+        {
+            PruneClosedWindowPanes();
+            RefreshOpenFunctionPanels();
+        }
+
+        public void Dispose()
+        {
+            foreach (NativeLambdaPaneEntry entry in _nativeSidePanes.Values.ToList())
+            {
+                ReleaseSidePaneEntry(entry, deletePane: true);
+            }
+            _nativeSidePanes.Clear();
+            if (_fallbackSidePaneForm != null)
+            {
+                try { if (!_fallbackSidePaneForm.IsDisposed) _fallbackSidePaneForm.Dispose(); } catch { }
+                _fallbackSidePaneForm = null;
+            }
+            _ctpFactory = null;
+        }
+
+        public void ToggleFunctionPanel()
+        {
+            PruneClosedWindowPanes();
+            if (_ctpFactory != null)
+            {
+                dynamic activeWindow = null;
+                try
+                {
+                    activeWindow = _ctrl.App?.ActiveWindow;
+                    long hwnd = TryGetWindowHwnd(activeWindow);
+                    if (hwnd != 0 && _nativeSidePanes.TryGetValue(hwnd, out NativeLambdaPaneEntry existing))
+                    {
+                        bool vis = false;
+                        try { vis = Convert.ToBoolean(existing.TaskPane.Visible); } catch { }
+                        if (vis)
+                        {
+                            try { existing.TaskPane.Visible = false; } catch { }
+                            return;
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    ComHelper.SafeRelease((object)activeWindow);
+                }
+            }
+            else if (_fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible)
+            {
+                _fallbackSidePaneForm.Hide();
+                return;
+            }
+
+            OkoLambdaSidePaneHost host = GetOrCreateAndShowSidePane();
+            host?.ReloadCatalog(GetEffectiveCatalog(), GetInstalledWorkbookNameSet());
+        }
+
+        public void RefreshOpenFunctionPanels()
+        {
+            List<DefinedNameSpec> catalog = null;
+            HashSet<string> installed = null;
+
+            foreach (NativeLambdaPaneEntry entry in _nativeSidePanes.Values)
+            {
+                if (entry.Control == null || entry.Control.IsDisposed) continue;
+                bool visible = false;
+                try { visible = Convert.ToBoolean(entry.TaskPane.Visible); } catch { }
+                if (!visible) continue;
+                if (catalog == null)
+                {
+                    catalog = GetEffectiveCatalog();
+                    installed = GetInstalledWorkbookNameSet();
+                }
+                try { entry.Control.ReloadCatalog(catalog, installed); } catch { }
+            }
+
+            if (_fallbackSidePaneForm != null && !_fallbackSidePaneForm.IsDisposed && _fallbackSidePaneForm.Visible)
+            {
+                if (catalog == null)
+                {
+                    catalog = GetEffectiveCatalog();
+                    installed = GetInstalledWorkbookNameSet();
+                }
+                try { _fallbackSidePaneForm.SidePaneControl.ReloadCatalog(catalog, installed); } catch { }
+            }
+        }
+
+        private OkoLambdaSidePaneHost GetOrCreateAndShowSidePane()
+        {
+            PruneClosedWindowPanes();
+            if (_ctpFactory != null)
+            {
+                dynamic activeWindow = null;
+                try
+                {
+                    activeWindow = _ctrl.App?.ActiveWindow;
+                    long hwnd = TryGetWindowHwnd(activeWindow);
+
+                    if (hwnd != 0 && _nativeSidePanes.TryGetValue(hwnd, out NativeLambdaPaneEntry existing))
+                    {
+                        try
+                        {
+                            existing.TaskPane.Visible = true;
+                            return existing.Control;
+                        }
+                        catch
+                        {
+                            _nativeSidePanes.Remove(hwnd);
+                            ReleaseSidePaneEntry(existing, deletePane: false);
+                        }
+                    }
+
+                    if (activeWindow != null && hwnd != 0)
+                    {
+                        dynamic pane = _ctpFactory.CreateCTP(LambdaPaneProgId, LambdaPaneTitle, (object)activeWindow);
+                        if (pane != null)
+                        {
+                            bool committed = false;
+                            OkoLambdaSidePaneHost host = null;
+                            try
+                            {
+                                host = pane.ContentControl as OkoLambdaSidePaneHost;
+                                if (host != null)
+                                {
+                                    host.AttachCommands(this);
+                                    try { pane.DockPositionRestrict = (int)MsoCTPDockPositionRestrict.NoHorizontal; } catch { }
+                                    try { pane.DockPosition = (int)MsoCTPDockPosition.Right; } catch { }
+                                    try { pane.Width = DefaultLambdaPaneWidth; } catch { }
+                                    pane.Visible = true;
+                                    try { pane.Width = DefaultLambdaPaneWidth; } catch { }
+
+                                    _nativeSidePanes[hwnd] = new NativeLambdaPaneEntry
+                                    {
+                                        WindowHwnd = hwnd,
+                                        TaskPane = pane,
+                                        Control = host
+                                    };
+                                    committed = true;
+                                    return host;
+                                }
+                            }
+                            finally
+                            {
+                                if (!committed)
+                                {
+                                    try { pane.Visible = false; } catch { }
+                                    try { pane.Delete(); } catch { }
+                                    if (host != null) { try { if (!host.IsDisposed) host.Dispose(); } catch { } }
+                                    ComHelper.SafeRelease((object)pane);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    ComHelper.SafeRelease((object)activeWindow);
+                }
+            }
+
+            if (UiPrompts.IsHeadlessAutomation || UiPrompts.AutomationHook != null)
+            {
+                return null;
+            }
+
+            if (_fallbackSidePaneForm == null || _fallbackSidePaneForm.IsDisposed)
+            {
+                _fallbackSidePaneForm = new OkoLambdaSidePaneFallbackForm(this);
+            }
+            if (!_fallbackSidePaneForm.Visible)
+            {
+                IWin32Window owner = GetExcelOwnerWindow();
+                if (owner != null) _fallbackSidePaneForm.Show(owner);
+                else _fallbackSidePaneForm.Show();
+            }
+            else
+            {
+                if (_fallbackSidePaneForm.WindowState == FormWindowState.Minimized)
+                {
+                    _fallbackSidePaneForm.WindowState = FormWindowState.Normal;
+                }
+                _fallbackSidePaneForm.BringToFront();
+            }
+            return _fallbackSidePaneForm.SidePaneControl;
+        }
+
+        private void PruneClosedWindowPanes()
+        {
+            if (_nativeSidePanes.Count == 0) return;
+            var deadKeys = new List<long>();
+            foreach (var kv in _nativeSidePanes)
+            {
+                if (kv.Key != 0 && !IsWindow(new IntPtr(kv.Key))) deadKeys.Add(kv.Key);
+            }
+            foreach (long key in deadKeys)
+            {
+                if (_nativeSidePanes.TryGetValue(key, out NativeLambdaPaneEntry entry))
+                {
+                    _nativeSidePanes.Remove(key);
+                    ReleaseSidePaneEntry(entry, deletePane: false);
+                }
+            }
+        }
+
+        private static void ReleaseSidePaneEntry(NativeLambdaPaneEntry entry, bool deletePane)
+        {
+            if (entry == null) return;
+            try { if (entry.TaskPane != null) entry.TaskPane.Visible = false; } catch { }
+            if (deletePane)
+            {
+                try { if (entry.TaskPane != null) entry.TaskPane.Delete(); } catch { }
+            }
+            try { if (entry.Control != null && !entry.Control.IsDisposed) entry.Control.Dispose(); } catch { }
+            ComHelper.SafeRelease((object)entry.TaskPane);
+            entry.TaskPane = null;
+            entry.Control = null;
+        }
+
+        private static long TryGetWindowHwnd(dynamic window)
+        {
+            if (window == null) return 0;
+            try { return Convert.ToInt64(window.Hwnd); } catch { return 0; }
+        }
+
+        private IWin32Window GetExcelOwnerWindow()
+        {
+            try
+            {
+                long hwnd = Convert.ToInt64(_ctrl.App.Hwnd);
+                if (hwnd != 0) return new ExcelOwnerWindow(new IntPtr(hwnd));
+            }
+            catch { }
+            return null;
+        }
+
+        public string GetActiveSelectionFormulaReference()
+        {
+            try
+            {
+                if (!_ctrl.TryGetSelectedRange(out dynamic rng)) return string.Empty;
+                var areaRefs = new List<string>();
+                foreach (dynamic area in rng.Areas)
+                {
+                    string addr = Convert.ToString(area.Address[false, false]) ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(addr)) areaRefs.Add(addr);
+                }
+                return areaRefs.Count > 0 ? string.Join(",", areaRefs) : string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        public string InsertFunctionFromPanel(DefinedNameSpec spec, IList<string> argumentExpressions, bool interactive = true)
+        {
+            if (spec == null || string.IsNullOrWhiteSpace(spec.Name)) return "ERROR:No function selected";
+            dynamic wb = GetActiveWorkbookOrWarn();
+            if (wb == null) return "ERROR:No active workbook";
+
+            if (!_ctrl.TryGetSelectedRange(out dynamic rng))
+            {
+                if (interactive) UiPrompts.ShowWarning("OKO LAMBDA - Insert Function", "Select a worksheet cell first.");
+                return "ERROR:No selected cell";
+            }
+
+            dynamic ws = null;
+            dynamic targetCell = null;
+            try
+            {
+                ws = rng.Worksheet;
+                try
+                {
+                    if (Convert.ToBoolean(ws.ProtectContents))
+                    {
+                        if (interactive) UiPrompts.ShowWarning("OKO LAMBDA - Insert Function", "The active worksheet is protected. Unprotect it before inserting formulas.");
+                        return "ERROR:Worksheet protected";
+                    }
+                }
+                catch { }
+
+                // Ensure the function (and its dependencies / required companion sheet) is installed in the active workbook
+                var existing = SnapshotExistingWorkbookNames((object)wb);
+                var catalog = GetEffectiveCatalog();
+                var needed = DefinedNameCatalog.ResolveInstallOrder(new[] { spec.Name }, catalog);
+                bool missingAny = needed.Any(n => !existing.ContainsKey(n.Name));
+                bool needsSheetCopy = spec.RequiresCompanionSheet &&
+                    !string.IsNullOrWhiteSpace(spec.TemplatePath) &&
+                    File.Exists(spec.TemplatePath) &&
+                    spec.RequiredCompanionSheets.Any(s => !WorkbookHasSheet(wb, s));
+
+                if (missingAny || needsSheetCopy)
+                {
+                    string installStatus = QuickInstallSingleName(spec.Name, interactive: false);
+                    if (!installStatus.StartsWith("OK", StringComparison.Ordinal))
+                    {
+                        if (interactive) UiPrompts.ShowError("OKO LAMBDA - Insert Function", "Could not install required name before inserting: " + installStatus);
+                        return installStatus;
+                    }
+                }
+
+                string formula = DefinedNameCatalog.BuildFunctionCallFormula(spec.Name, argumentExpressions, !spec.IsLambda);
+                targetCell = rng.Cells[1, 1];
+                try { targetCell.Formula2 = formula; }
+                catch { targetCell.Formula = formula; }
+
+                RefreshOpenFunctionPanels();
+                _ctrl.InvalidateRibbon();
+                return "OK|" + formula;
+            }
+            catch (COMException cex) when (cex.HResult == ExcelEditModeHResult)
+            {
+                if (interactive) UiPrompts.ShowWarning("OKO LAMBDA - Insert Function", "Excel is currently in cell edit mode. Press Enter or Esc in the formula bar, then click Insert Function again.");
+                return "ERROR:Excel in edit mode";
+            }
+            catch (Exception ex)
+            {
+                if (interactive) UiPrompts.ShowError("OKO LAMBDA - Insert Function", "Could not insert formula: " + ex.Message);
+                return "ERROR:" + ex.Message;
+            }
+            finally
+            {
+                ComHelper.SafeRelease((object)targetCell);
+                ComHelper.SafeRelease((object)ws);
+            }
+        }
+
+        public string QuickInstallSingleName(string name, bool interactive = true)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "ERROR:Empty name";
+            dynamic wb = interactive ? GetActiveWorkbookOrWarn() : _ctrl.App?.ActiveWorkbook;
+            if (wb == null) return "ERROR:No active workbook";
+
+            var catalog = GetEffectiveCatalog();
+            DefinedNameSpec target = catalog.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (target == null)
+            {
+                if (interactive) UiPrompts.ShowWarning("OKO LAMBDA", $"Name '{name}' was not found in the active OKO catalog.");
+                return "ERROR:Name not found";
+            }
+
+            // If this pack function requires a companion sheet from its template workbook, install via ExecuteImportNames
+            if (target.IsFromPack && target.RequiresCompanionSheet && !string.IsNullOrWhiteSpace(target.TemplatePath) && File.Exists(target.TemplatePath))
+            {
+                try
+                {
+                    WorkbookNameScanResult scan = WorkbookNameImporter.ScanOpenXmlFile(target.TemplatePath);
+                    string res = ExecuteImportNames(wb, scan, new[] { target.Name }, copyCompanionSheets: true, saveStandaloneToLibrary: false, saveCategory: target.Category, interactive: interactive);
+                    RefreshOpenFunctionPanels();
+                    _ctrl.InvalidateRibbon();
+                    return res;
+                }
+                catch (Exception ex)
+                {
+                    if (interactive) UiPrompts.ShowError("OKO LAMBDA", "Could not install pack function: " + ex.Message);
+                    return "ERROR:" + ex.Message;
+                }
+            }
+
+            var ordered = DefinedNameCatalog.ResolveInstallOrder(new[] { target.Name }, catalog);
+            var existingMap = SnapshotExistingWorkbookNames((object)wb);
+            var collisions = ordered.Where(s => existingMap.ContainsKey(s.Name)).Select(s => s.Name).ToList();
+
+            if (interactive && collisions.Count > 0)
+            {
+                string detail = string.Join(Environment.NewLine, collisions.Select(c => $"  Update: {c}"));
+                if (!UiPrompts.ShowPreviewConfirm(
+                    "OKO LAMBDA - Confirm Name Update",
+                    $"Installing {ordered.Count} name(s); {collisions.Count} already exist in the active workbook and will be updated:",
+                    detail))
+                {
+                    return "CANCELLED";
+                }
+            }
+
+            bool ok = InstallWithRollback(wb, ordered, existingMap);
+            if (!ok) return "ERROR:Install failed";
+
+            RefreshOpenFunctionPanels();
+            _ctrl.InvalidateRibbon();
+            if (interactive)
+            {
+                string depNote = ordered.Count > 1
+                    ? $" (plus {ordered.Count - 1} required dependenc{(ordered.Count - 1 == 1 ? "y" : "ies")}: {string.Join(", ", ordered.Where(s => !string.Equals(s.Name, target.Name, StringComparison.OrdinalIgnoreCase)).Select(s => s.Name))})"
+                    : string.Empty;
+                UiPrompts.ShowInfo("OKO LAMBDA", $"Installed '{target.Name}'{depNote} into the active workbook.");
+            }
+            return $"OK|INSTALLED:{ordered.Count}";
+        }
+
+        public void RunInstallAllBuiltIn()
+        {
+            dynamic wb = GetActiveWorkbookOrWarn();
+            if (wb == null) return;
+
+            var ordered = DefinedNameCatalog.ResolveInstallOrder(DefinedNameCatalog.PickerNames.Select(s => s.Name));
+            var existingMap = SnapshotExistingWorkbookNames((object)wb);
+            var collisions = ordered.Where(s => existingMap.ContainsKey(s.Name)).Select(s => s.Name).ToList();
+            if (collisions.Count > 0)
+            {
+                string detail = string.Join(Environment.NewLine, collisions.Select(c => $"  Update: {c}"));
+                if (!UiPrompts.ShowPreviewConfirm(
+                    "OKO LAMBDA - Install All Built-in Names",
+                    $"Installing all {ordered.Count} built-in OKO names; {collisions.Count} already exist and will be updated:",
+                    detail))
+                {
+                    return;
+                }
+            }
+
+            if (InstallWithRollback(wb, ordered, existingMap))
+            {
+                RefreshOpenFunctionPanels();
+                UiPrompts.ShowInfo("OKO LAMBDA", $"Installed all {ordered.Count} built-in OKO names into the active workbook.");
+            }
+        }
+
+        public string ExecutePackAction(string tag, bool interactive = true)
+        {
+            if (string.IsNullOrWhiteSpace(tag)) return "ERROR:Empty pack action";
+            string[] parts = tag.Split('|');
+            if (parts.Length < 3) return "ERROR:Malformed pack action tag";
+
+            string mode = parts[0];
+            string packId = parts[1];
+            string templateFile = parts[2];
+
+            dynamic wb = interactive ? GetActiveWorkbookOrWarn() : _ctrl.App?.ActiveWorkbook;
+            if (wb == null) return "ERROR:No active workbook";
+
+            LoadedLambdaPackTemplate tpl = CreatePackStore().FindTemplate(packId, templateFile);
+            if (tpl == null || tpl.Scan == null)
+            {
+                if (interactive) UiPrompts.ShowWarning("OKO LAMBDA - Extension Pack", $"Template '{templateFile}' could not be loaded from pack '{packId}'.");
+                return "ERROR:Template not found";
+            }
+
+            bool copySheets = string.Equals(mode, "InstallTemplateWithSheet", StringComparison.OrdinalIgnoreCase);
+            List<string> selectedNames = copySheets
+                ? tpl.Specs.Select(s => s.Name).ToList()
+                : tpl.Specs.Where(s => s.SupportsStandaloneMode).Select(s => s.Name).ToList();
+
+            if (selectedNames.Count == 0)
+            {
+                if (interactive) UiPrompts.ShowWarning("OKO LAMBDA - Extension Pack", $"'{tpl.FileName}' does not contain standalone-only LAMBDAs; install with its companion sheet instead.");
+                return "ERROR:No matching names";
+            }
+
+            string res = ExecuteImportNames(wb, tpl.Scan, selectedNames, copyCompanionSheets: copySheets, saveStandaloneToLibrary: false, saveCategory: tpl.Category, interactive: interactive);
+            RefreshOpenFunctionPanels();
+            _ctrl.InvalidateRibbon();
+            return res;
+        }
+
+        public void RunInstallPackZip()
+        {
+            var res = UiPrompts.PromptInstallPackZip(CreatePackStore());
+            if (string.IsNullOrEmpty(res.Message)) return;
+            if (res.Success)
+            {
+                RefreshOpenFunctionPanels();
+                _ctrl.InvalidateRibbon();
+                UiPrompts.ShowInfo("OKO LAMBDA - Extension Pack", res.Message);
+            }
+            else
+            {
+                UiPrompts.ShowError("OKO LAMBDA - Extension Pack", res.Message);
+            }
+        }
+
+        public void RunLinkPackFolder()
+        {
+            var res = UiPrompts.PromptLinkPackFolder(CreatePackStore());
+            if (string.IsNullOrEmpty(res.Message)) return;
+            if (res.Success)
+            {
+                RefreshOpenFunctionPanels();
+                _ctrl.InvalidateRibbon();
+                UiPrompts.ShowInfo("OKO LAMBDA - Extension Pack", res.Message);
+            }
+            else
+            {
+                UiPrompts.ShowError("OKO LAMBDA - Extension Pack", res.Message);
+            }
+        }
+
+        public void RunManagePacks()
+        {
+            if (UiPrompts.PromptManageLambdaPacks(CreatePackStore()))
+            {
+                RefreshOpenFunctionPanels();
+                _ctrl.InvalidateRibbon();
+            }
+        }
+
+        public void RunManageLibrary()
+        {
+            if (UiPrompts.PromptManageLambdaLibrary(CreateCustomStore()))
+            {
+                RefreshOpenFunctionPanels();
+                _ctrl.InvalidateRibbon();
+            }
+        }
+
+        public string InstallPackFromZipDirect(string zipPath)
+        {
+            var res = CreatePackStore().InstallPackFromZip(zipPath);
+            if (!res.Success) return "ERROR:" + res.Message;
+            RefreshOpenFunctionPanels();
+            _ctrl.InvalidateRibbon();
+            return $"OK|PACK:{res.Pack.Record.PackId}|TEMPLATES:{res.Pack.Templates.Count}|NAMES:{res.Pack.TotalNameCount}|VERIFIED:{res.Pack.Record.HashVerified}";
+        }
+
+        public string LinkPackFolderDirect(string folderPath)
+        {
+            var res = CreatePackStore().LinkPackFolder(folderPath);
+            if (!res.Success) return "ERROR:" + res.Message;
+            RefreshOpenFunctionPanels();
+            _ctrl.InvalidateRibbon();
+            return $"OK|PACK:{res.Pack.Record.PackId}|TEMPLATES:{res.Pack.Templates.Count}|NAMES:{res.Pack.TotalNameCount}|VERIFIED:{res.Pack.Record.HashVerified}";
+        }
+
         public void RunAddNames()
         {
             dynamic wb = GetActiveWorkbookOrWarn();
             if (wb == null) return;
 
-            var customStore = new CustomNameStore();
-            var pickerSpecs = DefinedNameCatalog.GetEffectivePickerNames(customStore);
-            var existingMap = SnapshotExistingWorkbookNames(wb);
+            var pickerSpecs = GetEffectiveCatalog();
+            var existingMap = SnapshotExistingWorkbookNames((object)wb);
             var existingSet = new HashSet<string>(existingMap.Keys, StringComparer.OrdinalIgnoreCase);
             List<string> chosen = UiPrompts.PromptNamePicker(pickerSpecs, existingSet);
             if (chosen == null || chosen.Count == 0) return;
@@ -60,7 +675,7 @@ namespace OKO.Excel
             {
                 string detail = string.Join(Environment.NewLine, collisions.Select(c => $"  Update: {c}"));
                 if (!UiPrompts.ShowPreviewConfirm(
-                    "OKO - Confirm Name Updates",
+                    "OKO LAMBDA - Confirm Name Updates",
                     $"Installing {ordered.Count} name(s); {collisions.Count} already exist in the active workbook and will be updated:",
                     detail))
                 {
@@ -68,16 +683,23 @@ namespace OKO.Excel
                 }
             }
 
-            InstallWithRollback(wb, ordered, existingMap);
+            if (InstallWithRollback(wb, ordered, existingMap))
+            {
+                RefreshOpenFunctionPanels();
+            }
         }
 
-        public void RunImportNames()
+        public void RunImportNames() => RunAddNameFromWorkbook();
+
+        public void RunAddNameFromWorkbook()
         {
             dynamic targetWb = GetActiveWorkbookOrWarn();
             if (targetWb == null) return;
 
             string activeFullName = string.Empty;
             try { activeFullName = Convert.ToString(targetWb.FullName) ?? string.Empty; } catch { }
+
+            WorkbookNameScanResult activeScan = ScanActiveWorkbookLiveNames((object)targetWb);
 
             var openSources = new List<Tuple<string, string>>();
             try
@@ -100,13 +722,158 @@ namespace OKO.Excel
             }
             catch { }
 
-            ImportNamesChoice choice = UiPrompts.PromptImportNames(openSources);
+            ImportNamesChoice choice = UiPrompts.PromptAddNameFromWorkbook(activeScan, openSources);
             if (choice == null || choice.Cancelled || choice.Scan == null || choice.SelectedNames.Count == 0)
             {
                 return;
             }
 
-            ExecuteImportNames(targetWb, choice.Scan, choice.SelectedNames, choice.CopyCompanionSheets, choice.SaveStandaloneToLibrary, interactive: true);
+            if (choice.SourceIsActiveWorkbook || !choice.InstallIntoActiveWorkbook)
+            {
+                SaveSelectedScanNamesToLibrary(choice.Scan, choice.SelectedNames, choice.SaveCategory, interactive: true);
+                RefreshOpenFunctionPanels();
+                _ctrl.InvalidateRibbon();
+                return;
+            }
+
+            ExecuteImportNames(
+                targetWb,
+                choice.Scan,
+                choice.SelectedNames,
+                choice.CopyCompanionSheets,
+                choice.SaveStandaloneToLibrary,
+                choice.SaveCategory,
+                interactive: true);
+            RefreshOpenFunctionPanels();
+        }
+
+        public string CaptureActiveWorkbookNamesToLibraryDirect(IList<string> selectedNames = null, string category = "Custom")
+        {
+            dynamic wb = _ctrl.App?.ActiveWorkbook;
+            if (wb == null) return "ERROR:No active workbook";
+            WorkbookNameScanResult scan = ScanActiveWorkbookLiveNames((object)wb);
+            IList<string> chosen = (selectedNames != null && selectedNames.Count > 0)
+                ? selectedNames
+                : scan.Names.Select(n => n.Name).ToList();
+            if (chosen.Count == 0) return "ERROR:No custom names found in active workbook";
+            return SaveSelectedScanNamesToLibrary(scan, chosen, category, interactive: false);
+        }
+
+        private WorkbookNameScanResult ScanActiveWorkbookLiveNames(object wbObj)
+        {
+            dynamic wb = wbObj;
+            string wbName = "Active Workbook";
+            string wbFull = string.Empty;
+            try { wbName = Convert.ToString(wb.Name) ?? wbName; } catch { }
+            try { wbFull = Convert.ToString(wb.FullName) ?? string.Empty; } catch { }
+
+            var scan = new WorkbookNameScanResult
+            {
+                SourcePath = wbFull,
+                SourceDisplayName = wbName
+            };
+
+            try
+            {
+                foreach (dynamic ws in wb.Worksheets)
+                {
+                    string sName = Convert.ToString(ws.Name);
+                    if (string.IsNullOrWhiteSpace(sName)) continue;
+                    scan.SheetNames.Add(sName);
+                    try
+                    {
+                        foreach (dynamic lo in ws.ListObjects)
+                        {
+                            string tName = Convert.ToString(lo.Name);
+                            if (!string.IsNullOrWhiteSpace(tName))
+                            {
+                                scan.TableToSheetMap[tName] = sName;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            var allNames = SnapshotAllNamesWithScope(wbObj);
+            var rawSpecs = new List<ImportedDefinedNameSpec>();
+            foreach (var entry in allNames)
+            {
+                if (!entry.IsWorkbookScope || !entry.Visible) continue;
+                if (WorkbookNameImporter.IsSystemOrInternalName(entry.Name)) continue;
+                if (DefinedNameCatalog.FindByName(entry.Name) != null) continue; // Exclude built-in OKO names
+
+                string cleanFormula = WorkbookNameImporter.NormalizeImportedFormula(entry.RefersTo, scan.TableToSheetMap.Keys);
+                if (string.IsNullOrWhiteSpace(cleanFormula) ||
+                    cleanFormula.IndexOf("#REF!", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    cleanFormula.IndexOf("#NAME?", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    scan.SkippedCount++;
+                    continue;
+                }
+
+                bool isLambda = cleanFormula.TrimStart('=').TrimStart().StartsWith("LAMBDA(", StringComparison.OrdinalIgnoreCase);
+                rawSpecs.Add(new ImportedDefinedNameSpec
+                {
+                    Name = entry.Name,
+                    Formula = cleanFormula,
+                    Comment = entry.Comment ?? string.Empty,
+                    IsLambda = isLambda
+                });
+            }
+
+            WorkbookNameImporter.AnalyzeReferences(rawSpecs, scan.SheetNames, scan.TableToSheetMap);
+            scan.Names = rawSpecs.OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            return scan;
+        }
+
+        private string SaveSelectedScanNamesToLibrary(
+            WorkbookNameScanResult scan,
+            IList<string> selectedNames,
+            string category,
+            bool interactive)
+        {
+            var ordered = WorkbookNameImporter.ResolveImportOrder(selectedNames, scan.Names);
+            if (ordered.Count == 0) return "ERROR:No valid names selected";
+
+            var standalone = ordered.Where(s => !s.RequiresCompanionSheet).ToList();
+            var sheetDependent = ordered.Where(s => s.RequiresCompanionSheet).Select(s => s.Name).ToList();
+
+            if (standalone.Count == 0)
+            {
+                if (interactive)
+                {
+                    UiPrompts.ShowWarning(
+                        "OKO LAMBDA - Add New Name from Workbook",
+                        "Selected name(s) reference specific worksheets or Excel tables and cannot be saved as standalone library items. Use Extension Packs to share sheet-backed templates.");
+                }
+                return "ERROR:Selected names require companion sheets";
+            }
+
+            string cleanCat = string.IsNullOrWhiteSpace(category) ? "Custom" : category.Trim();
+            var entries = standalone.Select(s => new CustomDefinedNameEntry
+            {
+                Name = s.Name,
+                Category = cleanCat,
+                Description = s.Comment,
+                Formula = s.Formula,
+                Dependencies = s.Dependencies ?? new string[0],
+                SourceWorkbook = scan.SourceDisplayName
+            }).ToList();
+
+            int saved = CreateCustomStore().UpsertNames(entries);
+            if (interactive)
+            {
+                var sb = new StringBuilder();
+                sb.Append($"Saved {saved} name(s) from '{scan.SourceDisplayName}' into your OKO LAMBDA library under '{cleanCat}'.");
+                if (sheetDependent.Count > 0)
+                {
+                    sb.Append($"\nSkipped {sheetDependent.Count} sheet/table-dependent name(s): {string.Join(", ", sheetDependent)}.");
+                }
+                UiPrompts.ShowInfo("OKO LAMBDA - Saved to Library", sb.ToString());
+            }
+            return $"OK|SAVED:{saved}|SKIPPED_SHEET:{sheetDependent.Count}";
         }
 
         public string ImportNamesFromFileDirect(string sourcePath, bool copyCompanionSheets, bool saveToLibrary, IList<string> selectedNames = null)
@@ -118,7 +885,7 @@ namespace OKO.Excel
                 ? selectedNames
                 : scan.Names.Select(n => n.Name).ToList();
             if (namesToImport.Count == 0) return "ERROR:No importable names found";
-            return ExecuteImportNames(targetWb, scan, namesToImport, copyCompanionSheets, saveToLibrary, interactive: false);
+            return ExecuteImportNames(targetWb, scan, namesToImport, copyCompanionSheets, saveToLibrary, "Imported", interactive: false);
         }
 
         private string ExecuteImportNames(
@@ -127,6 +894,7 @@ namespace OKO.Excel
             IList<string> selectedNames,
             bool copyCompanionSheets,
             bool saveStandaloneToLibrary,
+            string saveCategory,
             bool interactive)
         {
             var orderedImported = WorkbookNameImporter.ResolveImportOrder(selectedNames, scan.Names);
@@ -246,19 +1014,20 @@ namespace OKO.Excel
             int savedToLibCount = 0;
             if (saveStandaloneToLibrary)
             {
+                string libCategory = string.IsNullOrWhiteSpace(saveCategory) ? "Imported" : saveCategory.Trim();
                 var standaloneEntries = orderedImported
                     .Where(s => !s.RequiresCompanionSheet)
                     .Select(s => new CustomDefinedNameEntry
                     {
                         Name = s.Name,
-                        Category = "Imported",
+                        Category = libCategory,
                         Description = s.Comment,
                         Formula = s.Formula,
                         Dependencies = s.Dependencies ?? new string[0],
                         SourceWorkbook = scan.SourceDisplayName
                     })
                     .ToList();
-                savedToLibCount = new CustomNameStore().UpsertNames(standaloneEntries);
+                savedToLibCount = CreateCustomStore().UpsertNames(standaloneEntries);
             }
 
             try { previousActiveSheet?.Activate(); } catch { }
@@ -451,7 +1220,8 @@ namespace OKO.Excel
                 rows[0, c] = headers[c];
             }
 
-            var customNames = new HashSet<string>(new CustomNameStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var customNames = new HashSet<string>(CreateCustomStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var packNames = new HashSet<string>(CreatePackStore().LoadAllPackDefinedNameSpecs().Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < nameCount; i++)
             {
@@ -463,9 +1233,11 @@ namespace OKO.Excel
 
                 string installStatus = DefinedNameCatalog.IsLibraryNameOrLegacyAlias(lookupIdent)
                     ? (entry.IsWorkbookScope ? "Installed (OKO library)" : "Sheet-local (OKO name)")
-                    : customNames.Contains(lookupIdent)
-                        ? (entry.IsWorkbookScope ? "Installed (Imported library)" : "Sheet-local (Imported name)")
-                        : "Custom / Workbook";
+                    : packNames.Contains(lookupIdent)
+                        ? (entry.IsWorkbookScope ? "Installed (Extension pack)" : "Sheet-local (Extension pack)")
+                        : customNames.Contains(lookupIdent)
+                            ? (entry.IsWorkbookScope ? "Installed (Saved library)" : "Sheet-local (Saved name)")
+                            : "Custom / Workbook";
                 if (entry.RefersTo.IndexOf("#REF!", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     entry.RefersTo.IndexOf("#NAME?", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -535,10 +1307,11 @@ namespace OKO.Excel
             dynamic wb = GetActiveWorkbookOrWarn();
             if (wb == null) return;
 
-            var customNames = new HashSet<string>(new CustomNameStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var customNames = new HashSet<string>(CreateCustomStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var packNames = new HashSet<string>(CreatePackStore().LoadAllPackDefinedNameSpecs().Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
             var allNames = SnapshotAllNamesWithScope((object)wb);
             var installedWorkbookNames = allNames
-                .Where(e => e.IsWorkbookScope && (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(e.Name) || customNames.Contains(e.Name)))
+                .Where(e => e.IsWorkbookScope && (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(e.Name) || customNames.Contains(e.Name) || packNames.Contains(e.Name)))
                 .ToList();
 
             if (installedWorkbookNames.Count == 0)
@@ -703,7 +1476,8 @@ namespace OKO.Excel
             string activeSheetName = Convert.ToString(ws.Name);
 
             // Build effective name map (sheet-local overrides workbook-scoped)
-            var customNames = new HashSet<string>(new CustomNameStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var customNames = new HashSet<string>(CreateCustomStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            var packNames = new HashSet<string>(CreatePackStore().LoadAllPackDefinedNameSpecs().Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
             var effectiveNameFormulas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var allNames = SnapshotAllNamesWithScope((object)wb);
             foreach (var entry in allNames.Where(e => e.IsWorkbookScope))
@@ -711,7 +1485,9 @@ namespace OKO.Excel
                 if (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(entry.Name) ||
                     DefinedNameCatalog.IsLibraryNameOrLegacyAlias("OKO_" + entry.Name) ||
                     customNames.Contains(entry.Name) ||
-                    customNames.Contains("OKO_" + entry.Name))
+                    customNames.Contains("OKO_" + entry.Name) ||
+                    packNames.Contains(entry.Name) ||
+                    packNames.Contains("OKO_" + entry.Name))
                 {
                     effectiveNameFormulas[entry.Name] = entry.RefersTo;
                 }
@@ -723,7 +1499,9 @@ namespace OKO.Excel
                 if (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(local) ||
                     DefinedNameCatalog.IsLibraryNameOrLegacyAlias("OKO_" + local) ||
                     customNames.Contains(local) ||
-                    customNames.Contains("OKO_" + local))
+                    customNames.Contains("OKO_" + local) ||
+                    packNames.Contains(local) ||
+                    packNames.Contains("OKO_" + local))
                 {
                     effectiveNameFormulas[local] = entry.RefersTo;
                 }

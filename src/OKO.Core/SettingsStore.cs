@@ -23,6 +23,7 @@ namespace OKO.Core
         public bool ExcelReplaceAllSheets { get; set; } = false;
         public bool ExcelQuoteSheetNameInReference { get; set; } = true;
         public string ExcelFinanceFormatMode { get; set; } = string.Empty;
+        public bool ExcelShowOkoLambdaTab { get; set; } = true;
         public bool ExcelShowOkoXlTab { get; set; } = false;
         public string ExcelAuditAllowedConstants { get; set; } = "0,1,-1,2,10,12,100,365,365.25,366";
         public int ExcelAuditMaxNestedIfDepth { get; set; } = 3;

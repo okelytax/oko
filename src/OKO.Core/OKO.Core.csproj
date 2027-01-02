@@ -47,6 +47,8 @@
     <Compile Include="Excel\DefinedNameCatalog.cs" />
     <Compile Include="Excel\WorkbookNameImporter.cs" />
     <Compile Include="Excel\CustomNameStore.cs" />
+    <Compile Include="Excel\LambdaPackStore.cs" />
+    <Compile Include="Excel\LambdaRibbonMenuBuilder.cs" />
     <Compile Include="Excel\FormulaTransformer.cs" />
     <Compile Include="Excel\ReferenceFormatter.cs" />
     <Compile Include="Excel\ConditionalFormatCycle.cs" />

@@ -115,6 +115,7 @@ namespace OKO.Excel
         public bool ReplaceMatchingFormats => _settings.ExcelReplaceMatchingFormats;
         public bool ReplaceAllSheets => _settings.ExcelReplaceAllSheets;
         public bool QuoteSheetNameInReference => _settings.ExcelQuoteSheetNameInReference;
+        public bool ShowOkoLambdaTab => _settings.ExcelShowOkoLambdaTab;
         public bool ShowOkoXlTab => _settings.ExcelShowOkoXlTab;
         public FinanceFormatSetupMode FinanceFormatPreference => FinanceStyleCatalog.ParseSetupMode(_settings.ExcelFinanceFormatMode);
         public bool HasRememberedFinanceFormatPreference => FinanceFormatPreference != FinanceFormatSetupMode.Ask;
@@ -153,6 +154,7 @@ namespace OKO.Excel
         public void SetCtpFactory(ICTPFactory factory)
         {
             _auditCommands?.SetCtpFactory(factory);
+            _lambdaCommands?.SetCtpFactory(factory);
         }
 
         private static readonly string[] SelectionDynamicControlIds =
@@ -257,6 +259,7 @@ namespace OKO.Excel
                     _selectionInvalidateTimer = null;
                 }
                 _auditCommands?.Dispose();
+                _lambdaCommands?.Dispose();
                 _cellPainter.Disarm();
                 ClearCapturedRightClick();
                 _styleCommands.ClearCaches();
@@ -292,6 +295,7 @@ namespace OKO.Excel
         public void OnWorkbookActivated()
         {
             _auditCommands?.OnWorkbookActivated();
+            _lambdaCommands?.OnWorkbookActivated();
             InvalidateWorkbookDynamicControls();
             OnHostSelectionOrContextChanged();
         }
@@ -698,6 +702,7 @@ namespace OKO.Excel
         {
             ClearCapturedRightClick();
             _auditCommands?.OnWorkbookClosing(wb);
+            _lambdaCommands?.OnWorkbookClosing(wb);
             _styleCommands.EvictWorkbookCache(wb);
             InvalidateRibbon();
         }
@@ -900,6 +905,29 @@ namespace OKO.Excel
         public void ExecuteLambdaAction(string tag)
         {
             _lambdaCommands.Execute(tag);
+            InvalidateRibbon();
+        }
+
+        public void SetShowOkoLambdaTab(bool show)
+        {
+            _settings.ExcelShowOkoLambdaTab = show;
+            _settingsStore.Save(_settings);
+            InvalidateRibbon();
+        }
+
+        public string GetLambdaInstallMenuContent() => _lambdaCommands.BuildInstallCatalogMenuXml();
+
+        public string GetLambdaPacksMenuContent() => _lambdaCommands.BuildExtensionPacksMenuXml();
+
+        public void ExecuteLambdaQuickInstall(string name)
+        {
+            _lambdaCommands.QuickInstallSingleName(name, interactive: true);
+            InvalidateRibbon();
+        }
+
+        public void ExecuteLambdaPackAction(string tag)
+        {
+            _lambdaCommands.ExecutePackAction(tag, interactive: true);
             InvalidateRibbon();
         }
 
@@ -2431,6 +2459,22 @@ namespace OKO.Excel
                     case "Swatch": ApplySwatch(arg); return "OK";
                     case "Conditional": ExecuteConditionalFormat(arg); return "OK";
                     case "Lambda": _lambdaCommands.Execute(arg); return "OK";
+                    case "SetShowOkoLambdaTab": SetShowOkoLambdaTab(bool.Parse(arg)); return "OK";
+                    case "LambdaInstallMenuXml": return _lambdaCommands.BuildInstallCatalogMenuXml();
+                    case "LambdaPacksMenuXml": return _lambdaCommands.BuildExtensionPacksMenuXml();
+                    case "LambdaQuickInstall": return _lambdaCommands.QuickInstallSingleName(arg, interactive: false);
+                    case "LambdaPackAction": return _lambdaCommands.ExecutePackAction(arg, interactive: false);
+                    case "InstallLambdaPackZip": return _lambdaCommands.InstallPackFromZipDirect(arg);
+                    case "LinkLambdaPackFolder": return _lambdaCommands.LinkPackFolderDirect(arg);
+                    case "CaptureActiveNamesToLibrary": return _lambdaCommands.CaptureActiveWorkbookNamesToLibraryDirect(null, string.IsNullOrWhiteSpace(arg) ? "Custom" : arg);
+                    case "InsertLambdaFromPanel":
+                        {
+                            string[] fnParts = (arg ?? string.Empty).Split('|');
+                            if (fnParts.Length < 1 || string.IsNullOrWhiteSpace(fnParts[0])) return "ERROR:Expected funcName|arg1|arg2...";
+                            DefinedNameSpec spec = _lambdaCommands.GetEffectiveCatalog()
+                                .FirstOrDefault(s => string.Equals(s.Name, fnParts[0], StringComparison.OrdinalIgnoreCase));
+                            return _lambdaCommands.InsertFunctionFromPanel(spec, fnParts.Skip(1).ToList(), interactive: false);
+                        }
                     case "InstallAll29NamesDirect": _lambdaCommands.InstallSelectedNamesDirect(DefinedNameCatalog.PickerNames.Select(n => n.Name).ToList()); return "OK";
                     case "ImportNamesDirect":
                         {

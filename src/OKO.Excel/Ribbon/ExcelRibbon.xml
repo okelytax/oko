@@ -249,16 +249,6 @@
           <button id="btnCfClearAll" label="Clear All" imageMso="ConditionalFormattingClearMenu" onAction="OnConditionalAction" tag="ClearAll" screentip="Clear conditional formats" supertip="Delete all conditional-formatting rules intersecting the selected areas." />
         </group>
 
-        <!-- Lambda Library -->
-        <group id="grpLambda" label="Lambda Library">
-          <button id="btnAddNames" label="Add Names" imageMso="NameDefine" onAction="OnLambdaAction" tag="AddNames" screentip="Add workbook defined names" supertip="Open the workbook name picker (29 built-in OKO names plus any saved imported LAMBDAs) with automatic dependency enforcement and transactional rollback." />
-          <button id="btnImportNames" label="Import Names..." imageMso="ImportExcel" onAction="OnLambdaAction" tag="ImportNames" screentip="Import names from another workbook" supertip="Import workbook-scoped LAMBDAs and Defined Names from a downloaded .xlsx/.xlsm or open workbook, with optional companion explanatory sheet copy and OKO library persistence." />
-          <button id="btnShowNames" label="Show Names" imageMso="NameManager" onAction="OnLambdaAction" tag="ShowNames" screentip="Show workbook names" supertip="Create a visible OKO_Defined_Names audit worksheet listing Name, Value, Refers To, Scope, Comment, Installation Status, Usage Status, and Used By." />
-          <button id="btnRemoveNames" label="Remove Names" imageMso="Delete" onAction="OnLambdaAction" tag="RemoveNames" screentip="Remove unused library names" supertip="Assess usage across formulas, tables, charts, conditional formats, validations, and other names and remove unused approved library names." />
-          <button id="btnRemoveOKO" label="Remove &quot;OKO&quot;" imageMso="ReplaceDialog" onAction="OnLambdaAction" tag="RemoveOKO" screentip="Remove OKO_ prefix" supertip="Rename chosen installed workbook names to strip the leading OKO_ prefix with reverse-order rollback." />
-          <button id="btnEmbedNames" label="Embed Names" imageMso="FunctionsLogicalInsertGallery" onAction="OnLambdaAction" tag="EmbedNames" screentip="Embed library formulas" supertip="Expand selected library formulas inline (up to 20 passes, &lt;= 8,192 chars) and back up originals." />
-        </group>
-
         <!-- Tools & Advanced (3 x 3 grid) -->
         <group id="grpTools" label="Tools">
           <button id="btnInspect" label="Inspect" imageMso="Info" onAction="OnToolAction" tag="Inspect" screentip="Inspect selection" supertip="Show number format, style, alignment, wrapping, font, and active profile details for the selection." />
@@ -277,12 +267,41 @@
             <button id="btnAdvPasteRefToComment" label="Paste reference &amp;&amp; link to comment" imageMso="ReviewNewComment" onAction="OnToolAction" tag="PasteRefToComment" supertip="Paste the last copied OKO sheet/cell reference and clickable range link into the selected cell's modern Threaded Comment (or append as a reply)." />
             <menuSeparator id="sepAdvRefOpts" title="Reference Options" />
             <toggleButton id="tglQuoteSheetRef" label="Single quotes around sheet name" getPressed="GetQuoteSheetRefPressed" onAction="OnQuoteSheetRefToggle" supertip="Include single quotes around sheet names when copying sheet and cell references (e.g. 'Sheet1'!B2:C5 vs Sheet1!B2:C5). Formula references and clickable range URLs always retain Excel's required quoting." />
-            <menuSeparator id="sepAdvOkoXl" title="OKO XL Audit Tab" />
+            <menuSeparator id="sepAdvOkoTabs" title="OKO Tabs" />
+            <toggleButton id="tglShowOkoLambdaTab" label="Show OKO LAMBDA tab" getPressed="GetShowOkoLambdaTabPressed" onAction="OnShowOkoLambdaTabToggle" supertip="Show or hide the OKO LAMBDA function library, insert panel, workbook importer, and extension packs tab." />
             <toggleButton id="tglShowOkoXlTab" label="Show OKO XL tab" getPressed="GetShowOkoXlTabPressed" onAction="OnShowOkoXlTabToggle" supertip="Show or hide the OKO XL spreadsheet checking, visualisation, tracing, hygiene, and Open XML workbook comparison tab." />
             <menuSeparator id="sepAdvSettings" title="OKO Settings" />
             <button id="btnOkoSettings" label="OKO Settings..." imageMso="ControlsGallery" onAction="OnToolAction" tag="OkoSettings" screentip="OKO Settings" supertip="Import or reset a local Brand Profile (.json / .ini) and configure your civil time zone with immediate Ribbon refresh." />
           </menu>
           <button id="btnBuildInfo" label="Build info" imageMso="Info" onAction="OnToolAction" tag="BuildInfo" screentip="OKO Build Info" supertip="Show installed OKO version, build date, and Office host compatibility details." />
+        </group>
+      </tab>
+
+      <!-- Dedicated OKO LAMBDA tab: Function Insert Panel, live Install Name catalog, Add New Name from Workbook, Extension Packs (Okely Tax Review), and Name Management -->
+      <tab id="okoLambdaTab" label="OKO LAMBDA" keytip="OL" getVisible="GetOkoLambdaTabVisible">
+        <group id="grpLambdaInsert" label="Insert Function">
+          <button id="btnLambdaFunctionPanel" label="Function Panel" keytip="FP" size="large" imageMso="FunctionWizard" onAction="OnLambdaAction" tag="ToggleFunctionPanel" screentip="OKO LAMBDA Function Panel" supertip="Show or hide the dockable OKO LAMBDA Function Panel to search built-in, custom, and extension-pack LAMBDAs, fill arguments from Excel selections, and insert formulas directly into the active cell." />
+        </group>
+
+        <group id="grpLambdaInstall" label="Install &amp;&amp; Add">
+          <dynamicMenu id="mnuLambdaInstallCatalog" label="Install Name" keytip="IN" size="large" imageMso="NameDefine" getContent="GetLambdaInstallMenuContent" invalidateContentOnDrop="true" screentip="Install any available name" supertip="Browse and install any built-in OKO LAMBDA, saved custom name, or extension-pack function directly from a categorised dropdown list." />
+          <button id="btnAddNameFromWorkbook" label="Add New Name from Workbook" keytip="AW" size="large" imageMso="ImportExcel" onAction="OnLambdaAction" tag="AddNameFromWorkbook" screentip="Add new name from workbook" supertip="Capture custom LAMBDAs from the active workbook into your OKO LAMBDA library, or import LAMBDAs and optional companion sheets from another open or downloaded .xlsx/.xlsm workbook." />
+          <button id="btnAddNames" label="Multi-Select Picker" keytip="MP" imageMso="NameDefine" onAction="OnLambdaAction" tag="AddNames" screentip="Multi-select workbook name picker" supertip="Open the full checkbox picker (29 built-in OKO names plus saved custom and extension-pack names) with automatic dependency enforcement and transactional rollback." />
+          <button id="btnManageLambdaLibrary" label="Saved Library" keytip="ML" imageMso="NameManager" onAction="OnLambdaAction" tag="ManageLibrary" screentip="Manage saved custom library" supertip="Inspect or remove custom LAMBDAs and Defined Names saved to your local OKO profile." />
+        </group>
+
+        <group id="grpLambdaPacks" label="Extension Packs">
+          <dynamicMenu id="mnuLambdaPacks" label="Extension Packs" keytip="EP" size="large" imageMso="ComAddInsDialog" getContent="GetLambdaPacksMenuContent" invalidateContentOnDrop="true" screentip="Offline extension packs" supertip="Install LAMBDAs and explanatory sheets from local extension packs such as Okely Tax Review (TR 97/23 Repairs Triage, 63-rule GL Scanner, and future modules)." />
+          <button id="btnInstallPackZip" label="Install Pack ZIP..." keytip="PZ" imageMso="FileOpen" onAction="OnLambdaAction" tag="InstallPackZip" screentip="Install local pack archive (.zip)" supertip="Install an offline release ZIP (such as OkelyTaxReview-*-templates.zip) into OKO with automatic manifest.json SHA-256 verification." />
+          <button id="btnLinkPackFolder" label="Link Pack Folder..." keytip="PF" imageMso="ImportExcel" onAction="OnLambdaAction" tag="LinkPackFolder" screentip="Link a local pack folder" supertip="Link a local directory containing Okely Tax Review or custom .xlsx/.xlsm LAMBDA templates for automatic discovery." />
+          <button id="btnManagePacks" label="Manage Packs..." keytip="PM" imageMso="ControlsGallery" onAction="OnLambdaAction" tag="ManagePacks" screentip="Manage extension packs" supertip="View installed extension packs, check SHA-256 status, refresh linked folders, or remove packs." />
+        </group>
+
+        <group id="grpLambdaManage" label="Manage &amp;&amp; Audit">
+          <button id="btnShowNames" label="Show Names" keytip="SN" imageMso="NameManager" onAction="OnLambdaAction" tag="ShowNames" screentip="Show workbook names" supertip="Create a visible OKO_Defined_Names audit worksheet listing Name, Value, Refers To, Scope, Comment, Installation Status, Usage Status, and Used By." />
+          <button id="btnRemoveNames" label="Remove Names" keytip="RN" imageMso="Delete" onAction="OnLambdaAction" tag="RemoveNames" screentip="Remove unused library names" supertip="Assess usage across formulas, tables, charts, conditional formats, validations, and other names and remove unused approved library names." />
+          <button id="btnRemoveOKO" label="Remove &quot;OKO&quot;" keytip="RO" imageMso="ReplaceDialog" onAction="OnLambdaAction" tag="RemoveOKO" screentip="Remove OKO_ prefix" supertip="Rename chosen installed workbook names to strip the leading OKO_ prefix with reverse-order rollback." />
+          <button id="btnEmbedNames" label="Embed Names" keytip="EN" imageMso="FunctionsLogicalInsertGallery" onAction="OnLambdaAction" tag="EmbedNames" screentip="Embed library formulas" supertip="Expand selected library formulas inline (up to 20 passes, &lt;= 8,192 chars) and back up originals." />
         </group>
       </tab>
 

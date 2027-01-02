@@ -6,6 +6,13 @@ using System.Text.RegularExpressions;
 
 namespace OKO.Core.Excel
 {
+    public sealed class LambdaParameterInfo
+    {
+        public string Name { get; set; }
+        public bool IsOptional { get; set; }
+        public string DisplayName => IsOptional ? "[" + Name + "]" : Name;
+    }
+
     public sealed class DefinedNameSpec
     {
         public string Name { get; set; }
@@ -16,6 +23,19 @@ namespace OKO.Core.Excel
         public string[] Dependencies { get; set; } = new string[0];
         public bool IsImportedCustom { get; set; }
         public string SourceWorkbook { get; set; }
+        public string PackId { get; set; }
+        public string PackDisplayName { get; set; }
+        public string TemplatePath { get; set; }
+        public string TemplateFileName { get; set; }
+        public string[] RequiredCompanionSheets { get; set; } = new string[0];
+        public bool SupportsStandaloneMode { get; set; } = true;
+        public string ExampleFormula { get; set; }
+
+        public bool IsFromPack => !string.IsNullOrWhiteSpace(PackId);
+        public bool RequiresCompanionSheet => RequiredCompanionSheets != null && RequiredCompanionSheets.Length > 0 && !SupportsStandaloneMode;
+        public bool HasOptionalCompanionSheet => RequiredCompanionSheets != null && RequiredCompanionSheets.Length > 0 && SupportsStandaloneMode;
+        public bool IsLambda => !string.IsNullOrWhiteSpace(Formula) &&
+            FormulaTransformer.StripXlfnPrefixesForDisplay(Formula).TrimStart('=').TrimStart().StartsWith("LAMBDA(", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -38,7 +58,7 @@ namespace OKO.Core.Excel
 
         public static IReadOnlyList<DefinedNameSpec> PickerNames => AllSpecs;
 
-        public static List<DefinedNameSpec> GetEffectivePickerNames(CustomNameStore customStore = null)
+        public static List<DefinedNameSpec> GetEffectivePickerNames(CustomNameStore customStore = null, LambdaPackStore packStore = null)
         {
             var merged = new List<DefinedNameSpec>(AllSpecs);
             var store = customStore ?? new CustomNameStore();
@@ -50,7 +70,156 @@ namespace OKO.Core.Excel
                     merged.Add(custom);
                 }
             }
+            if (packStore != null)
+            {
+                foreach (var packSpec in packStore.LoadAllPackDefinedNameSpecs())
+                {
+                    if (existing.Add(packSpec.Name))
+                    {
+                        merged.Add(packSpec);
+                    }
+                }
+            }
             return merged;
+        }
+
+        /// <summary>
+        /// Parses the outer LAMBDA(param1, [param2], ..., body) parameter list, preserving optionality.
+        /// Returns an empty list for constants or non-LAMBDA formulas.
+        /// </summary>
+        public static List<LambdaParameterInfo> ExtractLambdaParameterSignatures(string formula)
+        {
+            var parameters = new List<LambdaParameterInfo>();
+            if (string.IsNullOrWhiteSpace(formula)) return parameters;
+
+            string clean = WorkbookNameImporter.NormalizeImportedFormula(formula).Trim();
+            if (clean.StartsWith("=", StringComparison.Ordinal)) clean = clean.Substring(1).TrimStart();
+            if (!clean.StartsWith("LAMBDA(", StringComparison.OrdinalIgnoreCase)) return parameters;
+
+            int argsStart = "LAMBDA(".Length;
+            int depth = 1;
+            bool inQuotes = false;
+            var rawArgs = new List<string>();
+            var current = new StringBuilder();
+            for (int i = argsStart; i < clean.Length && depth > 0; i++)
+            {
+                char c = clean[i];
+                if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                    current.Append(c);
+                    continue;
+                }
+                if (!inQuotes)
+                {
+                    if (c == '(') { depth++; current.Append(c); continue; }
+                    if (c == ')')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            rawArgs.Add(current.ToString().Trim());
+                            break;
+                        }
+                        current.Append(c);
+                        continue;
+                    }
+                    if (c == ',' && depth == 1)
+                    {
+                        rawArgs.Add(current.ToString().Trim());
+                        current.Clear();
+                        continue;
+                    }
+                }
+                current.Append(c);
+            }
+
+            // Final argument is the LAMBDA body; all preceding arguments are parameter declarations
+            for (int i = 0; i < rawArgs.Count - 1; i++)
+            {
+                string token = rawArgs[i].Trim();
+                bool isOpt = token.Length >= 2 && token[0] == '[' && token[token.Length - 1] == ']';
+                string name = isOpt ? token.Substring(1, token.Length - 2).Trim() : token;
+                if (Regex.IsMatch(name, @"^[A-Za-z_][A-Za-z0-9_.]*$"))
+                {
+                    parameters.Add(new LambdaParameterInfo { Name = name, IsOptional = isOpt });
+                }
+            }
+            return parameters;
+        }
+
+        public static List<LambdaParameterInfo> GetEffectiveParameters(DefinedNameSpec spec)
+        {
+            if (spec == null) return new List<LambdaParameterInfo>();
+            var parsed = ExtractLambdaParameterSignatures(spec.Formula);
+            if (parsed.Count > 0) return parsed;
+            if (spec.Parameters != null && spec.Parameters.Length > 0)
+            {
+                return spec.Parameters
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Select(p =>
+                    {
+                        string trimmed = p.Trim();
+                        bool opt = trimmed.StartsWith("[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal);
+                        return new LambdaParameterInfo
+                        {
+                            Name = opt ? trimmed.Substring(1, trimmed.Length - 2).Trim() : trimmed,
+                            IsOptional = opt
+                        };
+                    })
+                    .ToList();
+            }
+            return new List<LambdaParameterInfo>();
+        }
+
+        public static string FormatSignature(DefinedNameSpec spec)
+        {
+            if (spec == null || string.IsNullOrWhiteSpace(spec.Name)) return string.Empty;
+            var parms = GetEffectiveParameters(spec);
+            if (parms.Count == 0 && !spec.IsLambda)
+            {
+                return "=" + spec.Name;
+            }
+            return "=" + spec.Name + "(" + string.Join(", ", parms.Select(p => p.DisplayName)) + ")";
+        }
+
+        /// <summary>
+        /// Builds an Excel formula invocation string from parameter inputs.
+        /// Trims trailing omitted arguments while preserving middle omitted placeholders (e.g. =F(A1, , , "STATUS")).
+        /// </summary>
+        public static string BuildFunctionCallFormula(string name, IList<string> argumentExpressions, bool isConstant)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+            string cleanName = name.Trim();
+            if (isConstant)
+            {
+                return "=" + cleanName;
+            }
+            if (argumentExpressions == null || argumentExpressions.Count == 0)
+            {
+                return "=" + cleanName + "()";
+            }
+
+            int lastNonEmpty = -1;
+            for (int i = argumentExpressions.Count - 1; i >= 0; i--)
+            {
+                if (!string.IsNullOrWhiteSpace(argumentExpressions[i]))
+                {
+                    lastNonEmpty = i;
+                    break;
+                }
+            }
+            if (lastNonEmpty < 0)
+            {
+                return "=" + cleanName + "()";
+            }
+
+            var parts = new List<string>(lastNonEmpty + 1);
+            for (int i = 0; i <= lastNonEmpty; i++)
+            {
+                parts.Add((argumentExpressions[i] ?? string.Empty).Trim());
+            }
+            return "=" + cleanName + "(" + string.Join(", ", parts) + ")";
         }
 
         public static bool IsCustomLibraryName(string name, CustomNameStore customStore = null)

@@ -47,13 +47,23 @@ Compare a saved `.xlsx` or `.xlsm` file directly against your **currently open E
 
 ### Excel: `Home` Shortcuts & Dedicated `OKO` Tab
 
-Accounting and finance number formatting (`k`/`m`/`b`/`bn`/`t`, `%`, `()`, DR/CR, arrows, bps), silent `Ctrl+1` number formats or `__*` styles, WCAG-checked model styles, one-shot `Cell Fill` / `Fill + Text` painters, 5-step sign-anchored conditional formats, and a 29-entry `LAMBDA` library:
+Accounting and finance number formatting (`k`/`m`/`b`/`bn`/`t`, `%`, `()`, DR/CR, arrows, bps), silent `Ctrl+1` number formats or `__*` styles, WCAG-checked model styles, one-shot `Cell Fill` / `Fill + Text` painters, and 5-step sign-anchored conditional formats:
 
 **Excel `Home` tab (`OKO Formats` after Number + `OKO Tools` on the right):**
 ![Microsoft Excel Home tab showing OKO Formats and OKO Tools](docs/images/excel-home-ribbon.png)
 
 **Excel dedicated `OKO` tab:**
-![Microsoft Excel OKO tab showing Formats, Model Styles, Headings, Model Roles, Alignment, Cell Paint, Conditional Formats, Lambda Library, and Tools](docs/images/excel-oko-ribbon.png)
+![Microsoft Excel OKO tab showing Formats, Model Styles, Headings, Model Roles, Alignment, Cell Paint, Conditional Formats, and Tools](docs/images/excel-oko-ribbon.png)
+
+### Excel: Dedicated `OKO LAMBDA` Tab, Function Insert Panel & Extension Packs
+
+Excel `LAMBDA` tools live in their own **`OKO LAMBDA`** tab (visible by default; toggle anytime under **OKO -> Tools -> Advanced -> Show OKO LAMBDA tab**):
+
+- **Dockable `Function Panel` (`OKO.ExcelLambdaPaneHost`):** Search built-in OKO LAMBDAs, saved custom names, and extension-pack functions; fill required and `[optional]` arguments with one-click `Sel` range pickers; preview the live formula; and insert directly into the active cell (auto-installing missing dependencies and companion sheets).
+- **Categorised `Install Name` Dropdown:** Live `<dynamicMenu>` listing every installable built-in, saved custom, and pack name grouped by category, showing `[OK] ... [Installed]` markers for names already in the active workbook, plus one-click `Select Multiple Names...` and `Install All Built-in Names (29)`.
+- **Unified `Add New Name from Workbook`:** Capture custom workbook-scoped LAMBDAs from the currently active workbook straight into your local OKO LAMBDA library, or import LAMBDAs and companion sheets from another open or downloaded `.xlsx`/`.xlsm` workbook.
+- **Offline `Extension Packs` (including [`okely-tax-review`](https://github.com/okelytax/okely-tax-review)):** Install any local pack release `.zip` (with offline `manifest.json` SHA-256 verification and zip-slip protection) or link a local template folder for automatic discovery of new `.xlsx` modules, with one-click installation of all names + explanatory sheet or standalone zero-sheet LAMBDAs.
+- **Manage & Audit:** `Show Names` (`OKO_Defined_Names`), `Remove Names`, `Remove "OKO"`, `Embed Names` (`OKO_Embedded_Backup`), `Saved Library`, and `Manage Packs...`.
 
 ---
 
@@ -166,7 +176,7 @@ Uninstalling removes only OKO's files and per-user (`HKCU`) registrations; your 
 - **Windows 10 (1903+)** or **Windows 11** (64-bit or 32-bit; `.NET Framework 4.8` is built into Windows).
 - **Desktop Microsoft Office for Windows:** Microsoft 365 Apps, Office 2024, Office 2021, or Office 2019.
 - **Classic Outlook (`OUTLOOK.EXE`)** is required for Outlook features (Microsoft's web-based *New Outlook* does not support desktop COM add-ins or `WordEditor`).
-- **Excel `LAMBDA` Library** requires Microsoft 365 Excel (`LAMBDA`, `LET`, `MAP`, `BYROW`, `BYCOL`, `XLOOKUP`, `XMATCH`, `TEXTSPLIT`).
+- **Excel `OKO LAMBDA` Tab & Library** require Microsoft 365 Excel (`LAMBDA`, `LET`, `MAP`, `BYROW`, `BYCOL`, `XLOOKUP`, `XMATCH`, `TEXTSPLIT`, and `REGEXTEST`/`REGEXEXTRACT` for regex extension packs such as `okely-tax-review`).
 
 ---
 

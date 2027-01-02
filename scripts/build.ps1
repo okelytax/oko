@@ -300,6 +300,13 @@ try {
                         ClassName    = 'OKO.Excel.Audit.OkoXlSidePaneHost'
                         AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
                         DllFileName  = 'OKO.Excel.dll'
+                    },
+                    [ordered]@{
+                        ProgId       = 'OKO.ExcelLambdaPaneHost'
+                        Clsid        = '{E220D4B2-8C3E-4D9F-8B22-000100000012}'
+                        ClassName    = 'OKO.Excel.Lambda.OkoLambdaSidePaneHost'
+                        AssemblyName = (Get-AsmFullName 'OKO.Excel.dll')
+                        DllFileName  = 'OKO.Excel.dll'
                     }
                 )
             },
