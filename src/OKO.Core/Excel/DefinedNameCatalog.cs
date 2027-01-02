@@ -14,6 +14,8 @@ namespace OKO.Core.Excel
         public string Formula { get; set; }
         public string[] Parameters { get; set; } = new string[0];
         public string[] Dependencies { get; set; } = new string[0];
+        public bool IsImportedCustom { get; set; }
+        public string SourceWorkbook { get; set; }
     }
 
     /// <summary>
@@ -36,9 +38,65 @@ namespace OKO.Core.Excel
 
         public static IReadOnlyList<DefinedNameSpec> PickerNames => AllSpecs;
 
+        public static List<DefinedNameSpec> GetEffectivePickerNames(CustomNameStore customStore = null)
+        {
+            var merged = new List<DefinedNameSpec>(AllSpecs);
+            var store = customStore ?? new CustomNameStore();
+            var existing = new HashSet<string>(AllSpecs.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var custom in store.LoadAsDefinedNameSpecs())
+            {
+                if (existing.Add(custom.Name))
+                {
+                    merged.Add(custom);
+                }
+            }
+            return merged;
+        }
+
+        public static bool IsCustomLibraryName(string name, CustomNameStore customStore = null)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            var store = customStore ?? new CustomNameStore();
+            return store.LoadAll().Any(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+
         public static DefinedNameSpec FindByName(string name)
         {
             return AllSpecs.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static List<DefinedNameSpec> ResolveInstallOrder(IEnumerable<string> selectedNames, IEnumerable<DefinedNameSpec> extraSpecs)
+        {
+            var combined = new Dictionary<string, DefinedNameSpec>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in AllSpecs) combined[s.Name] = s;
+            if (extraSpecs != null)
+            {
+                foreach (var s in extraSpecs)
+                {
+                    if (s != null && !string.IsNullOrWhiteSpace(s.Name) && !combined.ContainsKey(s.Name))
+                    {
+                        combined[s.Name] = s;
+                    }
+                }
+            }
+
+            var result = new List<DefinedNameSpec>();
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void Visit(string name)
+            {
+                if (string.IsNullOrWhiteSpace(name) || visited.Contains(name)) return;
+                if (!combined.TryGetValue(name, out DefinedNameSpec spec)) return;
+                visited.Add(spec.Name);
+                foreach (string dep in spec.Dependencies)
+                {
+                    Visit(dep);
+                }
+                result.Add(spec);
+            }
+
+            foreach (string name in selectedNames) Visit(name);
+            return result;
         }
 
         public static bool IsLibraryNameOrLegacyAlias(string name)
@@ -78,14 +136,16 @@ namespace OKO.Core.Excel
             return result;
         }
 
-        public static List<string> FindSelectedDependents(string candidateName, IEnumerable<string> currentlySelected)
+        public static List<string> FindSelectedDependents(string candidateName, IEnumerable<string> currentlySelected, IEnumerable<DefinedNameSpec> extraSpecs = null)
         {
             var selectedSet = new HashSet<string>(currentlySelected, StringComparer.OrdinalIgnoreCase);
             var dependents = new List<string>();
             foreach (string sel in selectedSet)
             {
                 if (string.Equals(sel, candidateName, StringComparison.OrdinalIgnoreCase)) continue;
-                var closure = ResolveInstallOrder(new[] { sel });
+                var closure = extraSpecs == null
+                    ? ResolveInstallOrder(new[] { sel })
+                    : ResolveInstallOrder(new[] { sel }, extraSpecs);
                 if (closure.Any(s => string.Equals(s.Name, candidateName, StringComparison.OrdinalIgnoreCase)))
                 {
                     dependents.Add(sel);

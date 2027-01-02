@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using OKO.ComInterop.Dialogs;
 using OKO.Core;
 using OKO.Core.Excel;
@@ -31,6 +33,7 @@ namespace OKO.Excel
             switch (tag)
             {
                 case "AddNames": RunAddNames(); break;
+                case "ImportNames": RunImportNames(); break;
                 case "ShowNames": RunShowNames(); break;
                 case "RemoveNames": RunRemoveNames(); break;
                 case "RemoveOKO": RunRemoveOKO(); break;
@@ -43,13 +46,14 @@ namespace OKO.Excel
             dynamic wb = GetActiveWorkbookOrWarn();
             if (wb == null) return;
 
-            var pickerSpecs = DefinedNameCatalog.PickerNames;
+            var customStore = new CustomNameStore();
+            var pickerSpecs = DefinedNameCatalog.GetEffectivePickerNames(customStore);
             var existingMap = SnapshotExistingWorkbookNames(wb);
             var existingSet = new HashSet<string>(existingMap.Keys, StringComparer.OrdinalIgnoreCase);
             List<string> chosen = UiPrompts.PromptNamePicker(pickerSpecs, existingSet);
             if (chosen == null || chosen.Count == 0) return;
 
-            var ordered = DefinedNameCatalog.ResolveInstallOrder(chosen);
+            var ordered = DefinedNameCatalog.ResolveInstallOrder(chosen, pickerSpecs);
             var collisions = ordered.Where(s => existingMap.ContainsKey(s.Name)).Select(s => s.Name).ToList();
 
             if (collisions.Count > 0)
@@ -65,6 +69,285 @@ namespace OKO.Excel
             }
 
             InstallWithRollback(wb, ordered, existingMap);
+        }
+
+        public void RunImportNames()
+        {
+            dynamic targetWb = GetActiveWorkbookOrWarn();
+            if (targetWb == null) return;
+
+            string activeFullName = string.Empty;
+            try { activeFullName = Convert.ToString(targetWb.FullName) ?? string.Empty; } catch { }
+
+            var openSources = new List<Tuple<string, string>>();
+            try
+            {
+                foreach (dynamic wb in _ctrl.App.Workbooks)
+                {
+                    try
+                    {
+                        string full = Convert.ToString(wb.FullName) ?? string.Empty;
+                        string name = Convert.ToString(wb.Name) ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(full) || !File.Exists(full)) continue;
+                        if (string.Equals(full, activeFullName, StringComparison.OrdinalIgnoreCase)) continue;
+                        string ext = Path.GetExtension(full);
+                        if (!string.Equals(ext, ".xlsx", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(ext, ".xlsm", StringComparison.OrdinalIgnoreCase)) continue;
+                        openSources.Add(Tuple.Create(name, full));
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            ImportNamesChoice choice = UiPrompts.PromptImportNames(openSources);
+            if (choice == null || choice.Cancelled || choice.Scan == null || choice.SelectedNames.Count == 0)
+            {
+                return;
+            }
+
+            ExecuteImportNames(targetWb, choice.Scan, choice.SelectedNames, choice.CopyCompanionSheets, choice.SaveStandaloneToLibrary, interactive: true);
+        }
+
+        public string ImportNamesFromFileDirect(string sourcePath, bool copyCompanionSheets, bool saveToLibrary, IList<string> selectedNames = null)
+        {
+            dynamic targetWb = _ctrl.App.ActiveWorkbook;
+            if (targetWb == null) return "ERROR:No active workbook";
+            WorkbookNameScanResult scan = WorkbookNameImporter.ScanOpenXmlFile(sourcePath);
+            IList<string> namesToImport = (selectedNames != null && selectedNames.Count > 0)
+                ? selectedNames
+                : scan.Names.Select(n => n.Name).ToList();
+            if (namesToImport.Count == 0) return "ERROR:No importable names found";
+            return ExecuteImportNames(targetWb, scan, namesToImport, copyCompanionSheets, saveToLibrary, interactive: false);
+        }
+
+        private string ExecuteImportNames(
+            dynamic targetWb,
+            WorkbookNameScanResult scan,
+            IList<string> selectedNames,
+            bool copyCompanionSheets,
+            bool saveStandaloneToLibrary,
+            bool interactive)
+        {
+            var orderedImported = WorkbookNameImporter.ResolveImportOrder(selectedNames, scan.Names);
+            if (orderedImported.Count == 0) return "ERROR:No valid names resolved";
+
+            var existingMap = SnapshotExistingWorkbookNames(targetWb);
+            var collisions = orderedImported.Where(s => existingMap.ContainsKey(s.Name)).Select(s => s.Name).ToList();
+
+            if (interactive && collisions.Count > 0)
+            {
+                string detail = string.Join(Environment.NewLine, collisions.Select(c => $"  Update: {c}"));
+                if (!UiPrompts.ShowPreviewConfirm(
+                    "OKO - Confirm Imported Name Updates",
+                    $"Importing {orderedImported.Count} name(s) from '{scan.SourceDisplayName}'; {collisions.Count} already exist and will be updated:",
+                    detail))
+                {
+                    return "CANCELLED";
+                }
+            }
+
+            // Determine companion sheets to copy if requested
+            var sheetsToCopy = new List<string>();
+            if (copyCompanionSheets)
+            {
+                sheetsToCopy.AddRange(WorkbookNameImporter.ResolveRequiredSheets(orderedImported));
+                if (sheetsToCopy.Count == 0 && scan.SheetNames.Count == 1)
+                {
+                    sheetsToCopy.Add(scan.SheetNames[0]);
+                }
+            }
+
+            dynamic previousActiveSheet = null;
+            try { previousActiveSheet = targetWb.ActiveSheet; } catch { }
+
+            var newlyCopiedSheets = new List<string>();
+            var preservedSheets = new List<string>();
+
+            if (sheetsToCopy.Count > 0 && !string.IsNullOrWhiteSpace(scan.SourcePath) && File.Exists(scan.SourcePath))
+            {
+                bool openedByUs = false;
+                dynamic srcWb = FindAlreadyOpenWorkbook(scan.SourcePath);
+                if (srcWb == null)
+                {
+                    srcWb = _ctrl.App.Workbooks.Open(scan.SourcePath, 0, true);
+                    openedByUs = true;
+                }
+
+                try
+                {
+                    foreach (string sheetName in sheetsToCopy)
+                    {
+                        if (WorkbookHasSheet(targetWb, sheetName))
+                        {
+                            preservedSheets.Add(sheetName);
+                            continue;
+                        }
+                        dynamic srcWs = TryGetWorksheet(srcWb, sheetName);
+                        if (srcWs == null) continue;
+                        srcWs.Copy(Type.Missing, targetWb.Worksheets[targetWb.Worksheets.Count]);
+                        newlyCopiedSheets.Add(sheetName);
+                    }
+                }
+                finally
+                {
+                    if (openedByUs && srcWb != null)
+                    {
+                        try { srcWb.Saved = true; srcWb.Close(false); } catch { }
+                    }
+                }
+            }
+
+            var definedSpecs = orderedImported.Select(s => new DefinedNameSpec
+            {
+                Name = s.Name,
+                Category = "Imported",
+                Description = string.IsNullOrWhiteSpace(s.Comment) ? $"Imported from {scan.SourceDisplayName}." : s.Comment,
+                Formula = s.Formula,
+                Dependencies = s.Dependencies ?? new string[0],
+                IsImportedCustom = true,
+                SourceWorkbook = scan.SourceDisplayName
+            }).ToList();
+
+            bool installed = InstallWithRollback(targetWb, definedSpecs, existingMap);
+            if (!installed)
+            {
+                // Roll back any newly copied companion sheets if Defined Name installation failed
+                foreach (string copiedName in newlyCopiedSheets)
+                {
+                    try
+                    {
+                        dynamic copiedWs = TryGetWorksheet(targetWb, copiedName);
+                        if (copiedWs != null && Convert.ToInt32(targetWb.Worksheets.Count) > 1)
+                        {
+                            copiedWs.Delete();
+                        }
+                    }
+                    catch { }
+                }
+                try { previousActiveSheet?.Activate(); } catch { }
+                return "ERROR:Name installation failed and rolled back";
+            }
+
+            // Scrub any external workbook link prefix Excel may have injected during worksheet copy
+            if (newlyCopiedSheets.Count > 0)
+            {
+                string srcFileName = Path.GetFileName(scan.SourcePath);
+                foreach (string copiedName in newlyCopiedSheets)
+                {
+                    dynamic copiedWs = TryGetWorksheet(targetWb, copiedName);
+                    if (copiedWs != null)
+                    {
+                        ScrubExternalLinkPrefixFromSheet(copiedWs, srcFileName);
+                    }
+                }
+            }
+
+            int savedToLibCount = 0;
+            if (saveStandaloneToLibrary)
+            {
+                var standaloneEntries = orderedImported
+                    .Where(s => !s.RequiresCompanionSheet)
+                    .Select(s => new CustomDefinedNameEntry
+                    {
+                        Name = s.Name,
+                        Category = "Imported",
+                        Description = s.Comment,
+                        Formula = s.Formula,
+                        Dependencies = s.Dependencies ?? new string[0],
+                        SourceWorkbook = scan.SourceDisplayName
+                    })
+                    .ToList();
+                savedToLibCount = new CustomNameStore().UpsertNames(standaloneEntries);
+            }
+
+            try { previousActiveSheet?.Activate(); } catch { }
+
+            if (interactive)
+            {
+                var msg = new StringBuilder();
+                msg.Append($"Imported {orderedImported.Count} name(s) from '{scan.SourceDisplayName}'.");
+                if (newlyCopiedSheets.Count > 0) msg.Append($"\nCopied explanatory sheet(s): {string.Join(", ", newlyCopiedSheets)}.");
+                if (preservedSheets.Count > 0) msg.Append($"\nPreserved existing sheet(s): {string.Join(", ", preservedSheets)}.");
+                if (savedToLibCount > 0) msg.Append($"\nSaved {savedToLibCount} standalone name(s) to your OKO Add Names library.");
+                UiPrompts.ShowInfo("OKO - Import Names", msg.ToString());
+            }
+
+            return $"OK|NAMES:{orderedImported.Count}|COPIED:{string.Join(",", newlyCopiedSheets)}|SAVED:{savedToLibCount}";
+        }
+
+        private dynamic FindAlreadyOpenWorkbook(string fullPath)
+        {
+            try
+            {
+                foreach (dynamic wb in _ctrl.App.Workbooks)
+                {
+                    try
+                    {
+                        if (string.Equals(Convert.ToString(wb.FullName), fullPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return wb;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool WorkbookHasSheet(dynamic wb, string sheetName) => TryGetWorksheet(wb, sheetName) != null;
+
+        private static dynamic TryGetWorksheet(dynamic wb, string sheetName)
+        {
+            try
+            {
+                foreach (dynamic ws in wb.Worksheets)
+                {
+                    if (string.Equals(Convert.ToString(ws.Name), sheetName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ws;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static void ScrubExternalLinkPrefixFromSheet(dynamic ws, string sourceFileName)
+        {
+            if (ws == null || string.IsNullOrWhiteSpace(sourceFileName)) return;
+            string escapedFile = Regex.Escape(sourceFileName);
+            var extPrefixRx = new Regex(
+                @"'[^']*?" + escapedFile + @"'!|\[" + escapedFile + @"\]",
+                RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+            try
+            {
+                dynamic formulaCells = ws.UsedRange.SpecialCells(-4123); // xlCellTypeFormulas
+                if (formulaCells == null) return;
+                foreach (dynamic area in formulaCells.Areas)
+                {
+                    foreach (dynamic cell in area.Cells)
+                    {
+                        try
+                        {
+                            string f;
+                            try { f = Convert.ToString(cell.Formula2) ?? Convert.ToString(cell.Formula) ?? string.Empty; }
+                            catch { f = Convert.ToString(cell.Formula) ?? string.Empty; }
+                            if (string.IsNullOrEmpty(f) || f.IndexOf(sourceFileName, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            string cleaned = extPrefixRx.Replace(f, string.Empty);
+                            if (!string.Equals(cleaned, f, StringComparison.Ordinal))
+                            {
+                                try { cell.Formula2 = cleaned; }
+                                catch { cell.Formula = cleaned; }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
         }
 
         public void InstallSelectedNamesDirect(IList<string> names)
@@ -168,6 +451,8 @@ namespace OKO.Excel
                 rows[0, c] = headers[c];
             }
 
+            var customNames = new HashSet<string>(new CustomNameStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+
             for (int i = 0; i < nameCount; i++)
             {
                 var entry = allNameRefers[i];
@@ -178,7 +463,9 @@ namespace OKO.Excel
 
                 string installStatus = DefinedNameCatalog.IsLibraryNameOrLegacyAlias(lookupIdent)
                     ? (entry.IsWorkbookScope ? "Installed (OKO library)" : "Sheet-local (OKO name)")
-                    : "Custom / Workbook";
+                    : customNames.Contains(lookupIdent)
+                        ? (entry.IsWorkbookScope ? "Installed (Imported library)" : "Sheet-local (Imported name)")
+                        : "Custom / Workbook";
                 if (entry.RefersTo.IndexOf("#REF!", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     entry.RefersTo.IndexOf("#NAME?", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -248,9 +535,10 @@ namespace OKO.Excel
             dynamic wb = GetActiveWorkbookOrWarn();
             if (wb == null) return;
 
+            var customNames = new HashSet<string>(new CustomNameStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
             var allNames = SnapshotAllNamesWithScope((object)wb);
             var installedWorkbookNames = allNames
-                .Where(e => e.IsWorkbookScope && DefinedNameCatalog.IsLibraryNameOrLegacyAlias(e.Name))
+                .Where(e => e.IsWorkbookScope && (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(e.Name) || customNames.Contains(e.Name)))
                 .ToList();
 
             if (installedWorkbookNames.Count == 0)
@@ -415,12 +703,15 @@ namespace OKO.Excel
             string activeSheetName = Convert.ToString(ws.Name);
 
             // Build effective name map (sheet-local overrides workbook-scoped)
+            var customNames = new HashSet<string>(new CustomNameStore().LoadAll().Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
             var effectiveNameFormulas = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var allNames = SnapshotAllNamesWithScope((object)wb);
             foreach (var entry in allNames.Where(e => e.IsWorkbookScope))
             {
                 if (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(entry.Name) ||
-                    DefinedNameCatalog.IsLibraryNameOrLegacyAlias("OKO_" + entry.Name))
+                    DefinedNameCatalog.IsLibraryNameOrLegacyAlias("OKO_" + entry.Name) ||
+                    customNames.Contains(entry.Name) ||
+                    customNames.Contains("OKO_" + entry.Name))
                 {
                     effectiveNameFormulas[entry.Name] = entry.RefersTo;
                 }
@@ -430,7 +721,9 @@ namespace OKO.Excel
                 int bang = entry.Name.LastIndexOf('!');
                 string local = bang >= 0 ? entry.Name.Substring(bang + 1) : entry.Name;
                 if (DefinedNameCatalog.IsLibraryNameOrLegacyAlias(local) ||
-                    DefinedNameCatalog.IsLibraryNameOrLegacyAlias("OKO_" + local))
+                    DefinedNameCatalog.IsLibraryNameOrLegacyAlias("OKO_" + local) ||
+                    customNames.Contains(local) ||
+                    customNames.Contains("OKO_" + local))
                 {
                     effectiveNameFormulas[local] = entry.RefersTo;
                 }

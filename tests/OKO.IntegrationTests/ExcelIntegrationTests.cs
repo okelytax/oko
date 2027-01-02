@@ -78,18 +78,25 @@ namespace OKO.IntegrationTests
                     xml.Contains("ContextMenuColumn") && xml.Contains("ContextMenuColumnLayout") &&
                     xml.Contains("ContextMenuListRange") && xml.Contains("ContextMenuListRangeLayout") &&
                     xml.Contains("ContextMenuPivotTable");
-                ctx.Check("Excel", "Ribbon XML valid with 9 contextMenus, Suffix case/spacing, Home insertAfterMso, keytips, and Wrap Text / First Sheet removed",
-                    hasAll9Menus && xml.Contains("insertAfterMso=\"GroupNumber\"") && xml.Contains("keytip=\"OK\"") &&
+                ctx.Check("Excel", "Ribbon XML valid with 9 contextMenus, Suffix case/spacing, Import Names, Home insertAfterMso, keytips, and Wrap Text / First Sheet removed",
+                    hasAll9Menus && xml.Contains("btnImportNames") && xml.Contains("insertAfterMso=\"GroupNumber\"") && xml.Contains("keytip=\"OK\"") &&
                     xml.Contains("GetBrandProfileVisible") && xml.Contains("SuffixCase") && xml.Contains("SuffixSpacing") &&
                     !xml.Contains("FirstSheet") && !xml.Contains("btnWrapText") && !xml.Contains("homeWrapText") && !xml.Contains("FullRightClick"),
-                    "Missing expected context menus/suffix controls, or unexpected Wrap Text / First Sheet / FullRightClick controls.",
+                    "Missing expected context menus/suffix/import controls, or unexpected Wrap Text / First Sheet / FullRightClick controls.",
                     $"{xml.Length} chars");
 
                 VerifyLegacyStyles(ctx, app, addInObj);
                 VerifyFinanceSilentNative(ctx, app, addInObj);
+                VerifyImportNamesWorkflow(ctx, app, addInObj);
                 wb = app.Workbooks.Add();
                 dynamic ws = wb.Worksheets[1];
                 ws.Name = "O'Brien Summary";
+
+                // Capture untouched fresh-workbook built-in style defaults BEFORE LoadModelStyles overwrites overlapping built-ins
+                string defaultTitleFont = Convert.ToString(wb.Styles["Title"].Font.Name);
+                double defaultTitleSize = Convert.ToDouble(wb.Styles["Title"].Font.Size);
+                bool defaultTitleIncPat = Convert.ToBoolean(wb.Styles["Title"].IncludePatterns);
+                bool defaultH1IncPat = Convert.ToBoolean(wb.Styles["Heading 1"].IncludePatterns);
 
                 // Add a pre-existing custom style to prove preservation!
                 dynamic customStyle = wb.Styles.Add("PreExisting_Custom");
@@ -284,10 +291,6 @@ namespace OKO.IntegrationTests
 
                 // Recovery metadata must exist before changes, Title & Heading 1 must enable IncludePatterns for solid dark fill, and underline-only edits must be detected.
                 if (!HasStyle(wb, "Hyperlink")) wb.Styles.Add("Hyperlink");
-                string defaultTitleFont = Convert.ToString(wb.Styles["Title"].Font.Name);
-                double defaultTitleSize = Convert.ToDouble(wb.Styles["Title"].Font.Size);
-                bool defaultTitleIncPat = Convert.ToBoolean(wb.Styles["Title"].IncludePatterns);
-                bool defaultH1IncPat = Convert.ToBoolean(wb.Styles["Heading 1"].IncludePatterns);
                 addInObj.InvokeCommand("ToggleProfileQuickStyles", "true");
                 string quickStyleNotice = Convert.ToString(addInObj.GetLastNotification());
                 bool profiledTitleHasFill = Convert.ToBoolean(wb.Styles["Title"].IncludePatterns) && Convert.ToInt32(wb.Styles["Title"].Interior.Pattern) == 1 &&
@@ -605,7 +608,8 @@ namespace OKO.IntegrationTests
             try
             {
                 dynamic cells = legacy.Worksheets[1].Cells;
-                legacy.Styles.Add("A_Link Same");
+                dynamic legacyStyle = legacy.Styles.Add("A_Link Same");
+                legacyStyle.IncludeNumber = false;
                 legacy.CustomDocumentProperties.Add("OkelyModelStylePrefix", false, 4, "A_");
                 cells[1, 1].Formula = "=1+1";
                 cells[1, 1].NumberFormat = "0.00";
@@ -675,6 +679,103 @@ namespace OKO.IntegrationTests
             {
                 try { if (silentWb != null) silentWb.Close(false); } catch { }
                 try { if (File.Exists(xlsPath)) File.Delete(xlsPath); } catch { }
+            }
+        }
+
+        private static void VerifyImportNamesWorkflow(IntegrationContext ctx, dynamic app, dynamic addInObj)
+        {
+            string prevDataDir = Environment.GetEnvironmentVariable("OKO_DATA_DIR");
+            string isolatedStoreDir = Path.Combine(ctx.WorkDir, "import-store-" + Guid.NewGuid().ToString("N"));
+            string sourcePath = Path.Combine(ctx.WorkDir, "ImportSourcePack.xlsx");
+            dynamic sourceWb = null;
+            dynamic targetWb = null;
+            try
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", isolatedStoreDir);
+
+                // 1. Build a realistic source .xlsx with an explanatory table sheet + standalone & table-backed LAMBDAs
+                sourceWb = app.Workbooks.Add();
+                dynamic srcWs = sourceWb.Worksheets[1];
+                srcWs.Name = "Pack_Rules";
+                srcWs.Range["A1"].Value2 = "Key";
+                srcWs.Range["B1"].Value2 = "Outcome";
+                srcWs.Range["A2"].Value2 = "REPAIR";
+                srcWs.Range["B2"].Value2 = "Deductible";
+                srcWs.Range["A3"].Value2 = "IMPROVE";
+                srcWs.Range["B3"].Value2 = "Capital";
+                dynamic lo = srcWs.ListObjects.Add(1, srcWs.Range["A1:B3"], Type.Missing, 1);
+                lo.Name = "tbl_Pack_Rules";
+
+                sourceWb.Names.Add("OKO_Pack_Double", "=LAMBDA(x, [mult], x * IF(ISOMITTED(mult), 2, mult))");
+                sourceWb.Names.Add("OKO_Pack_Lookup", "=LAMBDA(k, XLOOKUP(k, tbl_Pack_Rules[[#Data],[Key]], tbl_Pack_Rules[[#Data],[Outcome]], \"Unknown\"))");
+                sourceWb.SaveAs(sourcePath, 51); // xlOpenXMLWorkbook
+                sourceWb.Close(false);
+                sourceWb = null;
+
+                // 2. Open a fresh workbook and import names + companion sheet + save standalone names to isolated library
+                targetWb = app.Workbooks.Add();
+                dynamic targetWs = targetWb.Worksheets[1];
+                string res1 = Convert.ToString(addInObj.InvokeCommand("ImportNamesDirect", sourcePath + "|true|true"));
+                string note1 = Convert.ToString(addInObj.GetLastNotification());
+
+                bool hasCompanionSheet = false;
+                foreach (dynamic s in targetWb.Worksheets)
+                {
+                    if (string.Equals(Convert.ToString(s.Name), "Pack_Rules", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasCompanionSheet = true;
+                        break;
+                    }
+                }
+
+                // Verify zero external workbook links were left behind after copying the companion sheet
+                object linkSources = targetWb.LinkSources(1); // xlExcelLinks = 1
+                bool zeroExternalLinks = linkSources == null || (linkSources is Array arr && arr.Length == 0);
+
+                // Evaluate both imported LAMBDAs in live Excel
+                targetWs.Range["A1"].Formula2 = "=OKO_Pack_Double(21)";
+                targetWs.Range["A2"].Formula2 = "=OKO_Pack_Lookup(\"REPAIR\")";
+                targetWs.Range["A3"].Formula2 = "=OKO_Pack_Lookup(\"IMPROVE\")";
+                app.CalculateFullRebuild();
+
+                double doubleVal = Convert.ToDouble(targetWs.Range["A1"].Value2);
+                string lookup1 = Convert.ToString(targetWs.Range["A2"].Value2);
+                string lookup2 = Convert.ToString(targetWs.Range["A3"].Value2);
+
+                // Verify Show Names labels standalone saved name as "Installed (Imported library)"
+                addInObj.InvokeCommand("Lambda", "ShowNames");
+                dynamic namesWs = targetWb.Worksheets["OKO_Defined_Names"];
+                string doubleStatus = string.Empty;
+                string lookupStatus = string.Empty;
+                int usedRows = Convert.ToInt32(namesWs.UsedRange.Rows.Count);
+                for (int r = 2; r <= usedRows; r++)
+                {
+                    string n = Convert.ToString(namesWs.Cells[r, 1].Value2);
+                    string st = Convert.ToString(namesWs.Cells[r, 6].Value2);
+                    if (string.Equals(n, "OKO_Pack_Double", StringComparison.OrdinalIgnoreCase)) doubleStatus = st;
+                    if (string.Equals(n, "OKO_Pack_Lookup", StringComparison.OrdinalIgnoreCase)) lookupStatus = st;
+                }
+
+                // Verify re-importing does not duplicate the companion sheet
+                int sheetsBeforeReimport = Convert.ToInt32(targetWb.Worksheets.Count);
+                string res2 = Convert.ToString(addInObj.InvokeCommand("ImportNamesDirect", sourcePath + "|true|false"));
+                int sheetsAfterReimport = Convert.ToInt32(targetWb.Worksheets.Count);
+
+                ctx.Check("Excel", "Import Names copies companion sheet with zero external links, evaluates imported LAMBDAs, persists standalone library, and avoids duplicate sheets on re-import",
+                    res1.StartsWith("OK|", StringComparison.Ordinal) && !note1.Contains("[ERROR]") && res2.StartsWith("OK|", StringComparison.Ordinal) &&
+                    hasCompanionSheet && zeroExternalLinks &&
+                    Math.Abs(doubleVal - 42.0) < 1e-6 && lookup1 == "Deductible" && lookup2 == "Capital" &&
+                    doubleStatus == "Installed (Imported library)" && lookupStatus == "Custom / Workbook" &&
+                    sheetsBeforeReimport == sheetsAfterReimport,
+                    $"Res=({res1},{res2}), Note={note1}, Sheet={hasCompanionSheet}, ZeroLinks={zeroExternalLinks}, Vals=({doubleVal},{lookup1},{lookup2}), Status=({doubleStatus},{lookupStatus}), Sheets={sheetsBeforeReimport}->{sheetsAfterReimport}");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("OKO_DATA_DIR", prevDataDir);
+                try { if (sourceWb != null) sourceWb.Close(false); } catch { }
+                try { if (targetWb != null) targetWb.Close(false); } catch { }
+                try { if (File.Exists(sourcePath)) File.Delete(sourcePath); } catch { }
+                try { if (Directory.Exists(isolatedStoreDir)) Directory.Delete(isolatedStoreDir, true); } catch { }
             }
         }
 

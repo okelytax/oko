@@ -34,6 +34,15 @@ namespace OKO.ComInterop.Dialogs
         public string SelectedFolder { get; set; }
     }
 
+    public sealed class ImportNamesChoice
+    {
+        public bool Cancelled { get; set; } = true;
+        public WorkbookNameScanResult Scan { get; set; }
+        public List<string> SelectedNames { get; set; } = new List<string>();
+        public bool CopyCompanionSheets { get; set; }
+        public bool SaveStandaloneToLibrary { get; set; }
+    }
+
     public enum FinanceFormatPromptAction
     {
         Cancel = 0,
@@ -920,7 +929,8 @@ namespace OKO.ComInterop.Dialogs
             {
                 foreach (string installed in alreadyInstalledNames)
                 {
-                    DefinedNameSpec spec = DefinedNameCatalog.FindByName(installed);
+                    DefinedNameSpec spec = names.FirstOrDefault(n => string.Equals(n.Name, installed, StringComparison.OrdinalIgnoreCase))
+                        ?? DefinedNameCatalog.FindByName(installed);
                     if (spec == null) continue;
                     foreach (string dep in spec.Dependencies)
                     {
@@ -933,7 +943,7 @@ namespace OKO.ComInterop.Dialogs
             using (var form = new Form())
             {
                 BeginDialogLayout(form, baseFont);
-                form.Text = "OKO - Add Workbook Defined Names (29)";
+                form.Text = $"OKO - Add Workbook Defined Names ({names.Count})";
                 form.StartPosition = FormStartPosition.CenterScreen;
                 form.MinimizeBox = false;
                 form.MinimumSize = new Size(480, 320);
@@ -955,10 +965,11 @@ namespace OKO.ComInterop.Dialogs
                 };
                 for (int i = 0; i < names.Count; i++)
                 {
+                    string prefixTag = names[i].IsImportedCustom ? "[Imported] " : string.Empty;
                     string depText = names[i].Dependencies.Length > 0
                         ? $" [requires: {string.Join(", ", names[i].Dependencies)}]"
                         : string.Empty;
-                    list.Items.Add($"{names[i].Name} — {names[i].Description}{depText}", true);
+                    list.Items.Add($"{prefixTag}{names[i].Name} — {names[i].Description}{depText}", true);
                 }
 
                 bool suppressEvents = false;
@@ -976,7 +987,7 @@ namespace OKO.ComInterop.Dialogs
                     if (e.NewValue == CheckState.Checked)
                     {
                         // Auto-select dependencies
-                        var required = DefinedNameCatalog.ResolveInstallOrder(new[] { toggledName })
+                        var required = DefinedNameCatalog.ResolveInstallOrder(new[] { toggledName }, names)
                             .Select(x => x.Name)
                             .ToList();
                         suppressEvents = true;
@@ -993,7 +1004,7 @@ namespace OKO.ComInterop.Dialogs
                     else
                     {
                         // Block unchecking if another checked item or already-installed workbook name depends on this one
-                        var dependents = DefinedNameCatalog.FindSelectedDependents(toggledName, currentSelected);
+                        var dependents = DefinedNameCatalog.FindSelectedDependents(toggledName, currentSelected, names);
                         if (dependents.Count > 0)
                         {
                             e.NewValue = CheckState.Checked;
@@ -1058,6 +1069,262 @@ namespace OKO.ComInterop.Dialogs
                     if (list.GetItemChecked(i)) selected.Add(names[i].Name);
                 }
                 return selected;
+            }
+        }
+
+        public static ImportNamesChoice PromptImportNames(IList<Tuple<string, string>> openWorkbookSources)
+        {
+            if (AutomationHook != null || IsHeadlessAutomation)
+            {
+                return new ImportNamesChoice { Cancelled = true };
+            }
+
+            using (var baseFont = SystemFonts.MessageBoxFont)
+            using (var form = new Form())
+            {
+                BeginDialogLayout(form, baseFont);
+                form.Text = "OKO - Import Workbook Names & LAMBDAs";
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.MinimizeBox = false;
+                form.MinimumSize = new Size(560, 420);
+
+                var topPanel = new Panel { Dock = DockStyle.Top, Height = 72, Padding = new Padding(10, 8, 10, 4) };
+                var lblSource = new Label { Text = "Source workbook (.xlsx / .xlsm):", Left = 10, Top = 10, Width = 200, Height = 20 };
+                var cmbSource = new ComboBox { Left = 10, Top = 34, Width = 470, DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+                var btnBrowse = new Button { Text = "Browse...", Left = 488, Top = 32, Width = 92, Height = 26, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                topPanel.Controls.AddRange(new Control[] { lblSource, cmbSource, btnBrowse });
+
+                var sourcePaths = new List<string>();
+                if (openWorkbookSources != null)
+                {
+                    foreach (var src in openWorkbookSources)
+                    {
+                        sourcePaths.Add(src.Item2);
+                        cmbSource.Items.Add($"[Open] {src.Item1}");
+                    }
+                }
+
+                var statusLabel = new Label
+                {
+                    Text = sourcePaths.Count > 0
+                        ? "Select an open workbook above or click Browse... to scan a downloaded .xlsx / .xlsm workbook."
+                        : "Click Browse... to select a downloaded .xlsx / .xlsm workbook containing LAMBDAs or Defined Names.",
+                    Dock = DockStyle.Top,
+                    Height = 36,
+                    Padding = new Padding(10, 4, 10, 4)
+                };
+
+                var list = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true };
+
+                var optPanel = new Panel { Dock = DockStyle.Bottom, Height = 58, Padding = new Padding(10, 4, 10, 4) };
+                var chkCopySheets = new CheckBox
+                {
+                    Text = "Copy companion explanatory sheet(s) if missing from active workbook",
+                    Left = 10,
+                    Top = 6,
+                    Width = 560,
+                    Height = 22,
+                    Checked = true
+                };
+                var chkSaveLibrary = new CheckBox
+                {
+                    Text = "Also save standalone LAMBDAs to my OKO Add Names library (for future workbooks)",
+                    Left = 10,
+                    Top = 30,
+                    Width = 560,
+                    Height = 22,
+                    Checked = false
+                };
+                optPanel.Controls.AddRange(new Control[] { chkCopySheets, chkSaveLibrary });
+
+                var bottomPanel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, Padding = new Padding(8, 6, 8, 6) };
+                var btnAll = new Button { Text = "Select All", Width = 88, Height = 28 };
+                var btnNone = new Button { Text = "Select None", Width = 92, Height = 28 };
+                var btnImport = new Button { Text = "Import", Width = 92, Height = 28, DialogResult = DialogResult.OK, Enabled = false };
+                var btnCancel = new Button { Text = "Cancel", Width = 88, Height = 28, DialogResult = DialogResult.Cancel };
+                bottomPanel.Controls.AddRange(new Control[] { btnAll, btnNone, btnImport, btnCancel });
+
+                WorkbookNameScanResult currentScan = null;
+                bool suppressEvents = false;
+
+                Action updateOptionLabels = () =>
+                {
+                    if (currentScan == null || currentScan.Names.Count == 0)
+                    {
+                        btnImport.Enabled = false;
+                        return;
+                    }
+                    var checkedNames = new List<string>();
+                    for (int i = 0; i < currentScan.Names.Count && i < list.Items.Count; i++)
+                    {
+                        if (list.GetItemChecked(i)) checkedNames.Add(currentScan.Names[i].Name);
+                    }
+                    btnImport.Enabled = checkedNames.Count > 0;
+                    var ordered = WorkbookNameImporter.ResolveImportOrder(checkedNames, currentScan.Names);
+                    var reqSheets = WorkbookNameImporter.ResolveRequiredSheets(ordered);
+                    if (reqSheets.Count > 0)
+                    {
+                        chkCopySheets.Text = $"Copy required companion sheet(s) if missing: {string.Join(", ", reqSheets)}";
+                        chkCopySheets.Checked = true;
+                    }
+                    else if (currentScan.SheetNames.Count == 1)
+                    {
+                        chkCopySheets.Text = $"Also copy explanatory sheet '{currentScan.SheetNames[0]}' if missing from active workbook";
+                    }
+                    else
+                    {
+                        chkCopySheets.Text = "Copy companion explanatory sheet(s) if missing from active workbook";
+                    }
+                };
+
+                Action<string> loadWorkbookPath = path =>
+                {
+                    try
+                    {
+                        currentScan = WorkbookNameImporter.ScanOpenXmlFile(path);
+                        suppressEvents = true;
+                        list.Items.Clear();
+                        foreach (var spec in currentScan.Names)
+                        {
+                            string kind = spec.RequiresCompanionSheet
+                                ? $"[uses sheet: {string.Join(", ", spec.ReferencedSheets)}]"
+                                : (spec.IsLambda ? "[standalone LAMBDA]" : "[Defined Name]");
+                            string depTag = spec.Dependencies.Length > 0
+                                ? $" [requires: {string.Join(", ", spec.Dependencies)}]"
+                                : string.Empty;
+                            string desc = string.IsNullOrWhiteSpace(spec.Comment) ? string.Empty : $" — {spec.Comment}";
+                            list.Items.Add($"{spec.Name}{desc} {kind}{depTag}", true);
+                        }
+                        suppressEvents = false;
+                        if (currentScan.Names.Count == 0)
+                        {
+                            statusLabel.Text = $"No importable workbook-scoped Defined Names or LAMBDAs were found in '{currentScan.SourceDisplayName}'.";
+                        }
+                        else
+                        {
+                            statusLabel.Text = $"Found {currentScan.Names.Count} name(s) in '{currentScan.SourceDisplayName}' ({currentScan.SheetNames.Count} sheet(s)).";
+                        }
+                        chkCopySheets.Checked = currentScan.Names.Any(n => n.RequiresCompanionSheet) || currentScan.SheetNames.Count == 1;
+                        updateOptionLabels();
+                    }
+                    catch (Exception ex)
+                    {
+                        currentScan = null;
+                        list.Items.Clear();
+                        btnImport.Enabled = false;
+                        statusLabel.Text = "Could not scan workbook: " + ex.Message;
+                    }
+                };
+
+                cmbSource.SelectedIndexChanged += (s, e) =>
+                {
+                    if (cmbSource.SelectedIndex >= 0 && cmbSource.SelectedIndex < sourcePaths.Count)
+                    {
+                        loadWorkbookPath(sourcePaths[cmbSource.SelectedIndex]);
+                    }
+                };
+
+                btnBrowse.Click += (s, e) =>
+                {
+                    using (var ofd = new OpenFileDialog())
+                    {
+                        ofd.Title = "Select Excel Workbook to Import Names From";
+                        ofd.Filter = "Excel Workbooks (*.xlsx;*.xlsm)|*.xlsx;*.xlsm";
+                        ofd.CheckFileExists = true;
+                        ofd.Multiselect = false;
+                        if (ofd.ShowDialog(form) == DialogResult.OK && !string.IsNullOrWhiteSpace(ofd.FileName))
+                        {
+                            int existingIdx = sourcePaths.FindIndex(p => string.Equals(p, ofd.FileName, StringComparison.OrdinalIgnoreCase));
+                            if (existingIdx < 0)
+                            {
+                                sourcePaths.Add(ofd.FileName);
+                                cmbSource.Items.Add(Path.GetFileName(ofd.FileName) + "  (" + Path.GetDirectoryName(ofd.FileName) + ")");
+                                existingIdx = sourcePaths.Count - 1;
+                            }
+                            cmbSource.SelectedIndex = existingIdx;
+                        }
+                    }
+                };
+
+                list.ItemCheck += (s, e) =>
+                {
+                    if (suppressEvents || currentScan == null) return;
+                    string toggled = currentScan.Names[e.Index].Name;
+                    var currentSel = new List<string>();
+                    for (int i = 0; i < currentScan.Names.Count; i++)
+                    {
+                        bool willBeChecked = i == e.Index ? (e.NewValue == CheckState.Checked) : list.GetItemChecked(i);
+                        if (willBeChecked) currentSel.Add(currentScan.Names[i].Name);
+                    }
+                    if (e.NewValue == CheckState.Checked)
+                    {
+                        var req = WorkbookNameImporter.ResolveImportOrder(new[] { toggled }, currentScan.Names).Select(x => x.Name).ToList();
+                        suppressEvents = true;
+                        for (int i = 0; i < currentScan.Names.Count; i++)
+                        {
+                            if (req.Contains(currentScan.Names[i].Name, StringComparer.OrdinalIgnoreCase)) list.SetItemChecked(i, true);
+                        }
+                        suppressEvents = false;
+                    }
+                    else
+                    {
+                        var deps = WorkbookNameImporter.FindSelectedDependents(toggled, currentSel, currentScan.Names);
+                        if (deps.Count > 0)
+                        {
+                            e.NewValue = CheckState.Checked;
+                            statusLabel.Text = $"Cannot clear '{toggled}' while required by: {string.Join(", ", deps)}.";
+                        }
+                    }
+                    form.BeginInvoke(updateOptionLabels);
+                };
+
+                btnAll.Click += (s, e) =>
+                {
+                    suppressEvents = true;
+                    for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, true);
+                    suppressEvents = false;
+                    updateOptionLabels();
+                };
+                btnNone.Click += (s, e) =>
+                {
+                    suppressEvents = true;
+                    for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, false);
+                    suppressEvents = false;
+                    updateOptionLabels();
+                };
+
+                form.Controls.Add(list);
+                form.Controls.Add(statusLabel);
+                form.Controls.Add(topPanel);
+                form.Controls.Add(optPanel);
+                form.Controls.Add(bottomPanel);
+                form.AcceptButton = btnImport;
+                form.CancelButton = btnCancel;
+                EndDialogLayout(form, new Size(620, 500));
+
+                if (sourcePaths.Count > 0)
+                {
+                    cmbSource.SelectedIndex = 0;
+                }
+
+                if (form.ShowDialog() != DialogResult.OK || currentScan == null)
+                {
+                    return new ImportNamesChoice { Cancelled = true };
+                }
+
+                var selected = new List<string>();
+                for (int i = 0; i < currentScan.Names.Count && i < list.Items.Count; i++)
+                {
+                    if (list.GetItemChecked(i)) selected.Add(currentScan.Names[i].Name);
+                }
+                return new ImportNamesChoice
+                {
+                    Cancelled = selected.Count == 0,
+                    Scan = currentScan,
+                    SelectedNames = selected,
+                    CopyCompanionSheets = chkCopySheets.Checked,
+                    SaveStandaloneToLibrary = chkSaveLibrary.Checked
+                };
             }
         }
 

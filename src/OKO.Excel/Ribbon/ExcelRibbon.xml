@@ -251,7 +251,8 @@
 
         <!-- Lambda Library -->
         <group id="grpLambda" label="Lambda Library">
-          <button id="btnAddNames" label="Add Names" imageMso="NameDefine" onAction="OnLambdaAction" tag="AddNames" screentip="Add workbook defined names" supertip="Open the 29-name picker with automatic dependency enforcement and transactional rollback." />
+          <button id="btnAddNames" label="Add Names" imageMso="NameDefine" onAction="OnLambdaAction" tag="AddNames" screentip="Add workbook defined names" supertip="Open the workbook name picker (29 built-in OKO names plus any saved imported LAMBDAs) with automatic dependency enforcement and transactional rollback." />
+          <button id="btnImportNames" label="Import Names..." imageMso="ImportExcel" onAction="OnLambdaAction" tag="ImportNames" screentip="Import names from another workbook" supertip="Import workbook-scoped LAMBDAs and Defined Names from a downloaded .xlsx/.xlsm or open workbook, with optional companion explanatory sheet copy and OKO library persistence." />
           <button id="btnShowNames" label="Show Names" imageMso="NameManager" onAction="OnLambdaAction" tag="ShowNames" screentip="Show workbook names" supertip="Create a visible OKO_Defined_Names audit worksheet listing Name, Value, Refers To, Scope, Comment, Installation Status, Usage Status, and Used By." />
           <button id="btnRemoveNames" label="Remove Names" imageMso="Delete" onAction="OnLambdaAction" tag="RemoveNames" screentip="Remove unused library names" supertip="Assess usage across formulas, tables, charts, conditional formats, validations, and other names and remove unused approved library names." />
           <button id="btnRemoveOKO" label="Remove &quot;OKO&quot;" imageMso="ReplaceDialog" onAction="OnLambdaAction" tag="RemoveOKO" screentip="Remove OKO_ prefix" supertip="Rename chosen installed workbook names to strip the leading OKO_ prefix with reverse-order rollback." />

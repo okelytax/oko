@@ -35,6 +35,7 @@
     <Compile Include="ApprovedFixTests.cs" />
     <Compile Include="ExcelAuditCoreTests.cs" />
     <Compile Include="Wave1HardeningAndSpeedTests.cs" />
+    <Compile Include="WorkbookNameImporterTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

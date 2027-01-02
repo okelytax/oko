@@ -2432,6 +2432,14 @@ namespace OKO.Excel
                     case "Conditional": ExecuteConditionalFormat(arg); return "OK";
                     case "Lambda": _lambdaCommands.Execute(arg); return "OK";
                     case "InstallAll29NamesDirect": _lambdaCommands.InstallSelectedNamesDirect(DefinedNameCatalog.PickerNames.Select(n => n.Name).ToList()); return "OK";
+                    case "ImportNamesDirect":
+                        {
+                            string[] iParts = (arg ?? string.Empty).Split('|');
+                            if (iParts.Length < 1 || string.IsNullOrWhiteSpace(iParts[0])) return "ERROR:Expected sourcePath|copySheets|saveToLibrary";
+                            bool copySheets = iParts.Length >= 2 && bool.TryParse(iParts[1], out bool cs) && cs;
+                            bool saveToLib = iParts.Length >= 3 && bool.TryParse(iParts[2], out bool sl) && sl;
+                            return _lambdaCommands.ImportNamesFromFileDirect(iParts[0], copySheets, saveToLib);
+                        }
                     case "Tool": ExecuteToolAction(arg); return "OK";
                     case "PaintCellFill":
                         ToggleCellColorPainter("FillOnly", !_cellPainter.IsPressed(CellColorPaintMode.FillOnly));

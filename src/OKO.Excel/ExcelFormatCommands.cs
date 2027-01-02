@@ -469,55 +469,62 @@ namespace OKO.Excel
 
         private void ApplyTransformToScope(Func<string, FormatTransformResult> transformer)
         {
-            if (_ctrl.Scope == ExcelFormatScope.PivotValueField)
+            try
             {
-                if (!TryResolvePivotDataField(out dynamic pf, out string reason))
+                if (_ctrl.Scope == ExcelFormatScope.PivotValueField)
                 {
-                    UiPrompts.ShowWarning("OKO - Pivot Value Field", reason);
+                    if (!TryResolvePivotDataField(out dynamic pf, out string reason))
+                    {
+                        UiPrompts.ShowWarning("OKO - Pivot Value Field", reason);
+                        return;
+                    }
+                    string current = Convert.ToString(pf.NumberFormat) ?? "General";
+                    var res = transformer(current);
+                    if (res.Skipped)
+                    {
+                        UiPrompts.ShowWarning("OKO - Number Format", res.Reason);
+                        return;
+                    }
+                    pf.NumberFormat = res.OutputFormat;
+                    try
+                    {
+                        dynamic dr = pf.DataRange;
+                        if (dr != null) dr.NumberFormat = res.OutputFormat;
+                    }
+                    catch { }
                     return;
                 }
-                string current = Convert.ToString(pf.NumberFormat) ?? "General";
-                var res = transformer(current);
-                if (res.Skipped)
-                {
-                    UiPrompts.ShowWarning("OKO - Number Format", res.Reason);
-                    return;
-                }
-                pf.NumberFormat = res.OutputFormat;
-                try
-                {
-                    dynamic dr = pf.DataRange;
-                    if (dr != null) dr.NumberFormat = res.OutputFormat;
-                }
-                catch { }
-                return;
-            }
 
-            dynamic targetRange;
-            if (_ctrl.Scope == ExcelFormatScope.TableColumn)
-            {
-                if (!TryResolveTableColumnDataBody(out targetRange, out string reason))
+                dynamic targetRange;
+                if (_ctrl.Scope == ExcelFormatScope.TableColumn)
                 {
-                    UiPrompts.ShowWarning("OKO - Table Column", reason);
+                    if (!TryResolveTableColumnDataBody(out targetRange, out string reason))
+                    {
+                        UiPrompts.ShowWarning("OKO - Table Column", reason);
+                        return;
+                    }
+                }
+                else
+                {
+                    if (!_ctrl.TryGetSelectedRange(out targetRange))
+                    {
+                        UiPrompts.ShowWarning("OKO - Number Format", "Select cells to format.");
+                        return;
+                    }
+                }
+
+                if (_ctrl.ReplaceMatchingFormats)
+                {
+                    ExecuteReplaceMatchingFormats(targetRange, transformer);
                     return;
                 }
-            }
-            else
-            {
-                if (!_ctrl.TryGetSelectedRange(out targetRange))
-                {
-                    UiPrompts.ShowWarning("OKO - Number Format", "Select cells to format.");
-                    return;
-                }
-            }
 
-            if (_ctrl.ReplaceMatchingFormats)
-            {
-                ExecuteReplaceMatchingFormats(targetRange, transformer);
-                return;
+                ApplyTransformDirectlyToRange(targetRange, transformer);
             }
-
-            ApplyTransformDirectlyToRange(targetRange, transformer);
+            finally
+            {
+                InvalidateFormatSampleCache();
+            }
         }
 
         /// <summary>
